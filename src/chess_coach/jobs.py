@@ -1,0 +1,517 @@
+"""Background jobs: one worker thread runs queued jobs in order.
+
+A job is claimed atomically (`state='queued'` → `running` with this process
+as its owner), so a job another process holds is never run twice. Jobs report
+progress through a callback that refreshes `done`, `total`, `message` and the
+heartbeat; `cancel` marks a job and its next progress call raises `Cancelled`.
+At start a `running` job goes back to the queue only when its owner process is
+gone or its heartbeat is older than `jobs.stale_seconds`.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import os
+import sqlite3
+import sys
+import threading
+from typing import Any, Callable
+
+from chess_coach import db as db_module
+from chess_coach.analysis import analyze_pending
+from chess_coach.engine.evaluate import Evaluator
+from chess_coach.engine.setup import install_stockfish
+from chess_coach.settings import Settings
+from chess_coach.sources.http import PoliteClient
+from chess_coach.sync import sync_profile
+
+logger = logging.getLogger(__name__)
+
+KINDS = ("sync", "analyze", "setup_engine")
+FINISHED = ("done", "failed", "cancelled")
+COLUMNS = (
+    "id", "kind", "params_json", "state", "done", "total", "message", "stats_json",
+    "owner_pid", "heartbeat_at", "created_at", "started_at", "finished_at",
+)
+
+Progress = Callable[..., None]
+
+# Heartbeats per `jobs.stale_seconds`: a ratio of two settings, so a missed beat or two
+# never makes a live job look stale.
+BEATS_PER_STALE_PERIOD = 3
+
+
+class Cancelled(Exception):
+    """The job was cancelled; raised from its progress callback."""
+
+
+class JobBusy(RuntimeError):
+    """The job is not queued: another process holds it, or it has finished."""
+
+
+class _Stopping(Exception):
+    """The worker is stopping; the job goes back to the queue."""
+
+
+# ------------------------------------------------------------------ the table
+
+
+def _job_dict(row: tuple) -> dict[str, Any]:
+    job = dict(zip(COLUMNS, row))
+    job["params"] = json.loads(job.pop("params_json") or "{}")
+    stats = job.pop("stats_json")
+    job["stats"] = json.loads(stats) if stats else None
+    return job
+
+
+def _get(conn: sqlite3.Connection, job_id: int) -> dict[str, Any] | None:
+    row = conn.execute(f"SELECT {', '.join(COLUMNS)} FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    return None if row is None else _job_dict(row)
+
+
+def _parse_time(text: str | None) -> dt.datetime | None:
+    if not text:
+        return None
+    try:
+        moment = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=dt.timezone.utc)
+
+
+def _process_alive(pid: int | None) -> bool:
+    if pid is None:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        process_query_limited_information = 0x1000
+        error_access_denied = 5
+        still_active = 259
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == error_access_denied
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def requeue_stale(conn: sqlite3.Connection, settings: Settings) -> list[int]:
+    """Put back in the queue the `running` jobs whose owner is gone or whose heartbeat is stale."""
+    limit = dt.timedelta(seconds=int(settings.get("jobs.stale_seconds")))
+    now = dt.datetime.now(dt.timezone.utc)
+    requeued = []
+    rows = conn.execute(
+        "SELECT id, owner_pid, heartbeat_at, started_at FROM jobs WHERE state = 'running'"
+    ).fetchall()
+    for job_id, owner_pid, heartbeat_at, started_at in rows:
+        beat = _parse_time(heartbeat_at) or _parse_time(started_at)
+        stale = beat is None or now - beat > limit
+        if _process_alive(owner_pid) and not stale:
+            continue
+        cursor = conn.execute(
+            "UPDATE jobs SET state = 'queued', owner_pid = NULL WHERE id = ? AND state = 'running'"
+            " AND owner_pid IS ?",
+            (job_id, owner_pid),
+        )
+        if cursor.rowcount:
+            requeued.append(job_id)
+    conn.commit()
+    return requeued
+
+
+def beat_interval(settings: Settings) -> float:
+    """Seconds between heartbeats: well inside `jobs.stale_seconds`, so a live job never looks stale."""
+    stale = int(settings.get("jobs.stale_seconds"))
+    return min(float(settings.get("jobs.poll_seconds")), stale / BEATS_PER_STALE_PERIOD)
+
+
+def _claim(conn: sqlite3.Connection, job_id: int) -> bool:
+    # Never while a job of the same kind and profile runs (a cancelled one finishing its
+    # work, say), and never two syncs at once, of any profile: PubAPI requests go one after
+    # another, never in parallel (CLAUDE.md Limits).
+    cursor = conn.execute(
+        "UPDATE jobs SET state = 'running', owner_pid = ?, heartbeat_at = datetime('now'),"
+        " started_at = COALESCE(started_at, datetime('now')) WHERE id = ? AND state = 'queued'"
+        " AND NOT EXISTS (SELECT 1 FROM jobs AS other WHERE other.state = 'running'"
+        " AND other.kind = jobs.kind AND other.id != jobs.id"
+        " AND (jobs.kind = 'sync'"
+        " OR json_extract(other.params_json, '$.profile_id') IS json_extract(jobs.params_json, '$.profile_id')))",
+        (os.getpid(), job_id),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
+
+
+# --------------------------------------------------------------- public calls
+
+
+def queue(kind: str, params: dict[str, Any] | None = None, conn: sqlite3.Connection | None = None) -> int:
+    """Queue a job; a queued or running job of the same kind and params is returned instead."""
+    return queue_new(kind, params, conn)[0]
+
+
+def queue_new(
+    kind: str, params: dict[str, Any] | None = None, conn: sqlite3.Connection | None = None
+) -> tuple[int, bool]:
+    """As `queue`, and whether this call created the job (False: an existing one was returned)."""
+    if kind not in KINDS:
+        raise ValueError(f"unknown job kind {kind!r}")
+    params = dict(params or {})
+    own = conn is None
+    conn = conn if conn is not None else db_module.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for job_id, params_json in conn.execute(
+            "SELECT id, params_json FROM jobs WHERE kind = ? AND state IN ('queued', 'running')"
+            " AND cancel_requested = 0 ORDER BY id",
+            (kind,),
+        ).fetchall():
+            existing = json.loads(params_json or "{}")
+            # Only the same work is a duplicate: `analyze --last 1` is not a queued full analysis.
+            if existing == params:
+                conn.rollback()
+                return job_id, False
+        cursor = conn.execute(
+            "INSERT INTO jobs (kind, params_json) VALUES (?, ?)", (kind, json.dumps(params))
+        )
+        conn.commit()
+        job_id = cursor.lastrowid
+    finally:
+        if own:
+            conn.close()
+    wake = _wake
+    if wake is not None:
+        wake.set()
+    return job_id, True
+
+
+def cancel(job_id: int, conn: sqlite3.Connection | None = None) -> None:
+    """A queued job is cancelled at once; a running one stops at its next progress call."""
+    own = conn is None
+    conn = conn if conn is not None else db_module.connect()
+    try:
+        conn.execute(
+            "UPDATE jobs SET state = 'cancelled', finished_at = datetime('now') WHERE id = ? AND state = 'queued'",
+            (job_id,),
+        )
+        conn.execute("UPDATE jobs SET cancel_requested = 1 WHERE id = ? AND state = 'running'", (job_id,))
+        conn.commit()
+    finally:
+        if own:
+            conn.close()
+
+
+def snapshot(conn: sqlite3.Connection | None = None, settings: Settings | None = None) -> dict[str, Any]:
+    """The active job (or None), the queued ones and the last `jobs.history_size` finished ones."""
+    own = conn is None
+    conn = conn if conn is not None else db_module.connect()
+    try:
+        settings = settings if settings is not None else Settings.load()
+        columns = ", ".join(COLUMNS)
+        active = conn.execute(
+            f"SELECT {columns} FROM jobs WHERE state = 'running' ORDER BY id LIMIT 1"
+        ).fetchone()
+        queued = conn.execute(f"SELECT {columns} FROM jobs WHERE state = 'queued' ORDER BY id").fetchall()
+        history = conn.execute(
+            f"SELECT {columns} FROM jobs WHERE state IN ('done', 'failed', 'cancelled')"
+            " ORDER BY finished_at DESC, id DESC LIMIT ?",
+            (int(settings.get("jobs.history_size")),),
+        ).fetchall()
+        return {
+            "active": None if active is None else _job_dict(active),
+            "queued": [_job_dict(row) for row in queued],
+            "history": [_job_dict(row) for row in history],
+        }
+    finally:
+        if own:
+            conn.close()
+
+
+# ------------------------------------------------------------------- running
+
+
+def _run_analyze(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
+    client = PoliteClient(settings, conn)
+    evaluator = Evaluator(settings, conn, client=client)
+    try:
+        result = analyze_pending(
+            int(params["profile_id"]), last=params.get("last"), evaluator=evaluator,
+            settings=settings, db=conn, progress=progress,
+        )
+    finally:
+        evaluator.close()
+        client.close()
+    positions = evaluator.engine_positions
+    return {
+        "games": result.games,
+        "blunders": result.blunders,
+        "mistakes": result.mistakes,
+        "inaccuracies": result.inaccuracies,
+        "failed_games": result.failed,
+        # Only positions the engine itself evaluated: cache and tablebase hits are left out (B-28).
+        "engine_positions": positions,
+        "seconds_per_position": evaluator.engine_seconds / positions if positions else None,
+    }
+
+
+def _run_sync(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
+    progress(0, 1, "importing")
+    client = PoliteClient(settings, conn)
+    # Before each request and after each wait: a cancel or a stop interrupts the import there.
+    client.checkpoint = lambda: progress(0, 1, None)
+    client.checkpoint_seconds = float(settings.get("jobs.poll_seconds"))
+    try:
+        result = sync_profile(int(params["profile_id"]), conn=conn, client=client, settings=settings)
+    finally:
+        client.close()
+    # No progress call after the import: a cancel arriving now must not turn a finished
+    # import into `cancelled` (`_finish` sets done to total).
+    return {
+        "new": result.new,
+        "skipped": result.skipped,
+        "failed": result.failed,
+        "missing_fields": dict(result.missing_fields),
+    }
+
+
+def _run_setup_engine(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
+    client = PoliteClient(settings, conn)
+    try:
+        path = install_stockfish(client, progress=lambda done, total: progress(done, total, "downloading"))
+    finally:
+        client.close()
+    return {"path": str(path)}
+
+
+RUNNERS: dict[str, Callable[[dict, sqlite3.Connection, Settings, Progress], dict]] = {
+    "analyze": _run_analyze,
+    "sync": _run_sync,
+    "setup_engine": _run_setup_engine,
+}
+
+
+def _finish(conn: sqlite3.Connection, job_id: int, state: str, message: str | None, stats: dict | None) -> None:
+    conn.execute(
+        "UPDATE jobs SET state = ?, message = COALESCE(?, message), stats_json = ?,"
+        " done = CASE WHEN ? = 'done' THEN total ELSE done END,"
+        " finished_at = datetime('now'), owner_pid = NULL WHERE id = ?",
+        (state, message, None if stats is None else json.dumps(stats), state, job_id),
+    )
+    conn.commit()
+
+
+def _execute(
+    job_id: int,
+    conn: sqlite3.Connection,
+    settings: Settings,
+    stop: threading.Event | None,
+    on_progress: Progress | None = None,
+) -> None:
+    """Run a job this process has claimed, to its final state."""
+    job = _get(conn, job_id)
+    assert job is not None
+
+    def progress(done: int, total: int, message: str | None = None) -> None:
+        if stop is not None and stop.is_set():
+            raise _Stopping()
+        conn.execute(
+            "UPDATE jobs SET done = ?, total = ?, message = COALESCE(?, message), heartbeat_at = datetime('now')"
+            " WHERE id = ?",
+            (done, total, message, job_id),
+        )
+        conn.commit()
+        row = conn.execute("SELECT cancel_requested FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is not None and row[0]:
+            raise Cancelled()
+        if on_progress is not None:
+            on_progress(done, total, message)
+
+    # Some work (an import between its requests, a long 429 wait) calls progress rarely, so
+    # the heartbeat is also kept fresh from a side thread with its own connection.
+    beating = threading.Event()
+    beat = threading.Thread(
+        target=_heartbeat, args=(job_id, beat_interval(settings), beating),
+        name=f"coach-job-{job_id}-heartbeat", daemon=True,
+    )
+    beat.start()
+    try:
+        stats = RUNNERS[job["kind"]](job["params"], conn, settings, progress)
+    except Cancelled:
+        _finish(conn, job_id, "cancelled", "cancelled", None)
+    except _Stopping:
+        conn.execute("UPDATE jobs SET state = 'queued', owner_pid = NULL WHERE id = ?", (job_id,))
+        conn.commit()
+    except Exception as error:
+        _finish(conn, job_id, "failed", str(error) or type(error).__name__, None)
+    except BaseException:
+        # Interrupted (Ctrl+C): back to the queue, so the next start resumes it.
+        conn.execute("UPDATE jobs SET state = 'queued', owner_pid = NULL WHERE id = ?", (job_id,))
+        conn.commit()
+        raise
+    else:
+        _finish(conn, job_id, "done", None, stats)
+    finally:
+        beating.set()
+        beat.join()
+
+
+def _heartbeat(job_id: int, interval: float, done: threading.Event) -> None:
+    conn = db_module.connect()
+    try:
+        while not done.wait(interval):
+            try:
+                conn.execute(
+                    "UPDATE jobs SET heartbeat_at = datetime('now') WHERE id = ? AND state = 'running'"
+                    " AND owner_pid = ?",
+                    (job_id, os.getpid()),
+                )
+                conn.commit()
+            except sqlite3.Error:
+                # A busy database: the next beat tries again.
+                conn.rollback()
+    finally:
+        conn.close()
+
+
+def run_job(job_id: int, on_progress: Progress | None = None, withdraw_if_busy: bool = False) -> dict[str, Any]:
+    """Run one job in the calling thread (the CLI); `JobBusy` when it cannot run now.
+
+    `on_progress(done, total, message)` follows the job's progress, for a progress line.
+    With `withdraw_if_busy`, a queued job that cannot run now is cancelled before `JobBusy`,
+    so a command that reports the failure leaves nothing behind for the worker.
+    """
+    conn = db_module.connect()
+    try:
+        settings = Settings.load()
+        requeue_stale(conn, settings)
+        if not _claim(conn, job_id):
+            job = _get(conn, job_id)
+            state = "missing" if job is None else job["state"]
+            if withdraw_if_busy and state == "queued":
+                # Only while still queued: another process may have claimed it meanwhile.
+                withdrawn = conn.execute(
+                    "UPDATE jobs SET state = 'cancelled', finished_at = datetime('now')"
+                    " WHERE id = ? AND state = 'queued'",
+                    (job_id,),
+                ).rowcount
+                conn.commit()
+                if withdrawn:
+                    raise JobBusy(f"job {job_id} cannot run now: another {job['kind']} job is running")
+                state = "taken by another process"
+            raise JobBusy(f"job {job_id} cannot run: it is {state}")
+        _execute(job_id, conn, settings, None, on_progress)
+        result = _get(conn, job_id)
+        assert result is not None
+        return result
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------- worker thread
+
+_lock = threading.Lock()
+_thread: threading.Thread | None = None
+_stop: threading.Event | None = None
+_wake: threading.Event | None = None
+
+
+def _next_job(conn: sqlite3.Connection) -> int | None:
+    for (job_id,) in conn.execute("SELECT id FROM jobs WHERE state = 'queued' ORDER BY id").fetchall():
+        if _claim(conn, job_id):
+            return job_id
+    return None
+
+
+def _release(conn: sqlite3.Connection, job_id: int | None) -> None:
+    """Give a job this process holds back to the queue, when the database lets it."""
+    try:
+        conn.rollback()
+        if job_id is not None:
+            conn.execute(
+                "UPDATE jobs SET state = 'queued', owner_pid = NULL WHERE id = ? AND state = 'running'"
+                " AND owner_pid = ?",
+                (job_id, os.getpid()),
+            )
+            conn.commit()
+    except sqlite3.Error:
+        # Still held under this live pid; it goes back once its heartbeat is stale.
+        logger.exception("job %s could not be given back to the queue", job_id)
+
+
+def _loop(stop: threading.Event, wake: threading.Event) -> None:
+    # SQLite connections belong to their thread, so the worker opens its own.
+    conn = db_module.connect()
+    try:
+        while not stop.is_set():
+            settings = Settings.load()
+            job_id = None
+            try:
+                # A process that died mid-job leaves its row `running`; it would block
+                # that kind and profile until the next start.
+                requeue_stale(conn, settings)
+                job_id = _next_job(conn)
+                if job_id is not None:
+                    _execute(job_id, conn, settings, stop)
+                    continue
+            except Exception:
+                # A locked or busy database must not end the worker: log it, give the job
+                # back to the queue and try again after the poll interval.
+                logger.exception("the job worker hit an error; retrying")
+                _release(conn, job_id)
+            wake.wait(int(settings.get("jobs.poll_seconds")))
+            wake.clear()
+    finally:
+        conn.close()
+
+
+def start() -> None:
+    """Requeue stale jobs and start the worker thread (once)."""
+    global _thread, _stop, _wake
+    with _lock:
+        if _thread is not None and _thread.is_alive():
+            return
+        conn = db_module.connect()
+        try:
+            requeue_stale(conn, Settings.load())
+        finally:
+            conn.close()
+        _stop = threading.Event()
+        _wake = threading.Event()
+        _thread = threading.Thread(target=_loop, args=(_stop, _wake), name="coach-jobs", daemon=True)
+        _thread.start()
+
+
+def stop() -> None:
+    """Stop the worker; a job it was running goes back to the queue at its next progress call."""
+    global _thread, _stop, _wake
+    with _lock:
+        thread, stop_event, wake = _thread, _stop, _wake
+        _thread = _stop = _wake = None
+    if stop_event is not None:
+        stop_event.set()
+    if wake is not None:
+        wake.set()
+    if thread is not None:
+        thread.join()

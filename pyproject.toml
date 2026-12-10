@@ -12,6 +12,7 @@ dependencies = [
     "httpx",
     "typer",
     "platformdirs",
+    "py-cpuinfo",
 ]
 
 [project.optional-dependencies]

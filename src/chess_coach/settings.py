@@ -193,6 +193,16 @@ FIELDS: list[Field] = [
         minimum=1,
         maximum=3600,
     ),
+    # Longest `Retry-After` the import waits out; a longer one fails the import.
+    Field(
+        key="import.max_retry_after_seconds",
+        type="int",
+        default=3600,
+        group="import",
+        label="settings.import.max_retry_after_seconds",
+        minimum=1,
+        maximum=86400,
+    ),
     # How long one request may take before it fails.
     Field(
         key="import.request_timeout_seconds",
@@ -213,6 +223,33 @@ FIELDS: list[Field] = [
         minimum=0,
         maximum=10,
     ),
+    # The Stockfish program to use; empty = the one `coach setup` downloads into the data folder.
+    Field(key="engine.path", type="str", default="", group="engine", label="settings.engine.path"),
+    # Search depth per position (B-28: 16-18 is the useful range for a coach).
+    Field(key="engine.depth", type="int", default=18, group="engine", label="settings.engine.depth", minimum=8, maximum=40),
+    # Engine threads and hash table size (MB).
+    Field(key="engine.threads", type="int", default=1, group="engine", label="settings.engine.threads", minimum=1, maximum=64),
+    Field(key="engine.hash_mb", type="int", default=128, group="engine", label="settings.engine.hash_mb", minimum=16, maximum=4096),
+    # Number of best lines kept per position.
+    Field(key="engine.multipv", type="int", default=2, group="engine", label="settings.engine.multipv", minimum=1, maximum=5),
+    # Ask the Lichess tablebase about positions with at most `max_pieces` pieces.
+    Field(key="tablebase.enabled", type="bool", default=True, group="tablebase", label="settings.tablebase.enabled"),
+    Field(
+        key="tablebase.max_pieces",
+        type="int",
+        default=7,
+        group="tablebase",
+        label="settings.tablebase.max_pieces",
+        minimum=3,
+        maximum=7,
+    ),
+    # A `running` job goes back to the queue at start only when its owner process is gone
+    # or its heartbeat is older than this many seconds.
+    Field(key="jobs.stale_seconds", type="int", default=300, group="jobs", label="settings.jobs.stale_seconds", minimum=30, maximum=3600),
+    # Finished jobs kept in the jobs snapshot for the UI.
+    Field(key="jobs.history_size", type="int", default=20, group="jobs", label="settings.jobs.history_size", minimum=1, maximum=500),
+    # How often the idle worker looks for jobs another process queued.
+    Field(key="jobs.poll_seconds", type="int", default=2, group="jobs", label="settings.jobs.poll_seconds", minimum=1, maximum=60),
 ]
 
 

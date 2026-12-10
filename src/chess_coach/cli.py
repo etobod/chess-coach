@@ -1,14 +1,16 @@
-"""The `coach` command line. Later plans add `serve`, `analyze` and `setup`."""
+"""The `coach` command line. A later plan adds `serve`."""
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 import typer
 
-from chess_coach import __version__, db, profiles
+from chess_coach import __version__, db, jobs, profiles
 from chess_coach import sync as sync_module
+from chess_coach.engine.evaluate import EngineMissing
+from chess_coach.engine.setup import find_engine
 from chess_coach.settings import Settings, SettingsError
 from chess_coach.sources.common import ContactMissing
 from chess_coach.sources.http import HttpError, RateLimited
@@ -140,26 +142,121 @@ def sync(
         failed = False
         for target in targets:
             label = f"{target.source}:{target.username}"
+            # Through the job queue, so a sync here never runs alongside one of the server.
+            job_id, created = jobs.queue_new("sync", {"profile_id": target.id})
             try:
-                result = sync_module.sync_profile(target.id, conn, settings=settings)
-            except ContactMissing as error:
+                job = jobs.run_job(job_id, withdraw_if_busy=created)
+            except jobs.JobBusy as error:
                 typer.echo(f"{label}: error: {error}", err=True)
                 failed = True
                 continue
-            except (HttpError, RateLimited, httpx.HTTPError) as error:
-                typer.echo(f"{label}: error: {error}", err=True)
+            if job["state"] != "done":
+                typer.echo(f"{label}: error: {job['message']}", err=True)
                 failed = True
                 continue
-            except ValueError as error:
-                # A body that is not the expected JSON, e.g. a maintenance page.
-                typer.echo(f"{label}: error: unreadable answer ({error})", err=True)
-                failed = True
-                continue
+            stats = job["stats"]
             typer.echo(
-                f"{label}: new {result.new}, skipped {result.skipped}, failed {result.failed}, "
-                f"missing fields: {_missing(result.missing_fields)}"
+                f"{label}: new {stats['new']}, skipped {stats['skipped']}, failed {stats['failed']}, "
+                f"missing fields: {_missing(stats['missing_fields'])}"
             )
         if failed:
             raise typer.Exit(1)
     finally:
         conn.close()
+
+
+
+def _progress_line(label: str) -> Callable[[int, int, Optional[str]], None]:
+    """A progress line on stderr, rewritten in place."""
+
+    def show(done: int, total: int, message: Optional[str] = None) -> None:
+        percent = f" {100 * done // total}%" if total else ""
+        typer.echo(f"\r{label}: {done}/{total}{percent}", nl=False, err=True)
+
+    return show
+
+
+def _end_progress_line() -> None:
+    typer.echo("", err=True)
+
+
+@app.command("setup")
+def setup() -> None:
+    """Install Stockfish into the data folder, or report the engine already there."""
+    settings = _load()
+    found = find_engine(settings)
+    if found is not None:
+        typer.echo(f"engine: {found}")
+        return
+    job_id, created = jobs.queue_new("setup_engine", {})
+    try:
+        job = jobs.run_job(
+            job_id, on_progress=_progress_line("downloading Stockfish"), withdraw_if_busy=created
+        )
+    except jobs.JobBusy as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(1)
+    finally:
+        _end_progress_line()
+    if job["state"] != "done":
+        typer.echo(f"error: Stockfish was not installed: {job['message']}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"engine installed: {job['stats']['path']}")
+
+
+@app.command("analyze")
+def analyze(
+    last: Optional[int] = typer.Option(None, "--last", min=1, help="Only the newest N pending games of each profile."),
+    profile: Optional[str] = typer.Option(None, "--profile", help="Only this profile, as <source>:<nick>."),
+) -> None:
+    """Analyse the pending games with the engine, newest first, and print the move qualities."""
+    settings = _load()
+    if find_engine(settings) is None:
+        typer.echo(f"error: {EngineMissing()}", err=True)
+        raise typer.Exit(1)
+    conn = db.connect()
+    try:
+        if profile is None:
+            targets = profiles.list_profiles(conn)
+            if not targets:
+                typer.echo("no profiles; add one with: coach sync --profile <source>:<nick>")
+                return
+        else:
+            source, separator, nick = profile.partition(":")
+            found = profiles.find_profile(source.strip().lower(), nick.strip(), conn) if separator else None
+            if found is None:
+                typer.echo(f"error: no profile {profile}; add it with: coach sync --profile <source>:<nick>", err=True)
+                raise typer.Exit(1)
+            targets = [found]
+    finally:
+        conn.close()
+
+    failed = False
+    for target in targets:
+        label = f"{target.source}:{target.username}"
+        job_id, created = jobs.queue_new("analyze", {"profile_id": target.id, "last": last})
+        try:
+            job = jobs.run_job(job_id, on_progress=_progress_line(label), withdraw_if_busy=created)
+        except jobs.JobBusy as error:
+            typer.echo(f"{label}: error: {error}", err=True)
+            failed = True
+            continue
+        finally:
+            _end_progress_line()
+        if job["state"] != "done":
+            typer.echo(f"{label}: error: {job['message']}", err=True)
+            failed = True
+            continue
+        stats = job["stats"]
+        seconds = stats["seconds_per_position"]
+        timing = "n/a" if seconds is None else f"{seconds:.2f}"
+        typer.echo(
+            f"{label}: games analysed {stats['games']}, blunders {stats['blunders']}, "
+            f"mistakes {stats['mistakes']}, inaccuracies {stats['inaccuracies']}, "
+            f"seconds per position {timing}"
+        )
+        if stats["failed_games"]:
+            typer.echo(f"{label}: {len(stats['failed_games'])} could not be analysed and stay pending", err=True)
+            failed = True
+    if failed:
+        raise typer.Exit(1)
