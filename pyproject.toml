@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chess-coach"
+version = "0.1.0"
+description = "A chess coach that shows which kinds of mistakes cost a player the most rating points."
+requires-python = ">=3.11"
+dependencies = [
+    "python-chess",
+    "httpx",
+    "typer",
+    "platformdirs",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+coach = "chess_coach.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+chess_coach = ["migrations/*.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,153 @@
+import json
+
+import pytest
+
+from chess_coach.settings import Settings, SettingsError
+
+# Defaults of the `thresholds` group, as stated in plan 004 M2.
+THRESHOLD_DEFAULTS = {
+    "thresholds.inaccuracy_pp": 10,
+    "thresholds.mistake_pp": 20,
+    "thresholds.blunder_pp": 30,
+    "thresholds.lost_position_win_pct": 10,
+    "thresholds.fast_move_seconds": 10,
+    "thresholds.opening_move_number": 12,
+    "thresholds.bad_opening_eval": -1.0,
+    "thresholds.wasted_win_eval": 2.0,
+    "thresholds.endgame_max_non_pawn_material": 13,
+    "thresholds.endgame_no_queens": True,
+}
+
+
+# API assumptions kept in one place: `Settings.load()` returns a loaded
+# instance, `as_dict()` maps dotted keys to current values, and the warnings
+# recorded while loading are in the `warnings` list.
+def _load():
+    return Settings.load()
+
+
+def _values(settings):
+    return settings.as_dict()
+
+
+def _warnings(settings):
+    return list(settings.warnings)
+
+
+def _assert_all_defaults(settings):
+    values = _values(settings)
+    for key, default in THRESHOLD_DEFAULTS.items():
+        assert values[key] == default, key
+        assert type(values[key]) is type(default), key
+
+
+def _replace_value(node, old, new):
+    """Replace every leaf equal to `old` (not a bool) by `new`, whatever the nesting."""
+    if isinstance(node, dict):
+        return {k: _replace_value(v, old, new) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_replace_value(v, old, new) for v in node]
+    if not isinstance(node, bool) and node == old:
+        return new
+    return node
+
+
+def test_defaults(data_dir):
+    settings = _load()
+
+    _assert_all_defaults(settings)
+    assert _values(settings)["thresholds.blunder_pp"] == 30
+    assert _warnings(settings) == []
+
+
+def test_set_save_load_roundtrip(data_dir):
+    settings = _load()
+    settings.set("thresholds.blunder_pp", 25)
+    settings.save()
+
+    reloaded = _load()
+
+    assert _values(reloaded)["thresholds.blunder_pp"] == 25
+    assert (data_dir / "settings.json").is_file()
+
+
+def test_invalid_values_refused(data_dir):
+    settings = _load()
+    settings.set("thresholds.blunder_pp", 25)
+
+    with pytest.raises(SettingsError):
+        settings.set("thresholds.no_such_key", 5)
+    assert "thresholds.no_such_key" not in _values(settings)
+
+    with pytest.raises(SettingsError):
+        settings.set("thresholds.blunder_pp", "abc")
+    assert _values(settings)["thresholds.blunder_pp"] == 25
+
+    with pytest.raises(SettingsError):
+        settings.set("thresholds.blunder_pp", -5)
+    assert _values(settings)["thresholds.blunder_pp"] == 25
+
+    with pytest.raises(SettingsError):
+        settings.set("thresholds.blunder_pp", 1000)
+    assert _values(settings)["thresholds.blunder_pp"] == 25
+
+
+def test_invalid_file_value_falls_back(data_dir):
+    # Produce a file in the store's own format, then put an out-of-range
+    # value where the saved 25 is.
+    settings = _load()
+    settings.set("thresholds.blunder_pp", 25)
+    settings.save()
+    path = data_dir / "settings.json"
+    content = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps(_replace_value(content, 25, 1000)), encoding="utf-8")
+
+    reloaded = _load()
+
+    _assert_all_defaults(reloaded)
+    warnings = _warnings(reloaded)
+    assert len(warnings) == 1
+    assert "thresholds.blunder_pp" in str(warnings[0])
+
+
+def test_broken_file_renamed(data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    path = data_dir / "settings.json"
+    bad = data_dir / "settings.json.bad"
+
+    path.write_text("{broken", encoding="utf-8")
+    first = _load()
+
+    _assert_all_defaults(first)
+    assert len(_warnings(first)) == 1
+    assert not path.exists()
+    assert bad.read_text(encoding="utf-8") == "{broken"
+
+    # A second broken file while the older `.bad` exists: defaults again,
+    # no error, and the older `.bad` is overwritten.
+    path.write_text("{broken again", encoding="utf-8")
+    second = _load()
+
+    _assert_all_defaults(second)
+    assert len(_warnings(second)) == 1
+    assert not path.exists()
+    assert bad.read_text(encoding="utf-8") == "{broken again"
+
+
+def test_secret_hidden(data_dir):
+    from chess_coach.settings import FIELDS, Field
+
+    secret = Field(
+        key="test.api_key",
+        type="secret",
+        default="",
+        group="test",
+        label="settings.test.api_key",
+    )
+    settings = Settings.load(fields=[*FIELDS, secret])
+    settings.set("test.api_key", "sk-123")
+
+    assert settings.as_dict()["test.api_key"] == "sk-123"
+    public = settings.as_dict(public=True)
+    assert "test.api_key" not in public
+    assert public["thresholds.blunder_pp"] == 30

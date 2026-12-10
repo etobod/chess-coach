@@ -1,0 +1,9 @@
+[Event "Live Chess"]
+[Site "Chess.com"]
+[Date "2026.12.01"]
+[White "alpha"]
+[Black "beta"]
+[Result "*"]
+[TimeControl "600+5"]
+
+1. e4 {[%clk 0:10:00]} 1... e5 {[%clk 0:09:58.5]} 2. Nf3 {[%clk 0:09:50]} 2... Nc6 {[%clk 0:09:40]} 3. Bb5 {[%clk 0:09:52]} 3... a6 {[%clk 0:09:30.2]} 4. Bxc6 {[%clk 0:09:20]} 4... dxc6 {[%clk 0:09:31]} 5. O-O {[%clk 0:09:30]} 5... f6 {[%clk 0:09:20]} *

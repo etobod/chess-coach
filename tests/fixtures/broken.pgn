@@ -1,0 +1,8 @@
+[Event "Live Chess"]
+[Site "Chess.com"]
+[White "alpha"]
+[Black "beta"]
+[Result "*"]
+[TimeControl "600"]
+
+1. e4 {[%clk 0:09:59]} 1... e5 {[%clk 0:09:58]} 2. Nf3 {[%clk 0:09:55]} 2... Ke7 {[%clk 0:09:50]} 3. Qxe8 {[%clk 0:09:40]} 3... Nc6 {[%clk 0:09:45]} 4. Bc4 {[%clk 0:09:30]} *

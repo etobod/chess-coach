@@ -1,0 +1,8 @@
+[Event "Daily Chess"]
+[Site "Chess.com"]
+[White "alpha"]
+[Black "beta"]
+[Result "0-1"]
+[TimeControl "1/259200"]
+
+1. f3 {[%clk 71:59:58]} 1... e5 {[%clk 71:30:00]} 2. g4 {[%clk 70:00:00]} 2... Qh4# {[%clk 71:59:59]} 0-1
