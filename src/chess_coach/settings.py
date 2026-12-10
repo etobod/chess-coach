@@ -19,7 +19,7 @@ from chess_coach import paths
 
 FILE_NAME = "settings.json"
 BAD_SUFFIX = ".bad"
-TYPES = ("int", "float", "bool", "str", "choice", "secret")
+TYPES = ("int", "float", "bool", "str", "choice", "secret", "multichoice")
 
 
 class SettingsError(ValueError):
@@ -58,6 +58,18 @@ class Field:
             if value not in self.choices:
                 allowed = ", ".join(map(str, self.choices))
                 raise SettingsError(f"{self.key}: expected one of {allowed}, got {value!r}")
+        elif self.type == "multichoice":
+            if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+                raise SettingsError(f"{self.key}: expected a list, got {value!r}")
+            value = list(value)
+            if not value:
+                raise SettingsError(f"{self.key}: choose at least one value")
+            allowed = ", ".join(map(str, self.choices))
+            for item in value:
+                if item not in self.choices:
+                    raise SettingsError(f"{self.key}: expected values from {allowed}, got {item!r}")
+            if len(set(value)) != len(value):
+                raise SettingsError(f"{self.key}: a value is repeated in {value!r}")
         else:
             raise SettingsError(f"{self.key}: unknown field type {self.type!r}")
 
@@ -91,9 +103,14 @@ class Field:
         elif self.type == "choice":
             matches = [c for c in self.choices if str(c) == text]
             value = matches[0] if matches else text
+        elif self.type == "multichoice":
+            value = [part.strip() for part in text.split(",") if part.strip()]
         else:
             value = text
         return self.validate(value)
+
+
+TIME_CLASSES = ("bullet", "blitz", "rapid", "classical", "daily")
 
 
 def _threshold(key: str, type_: str, default: Any, minimum: float, maximum: float) -> Field:
@@ -133,6 +150,69 @@ FIELDS: list[Field] = [
         group="thresholds",
         label="settings.thresholds.endgame_no_queens",
     ),
+    # The profile the UI shows, as `<source>:<nick>`; empty = the first profile.
+    Field(key="profiles.current", type="str", default="", group="profiles", label="settings.profiles.current"),
+    # Contact sent in the User-Agent of every request to chess.com and Lichess.
+    Field(key="import.contact", type="str", default="", group="import", label="settings.import.contact"),
+    # Time classes imported; the others are skipped.
+    Field(
+        key="import.time_classes",
+        type="multichoice",
+        default=("rapid",),
+        group="import",
+        label="settings.import.time_classes",
+        choices=TIME_CLASSES,
+    ),
+    # How many games of a class the import reaches back per profile (0 = all); new games always come in.
+    Field(
+        key="import.max_games",
+        type="int",
+        default=0,
+        group="import",
+        label="settings.import.max_games",
+        minimum=0,
+        maximum=100000,
+    ),
+    # Minimum pause between two requests to a source.
+    Field(
+        key="import.request_gap_seconds",
+        type="float",
+        default=1.0,
+        group="import",
+        label="settings.import.request_gap_seconds",
+        minimum=0,
+        maximum=60,
+    ),
+    # Wait after `429 Too Many Requests` when the answer has no `Retry-After`.
+    Field(
+        key="import.retry_wait_seconds",
+        type="int",
+        default=60,
+        group="import",
+        label="settings.import.retry_wait_seconds",
+        minimum=1,
+        maximum=3600,
+    ),
+    # How long one request may take before it fails.
+    Field(
+        key="import.request_timeout_seconds",
+        type="float",
+        default=30.0,
+        group="import",
+        label="settings.import.request_timeout_seconds",
+        minimum=1,
+        maximum=300,
+    ),
+    # Retries after `429` before the import gives up.
+    Field(
+        key="import.max_retries",
+        type="int",
+        default=3,
+        group="import",
+        label="settings.import.max_retries",
+        minimum=0,
+        maximum=10,
+    ),
 ]
 
 
@@ -153,6 +233,12 @@ class Settings:
         self._values: dict[str, Any] = {}
         # Keys in the file that no field knows (e.g. written by a newer version): kept on save.
         self._unknown: dict[str, Any] = {}
+        # Values in the file a field refused: the default is used, but the value is
+        # kept on save until the user sets that key, so it is never lost silently.
+        self._invalid: dict[str, Any] = {}
+        # Set when the file is still in place but could not be read: saving would
+        # replace the user's values with defaults, so save() refuses.
+        self._unread: str | None = None
 
     @property
     def path(self) -> Path:
@@ -172,9 +258,21 @@ class Settings:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("the file does not hold a JSON object")
+        except OSError as exc:
+            # Unreadable (locked, no permission, a directory): defaults, the file left as it is.
+            self.warnings.append(f"{path.name} could not be read ({exc}); defaults used")
+            self._unread = str(exc)
+            return
         except (ValueError, UnicodeDecodeError) as exc:
             bad = path.with_name(path.name + BAD_SUFFIX)
-            os.replace(path, bad)
+            try:
+                os.replace(path, bad)
+            except OSError as move_error:
+                self.warnings.append(
+                    f"{path.name} could not be read ({exc}); defaults used, the file could not be moved ({move_error})"
+                )
+                self._unread = str(exc)
+                return
             self.warnings.append(f"{path.name} could not be read ({exc}); defaults used, the file moved to {bad.name}")
             return
         for key, value in data.items():
@@ -185,6 +283,7 @@ class Settings:
             try:
                 self._values[key] = field.validate(value)
             except SettingsError as exc:
+                self._invalid[key] = value
                 self.warnings.append(f"{key}: invalid value in {path.name}, default {field.default!r} used ({exc})")
 
     def field(self, key: str) -> Field:
@@ -193,9 +292,13 @@ class Settings:
         except KeyError:
             raise SettingsError(f"unknown setting {key!r}") from None
 
+    def _current(self, key: str, field: Field) -> Any:
+        value = self._values[key] if key in self._values else field.validate(field.default)
+        # A list is copied, so a caller cannot change the stored value by accident.
+        return list(value) if isinstance(value, list) else value
+
     def get(self, key: str) -> Any:
-        field = self.field(key)
-        return self._values.get(key, field.default)
+        return self._current(key, self.field(key))
 
     def set(self, key: str, value: Any) -> None:
         field = self.field(key)
@@ -207,7 +310,7 @@ class Settings:
 
     def as_dict(self, public: bool = False) -> dict[str, Any]:
         return {
-            key: self._values.get(key, field.default)
+            key: self._current(key, field)
             for key, field in self.fields.items()
             if not (public and field.type == "secret")
         }
@@ -215,8 +318,11 @@ class Settings:
     def save(self) -> None:
         """Write the user's values atomically: a temporary file, then a rename."""
         path = self.path
+        if self._unread is not None:
+            raise SettingsError(f"{path.name} could not be read ({self._unread}); not overwritten")
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = {**self._unknown, **self._values}
+        kept = {key: value for key, value in self._invalid.items() if key not in self._values}
+        data = {**self._unknown, **kept, **self._values}
         fd, tmp = tempfile.mkstemp(prefix=FILE_NAME + ".", suffix=".tmp", dir=path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:

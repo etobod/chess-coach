@@ -1,0 +1,46 @@
+{
+  "games": [
+    {
+      "url": "https://www.chess.com/game/live/150000000001",
+      "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.10.12\"]\n[Round \"-\"]\n[White \"alice\"]\n[Black \"erin\"]\n[Result \"1/2-1/2\"]\n[Timezone \"UTC\"]\n[ECO \"C18\"]\n[ECOUrl \"https://www.chess.com/openings/French-Defense-Winawer-Variation\"]\n[UTCDate \"2026.10.12\"]\n[UTCTime \"17:50:00\"]\n[WhiteElo \"1490\"]\n[BlackElo \"1495\"]\n[TimeControl \"600\"]\n[Termination \"Game drawn by agreement\"]\n[StartTime \"17:50:00\"]\n[EndDate \"2026.10.12\"]\n[EndTime \"18:00:00\"]\n[Link \"https://www.chess.com/game/live/150000000001\"]\n\n1. e4 {[%clk 0:09:58.4]} 1... e6 {[%clk 0:09:59.2]} 2. d4 {[%clk 0:09:56.0]} 2... d5 {[%clk 0:09:57.7]} 3. Nc3 {[%clk 0:09:51.3]} 3... Bb4 {[%clk 0:09:52.9]} 4. e5 {[%clk 0:09:44.8]} 4... c5 {[%clk 0:09:47.1]} 5. a3 {[%clk 0:09:38.2]} 5... Bxc3+ {[%clk 0:09:40.5]} 6. bxc3 {[%clk 0:09:35.0]} 6... Ne7 {[%clk 0:09:31.6]} 1/2-1/2\n",
+      "time_control": "600",
+      "end_time": 1791828000,
+      "rated": true,
+      "time_class": "rapid",
+      "rules": "chess",
+      "white": {
+        "rating": 1490,
+        "result": "agreed",
+        "@id": "https://api.chess.com/pub/player/alice",
+        "username": "alice"
+      },
+      "black": {
+        "rating": 1495,
+        "result": "agreed",
+        "@id": "https://api.chess.com/pub/player/erin",
+        "username": "erin"
+      }
+    },
+    {
+      "url": "https://www.chess.com/game/live/150000000002",
+      "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.10.20\"]\n[Round \"-\"]\n[White \"frank\"]\n[Black \"alice\"]\n[Result \"1-0\"]\n[Timezone \"UTC\"]\n[ECO \"A29\"]\n[ECOUrl \"https://www.chess.com/openings/English-Opening-Kings-English-Four-Knights-Variation\"]\n[UTCDate \"2026.10.20\"]\n[UTCTime \"17:55:00\"]\n[WhiteElo \"1435\"]\n[BlackElo \"1410\"]\n[TimeControl \"180+2\"]\n[Termination \"frank won by resignation\"]\n[StartTime \"17:55:00\"]\n[EndDate \"2026.10.20\"]\n[EndTime \"18:00:00\"]\n[Link \"https://www.chess.com/game/live/150000000002\"]\n\n1. c4 {[%clk 0:03:01.1]} 1... e5 {[%clk 0:03:01.4]} 2. Nc3 {[%clk 0:02:59.8]} 2... Nf6 {[%clk 0:03:00.2]} 3. Nf3 {[%clk 0:02:58.0]} 3... Nc6 {[%clk 0:02:57.6]} 4. g3 {[%clk 0:02:56.9]} 4... d5 {[%clk 0:02:52.3]} 5. cxd5 {[%clk 0:02:55.5]} 5... Nxd5 {[%clk 0:02:50.0]} 1-0\n",
+      "time_control": "180+2",
+      "end_time": 1792519200,
+      "rated": true,
+      "time_class": "blitz",
+      "rules": "chess",
+      "white": {
+        "rating": 1435,
+        "result": "win",
+        "@id": "https://api.chess.com/pub/player/frank",
+        "username": "frank"
+      },
+      "black": {
+        "rating": 1410,
+        "result": "resigned",
+        "@id": "https://api.chess.com/pub/player/alice",
+        "username": "alice"
+      }
+    }
+  ]
+}

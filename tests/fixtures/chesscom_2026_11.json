@@ -1,0 +1,67 @@
+{
+  "games": [
+    {
+      "url": "https://www.chess.com/game/live/150000000003",
+      "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.11.10\"]\n[Round \"-\"]\n[White \"carol\"]\n[Black \"alice\"]\n[Result \"0-1\"]\n[Timezone \"UTC\"]\n[ECO \"D53\"]\n[ECOUrl \"https://www.chess.com/openings/Queens-Gambit-Declined-Modern-Variation\"]\n[UTCDate \"2026.11.10\"]\n[UTCTime \"17:45:00\"]\n[WhiteElo \"1480\"]\n[BlackElo \"1510\"]\n[TimeControl \"600\"]\n[Termination \"alice won on time\"]\n[StartTime \"17:45:00\"]\n[EndDate \"2026.11.10\"]\n[EndTime \"18:00:00\"]\n[Link \"https://www.chess.com/game/live/150000000003\"]\n\n1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Bg5 Be7 5. e3 O-O 6. Nf3 Nbd7 0-1\n",
+      "time_control": "600",
+      "end_time": 1794333600,
+      "rated": true,
+      "time_class": "rapid",
+      "rules": "chess",
+      "white": {
+        "rating": 1480,
+        "result": "timeout",
+        "@id": "https://api.chess.com/pub/player/carol",
+        "username": "carol"
+      },
+      "black": {
+        "rating": 1510,
+        "result": "win",
+        "@id": "https://api.chess.com/pub/player/alice",
+        "username": "alice"
+      }
+    },
+    {
+      "url": "https://www.chess.com/game/live/150000000004",
+      "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.11.12\"]\n[Round \"-\"]\n[White \"alice\"]\n[Black \"dave\"]\n[Result \"1-0\"]\n[Timezone \"UTC\"]\n[ECO \"B90\"]\n[ECOUrl \"https://www.chess.com/openings/Sicilian-Defense-Najdorf-Variation\"]\n[UTCDate \"2026.11.12\"]\n[UTCTime \"17:54:00\"]\n[WhiteElo \"1420\"]\n[BlackElo \"1400\"]\n[TimeControl \"180+2\"]\n[Termination \"alice won by resignation\"]\n[StartTime \"17:54:00\"]\n[EndDate \"2026.11.12\"]\n[EndTime \"18:00:00\"]\n[Link \"https://www.chess.com/game/live/150000000004\"]\n\n1. e4 {[%clk 0:03:01.3]} 1... c5 {[%clk 0:03:01.0]} 2. Nf3 {[%clk 0:02:59.2]} 2... d6 {[%clk 0:02:58.7]} 3. d4 {[%clk 0:02:57.5]} 3... cxd4 {[%clk 0:02:56.1]} 4. Nxd4 {[%clk 0:02:57.0]} 4... Nf6 {[%clk 0:02:53.4]} 5. Nc3 {[%clk 0:02:55.8]} 5... a6 {[%clk 0:02:49.9]} 1-0\n",
+      "time_control": "180+2",
+      "end_time": 1794506400,
+      "rated": true,
+      "time_class": "blitz",
+      "rules": "chess",
+      "white": {
+        "rating": 1420,
+        "result": "win",
+        "@id": "https://api.chess.com/pub/player/alice",
+        "username": "alice"
+      },
+      "black": {
+        "rating": 1400,
+        "result": "resigned",
+        "@id": "https://api.chess.com/pub/player/dave",
+        "username": "dave"
+      }
+    },
+    {
+      "url": "https://www.chess.com/game/live/150000000005",
+      "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.11.14\"]\n[Round \"-\"]\n[White \"alice\"]\n[Black \"bob\"]\n[Result \"0-1\"]\n[Timezone \"UTC\"]\n[ECO \"C54\"]\n[ECOUrl \"https://www.chess.com/openings/Giuoco-Piano-Game-Main-Line\"]\n[UTCDate \"2026.11.14\"]\n[UTCTime \"18:20:00\"]\n[WhiteElo \"1500\"]\n[BlackElo \"1550\"]\n[TimeControl \"600\"]\n[Termination \"bob won by resignation\"]\n[StartTime \"18:20:00\"]\n[EndDate \"2026.11.14\"]\n[EndTime \"18:30:00\"]\n[Link \"https://www.chess.com/game/live/150000000005\"]\n\n1. e4 {[%clk 0:09:58.1]} 1... e5 {[%clk 0:09:59]} 2. Nf3 {[%clk 0:09:55]} 2... Nc6 {[%clk 0:09:56.2]} 3. Bc4 {[%clk 0:09:50.3]} 3... Bc5 {[%clk 0:09:49.8]} 4. c3 {[%clk 0:09:44.7]} 4... Nf6 {[%clk 0:09:41.3]} 5. d4 {[%clk 0:09:40.2]} 5... exd4 {[%clk 0:09:33]} 6. cxd4 {[%clk 0:09:31.9]} 6... Bb4+ {[%clk 0:09:28.4]} 7. Bd2 {[%clk 0:09:25]} 7... Bxd2+ {[%clk 0:09:20.1]} 8. Nbxd2 {[%clk 0:09:12.4]} 8... d5 {[%clk 0:09:10.6]} 0-1\n",
+      "time_control": "600",
+      "end_time": 1794679200,
+      "rated": true,
+      "time_class": "rapid",
+      "rules": "chess",
+      "white": {
+        "rating": 1500,
+        "result": "resigned",
+        "@id": "https://api.chess.com/pub/player/alice",
+        "username": "alice"
+      },
+      "black": {
+        "rating": 1550,
+        "result": "win",
+        "@id": "https://api.chess.com/pub/player/bob",
+        "username": "bob"
+      }
+    }
+  ]
+}

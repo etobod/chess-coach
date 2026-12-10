@@ -151,3 +151,90 @@ def test_secret_hidden(data_dir):
     public = settings.as_dict(public=True)
     assert "test.api_key" not in public
     assert public["thresholds.blunder_pp"] == 30
+
+
+def test_multichoice_values(data_dir):
+    settings = _load()
+    settings.set("import.time_classes", ["rapid", "blitz"])
+
+    assert _values(settings)["import.time_classes"] == ["rapid", "blitz"]
+
+    settings.save()
+    reloaded = _load()
+    assert _values(reloaded)["import.time_classes"] == ["rapid", "blitz"]
+
+    # Unknown choice, duplicate values and an empty list are all refused.
+    for bad in (["hyper"], ["rapid", "rapid"], []):
+        with pytest.raises(SettingsError):
+            reloaded.set("import.time_classes", bad)
+        assert _values(reloaded)["import.time_classes"] == ["rapid", "blitz"], bad
+
+
+def test_import_defaults(data_dir):
+    values = _values(_load())
+
+    assert values["import.time_classes"] == ["rapid"]
+    assert values["import.max_games"] == 0
+    assert type(values["import.max_games"]) is int
+    assert values["import.contact"] == ""
+
+
+def test_invalid_file_value_kept_on_save(data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    path = data_dir / "settings.json"
+    path.write_text(json.dumps({"thresholds.blunder_pp": 1000}), encoding="utf-8")
+
+    settings = _load()
+    assert _values(settings)["thresholds.blunder_pp"] == 30
+    settings.set("import.max_games", 100)
+    settings.save()
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored == {"thresholds.blunder_pp": 1000, "import.max_games": 100}
+
+    # Once the user sets that key, the new value replaces the refused one.
+    settings.set("thresholds.blunder_pp", 25)
+    settings.save()
+    assert json.loads(path.read_text(encoding="utf-8"))["thresholds.blunder_pp"] == 25
+
+
+def test_unreadable_file_uses_defaults(data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    # A directory where the file should be: reading it raises an OSError.
+    (data_dir / "settings.json").mkdir()
+
+    settings = _load()
+
+    _assert_all_defaults(settings)
+    assert len(_warnings(settings)) == 1
+    # Saving would replace the user's file with defaults: refused.
+    settings.set("import.max_games", 50)
+    with pytest.raises(SettingsError):
+        settings.save()
+    assert (data_dir / "settings.json").is_dir()
+
+
+def test_broken_file_that_cannot_be_moved(data_dir, monkeypatch):
+    import chess_coach.settings as settings_module
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    path = data_dir / "settings.json"
+    path.write_text("{broken", encoding="utf-8")
+
+    real_replace = settings_module.os.replace
+
+    def locked(source, target):
+        raise PermissionError(32, "The file is used by another process", str(source))
+
+    monkeypatch.setattr(settings_module.os, "replace", locked)
+    settings = _load()
+
+    _assert_all_defaults(settings)
+    assert len(_warnings(settings)) == 1
+    assert path.read_text(encoding="utf-8") == "{broken"
+    # Restore only os.replace: undo() would also drop CHESS_COACH_DATA.
+    monkeypatch.setattr(settings_module.os, "replace", real_replace)
+    settings.set("import.max_games", 50)
+    with pytest.raises(SettingsError):
+        settings.save()
+    assert path.read_text(encoding="utf-8") == "{broken"

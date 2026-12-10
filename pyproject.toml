@@ -28,3 +28,5 @@ chess_coach = ["migrations/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["live: talks to the real chess.com and Lichess; run with CHESS_COACH_LIVE=1 and -m live"]
+addopts = "-m 'not live'"

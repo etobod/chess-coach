@@ -16,7 +16,7 @@ def test_migrations_idempotent(data_dir):
 
     first = db.connect()
     try:
-        assert first.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert first.execute("PRAGMA user_version").fetchone()[0] == db.migrations()[-1][0]
         first.execute(
             "INSERT INTO profiles (source, username, created_at) VALUES (?, ?, ?)",
             ("chesscom", "first_player", "2026-01-01T00:00:00Z"),
@@ -29,7 +29,7 @@ def test_migrations_idempotent(data_dir):
     try:
         # Migrations were not applied a second time: the version is unchanged
         # and the row written before the reconnect survived.
-        assert second.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert second.execute("PRAGMA user_version").fetchone()[0] == db.migrations()[-1][0]
         rows = second.execute(
             "SELECT source, username, created_at FROM profiles"
         ).fetchall()
@@ -52,7 +52,7 @@ def test_fresh_database(data_dir):
     conn = db.connect()
     try:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.migrations()[-1][0]
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert TABLES <= _tables(conn)
         assert (data_dir / "coach.sqlite3").is_file()
