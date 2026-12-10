@@ -87,6 +87,13 @@ def _stored_games(conn, profile_id):
     ).fetchone()[0]
 
 
+def _stored_non_daily_games(conn, profile_id):
+    return conn.execute(
+        "SELECT COUNT(*) FROM games WHERE profile_id = ? AND time_class != 'daily'",
+        (profile_id,),
+    ).fetchone()[0]
+
+
 def test_live_sources(data_dir):
     contact = os.environ.get("CHESS_COACH_CONTACT", "").strip()
     settings = Settings.load()
@@ -106,7 +113,12 @@ def test_live_sources(data_dir):
         assert _stored_games(conn, lichess_id) >= 1
         assert _field(lichess_result, "new") >= 1
         assert _field(lichess_result, "failed") == 0
-        assert _missing(lichess_result) == {}
+        # Lichess sometimes serves a non-daily game without move times (e.g. the
+        # classical game x400tz6N), so `clk` may be missing occasionally: at most
+        # for half of the stored non-daily games. Daily games are never counted.
+        lichess_missing = _missing(lichess_result)
+        assert {name: count for name, count in lichess_missing.items() if name != "clk"} == {}
+        assert lichess_missing.get("clk", 0) * 2 <= _stored_non_daily_games(conn, lichess_id)
 
         if not contact:
             pytest.skip(

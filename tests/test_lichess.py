@@ -176,6 +176,8 @@ def test_import_stream(data_dir, fixtures_dir):
         assert _count(result, "new") == 3
         assert _count(result, "skipped") == 1
         assert _count(result, "failed") == 0
+        # The rapid game without [%clk] is a gap; the daily game is not.
+        assert dict(_count(result, "missing_fields")) == {"clk": 1}
 
         # The game with [%clk]: every ply with its clock, in seconds.
         with_clock = _moves(conn, profile, "aaaa0001")
@@ -192,6 +194,25 @@ def test_import_stream(data_dir, fixtures_dir):
             "d4", "d5", "c4", "e6", "Nc3", "Nf6", "Bg5", "Be7",
         ]
         assert [clock for _, clock in without_clock] == [None] * 8
+    finally:
+        conn.close()
+
+
+def test_clocks_dropped_by_unreadable_time_control_are_missing(data_dir):
+    # A rapid game with [%clk] comments but no readable TimeControl: its moves
+    # are stored without clocks, so the clock gap must be counted.
+    settings = _settings(["rapid"])
+    conn = db.connect()
+    try:
+        profile = _profile(conn)
+        game = _game("tcnone01", 1_000_000, "mate", "white")
+        game["pgn"] = game["pgn"].replace('[TimeControl "600+5"]', '[TimeControl "-"]').replace(
+            "1. e4 e5 2. Nf3 Nc6",
+            "1. e4 { [%clk 0:10:00] } e5 { [%clk 0:10:00] } 2. Nf3 { [%clk 0:09:58] } Nc6 { [%clk 0:09:57] }",
+        )
+        result = _run(profile, conn, settings, _fake_lichess([game], []))
+        assert [clock for _, clock in _moves(conn, profile, "tcnone01")] == [None] * 4
+        assert dict(_count(result, "missing_fields")) == {"clk": 1}
     finally:
         conn.close()
 

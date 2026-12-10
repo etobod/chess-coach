@@ -119,7 +119,9 @@ def store_game(conn: sqlite3.Connection, pid: int, game: GameRow, result: Import
     except pgn.PgnError:
         result.failed += 1
         return False
-    if "%clk" not in game.pgn:
+    # Correspondence games have no clock by nature, so a missing clock is no gap.
+    # Counted from the parsed plies: clocks are dropped when TimeControl is unreadable.
+    if game.time_class != "daily" and all(ply.clock_after is None for ply in parsed.plies):
         result.missing_fields["clk"] += 1
     cursor = conn.execute(
         "INSERT INTO games (profile_id, source_game_id, url, played_at, color, result, termination, "
