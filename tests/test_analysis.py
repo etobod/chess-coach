@@ -3,6 +3,7 @@ import io
 import json
 import math
 import sys
+from pathlib import Path
 
 import chess
 import chess.pgn
@@ -105,33 +106,22 @@ def _scores_for(game, lines_per_position):
     return table, board
 
 
+# The score tables of the two fixture games live in fixtures/seed_scores.json, which
+# tools/seed_ui_data.py reads too. Each line is the engine answer for the position before
+# a ply, scored from the side to move's view, as UCI reports it.
+_SEED_SCORES = json.loads((Path(__file__).parent / "fixtures" / "seed_scores.json").read_text(encoding="utf-8"))
+
 # blunder_game.pgn: 1. e4 e5 2. Nf3 Nc6 3. Bc4 Qg5?? 4. Nxg5, 7 plies.
 # Black's 3...Qg5 puts the queen on a square the f3 knight takes.
 # White-view evaluation: +30 up to 3...Qg5, then +900.
-BLUNDER_LINES = [
-    [{"cp": 30, "pv": ["e2e4"]}],  # start, White to move
-    [{"cp": -30, "pv": ["e7e5"]}],  # after 1. e4, Black to move
-    [{"cp": 30, "pv": ["g1f3"]}],  # after 1... e5
-    [{"cp": -30, "pv": ["b8c6"]}],  # after 2. Nf3
-    [{"cp": 30, "pv": ["f1c4"]}],  # after 2... Nc6
-    [{"cp": -30, "pv": ["g8f6"]}],  # after 3. Bc4, Black to move: White +30
-    [{"cp": 900, "pv": ["f3g5"]}],  # after 3... Qg5, White to move: White +900
-]
+BLUNDER_LINES = _SEED_SCORES["blunder_game.pgn"]["lines"]
 # The final position (after 4. Nxg5, Black to move): White +900.
-BLUNDER_FINAL = [{"cp": -900, "pv": ["c6d4"]}]
+BLUNDER_FINAL = _SEED_SCORES["blunder_game.pgn"]["final"]
 BLUNDER_PLIES = 7
 BLUNDER_PLY_INDEX = 5  # 0-based index of 3... Qg5 among the plies
 
 # mate_game.pgn: 1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7#, 7 plies.
-MATE_LINES = [
-    [{"cp": 30, "pv": ["e2e4"]}],
-    [{"cp": -30, "pv": ["e7e5"]}],
-    [{"cp": 30, "pv": ["g1f3"]}],
-    [{"cp": -30, "pv": ["g8f6"]}],
-    [{"cp": 40, "pv": ["d1h5"]}],
-    [{"cp": -100, "pv": ["g7g6"]}],
-    [{"mate": 1, "pv": ["h5f7"]}],
-]
+MATE_LINES = _SEED_SCORES["mate_game.pgn"]["lines"]
 MATE_PLIES = 7
 
 

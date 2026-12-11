@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ t('game.missing.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+<section class="game-missing">
+  <h1 class="game-missing__title">{{ t('game.missing.title') }}</h1>
+  <p class="game-missing__text">{{ t('game.missing.text') }}</p>
+  <a class="button button--outline" href="{{ back_href }}">{{ t('game.missing.back') }}</a>
+</section>
+{% endblock %}

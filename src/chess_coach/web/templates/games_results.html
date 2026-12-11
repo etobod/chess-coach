@@ -1,0 +1,114 @@
+{#- The results of the games list: the table, the no-match or no-games note and the pages.
+    Rendered inside games.html, and alone for an htmx filter or page change. -#}
+{% macro count_text() -%}
+{{ t('games.count', shown=listing.total, total=listing.everything, analysed=listing.analysed) }}
+{%- endmacro %}
+{% macro clock(control) -%}
+{%- if control and '/' not in control -%}
+{%- set parts = control.split('+') -%}
+{%- set base = parts[0] | int(-1) -%}
+{%- if base > 0 -%}{{ (base // 60) if base % 60 == 0 else (base ~ 's') }}+{{ parts[1] if parts | length > 1 else '0' }}{%- else -%}{{ control }}{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+{% set months = [t('games.month.1'), t('games.month.2'), t('games.month.3'), t('games.month.4'), t('games.month.5'), t('games.month.6'), t('games.month.7'), t('games.month.8'), t('games.month.9'), t('games.month.10'), t('games.month.11'), t('games.month.12')] %}
+{% set class_labels = {'bullet': t('choice.import.time_classes.bullet'), 'blitz': t('choice.import.time_classes.blitz'), 'rapid': t('choice.import.time_classes.rapid'), 'classical': t('choice.import.time_classes.classical'), 'daily': t('choice.import.time_classes.daily')} %}
+{% set outcome = {'win': t('games.outcome.win'), 'draw': t('games.outcome.draw'), 'loss': t('games.outcome.loss')} %}
+{% set outcome_short = {'win': t('games.outcome_short.win'), 'draw': t('games.outcome_short.draw'), 'loss': t('games.outcome_short.loss')} %}
+<div id="games-results" class="games__results">
+  {% if listing.rows %}
+  <div class="games__table-wrap">
+    <table class="games__table" role="table">
+      <caption class="visually-hidden">{{ t('games.table') }}</caption>
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader" class="games__c games__c--result">{{ t('games.col.result') }}</th>
+          <th scope="col" role="columnheader" class="games__c games__c--opponent">{{ t('games.col.opponent') }}</th>
+          <th scope="col" role="columnheader" class="games__c games__c--opening">{{ t('games.col.opening') }}</th>
+          <th scope="col" role="columnheader" class="games__c games__c--time">{{ t('games.col.time') }}</th>
+          <th scope="col" role="columnheader" class="games__c games__c--date">{{ t('games.col.date') }}</th>
+          <th scope="col" role="columnheader" class="games__c games__c--moves">{{ t('games.col.moves') }}</th>
+          <th scope="col" role="columnheader" class="games__c games__c--errors">{{ t('games.col.errors') }}</th>
+          <th scope="col" role="columnheader" class="games__c games__c--status">{{ t('games.col.status') }}</th>
+        </tr>
+      </thead>
+      <tbody role="rowgroup">
+        {% for g in listing.rows %}
+        <tr role="row">
+          <td role="cell" class="games__c games__c--result">
+            <span class="games__mark games__mark--{{ g.result }}" aria-hidden="true">{{ outcome_short.get(g.result, '?') }}</span>
+            <span class="visually-hidden">{{ outcome.get(g.result, g.result) }}</span>
+          </td>
+          <td role="cell" class="games__c games__c--opponent">
+            <span class="games__piece games__piece--{{ 'black' if g.color == 'white' else 'white' }}" aria-hidden="true"></span>
+            <a class="games__opponent" href="{{ g.href }}">{{ g.opponent_name or t('games.unknown_opponent') }}</a>
+            {% if g.opponent_rating %}<span class="games__rating">{{ g.opponent_rating }}</span>{% endif %}
+            <span class="visually-hidden">{{ t('games.opp_black') if g.color == 'white' else t('games.opp_white') }}</span>
+          </td>
+          <td role="cell" class="games__c games__c--opening">{{ g.opening_name or g.eco or '—' }}</td>
+          <td role="cell" class="games__c games__c--time">
+            {{ class_labels.get(g.time_class, g.time_class) }}{% set c = clock(g.time_control) %}{% if c %} <span class="games__clock">{{ c }}</span>{% endif %}
+          </td>
+          <td role="cell" class="games__c games__c--date">
+            {% if g.played_at and g.played_at | length >= 10 %}
+            {% set month = g.played_at[5:7] | int %}
+            <time datetime="{{ g.played_at }}">{{ g.played_at[8:10] | int }} {{ months[month - 1] if 1 <= month <= 12 else g.played_at[5:7] }} {{ g.played_at[0:4] }}</time>
+            {% else %}—{% endif %}
+          </td>
+          <td role="cell" class="games__c games__c--moves"><span class="games__inline-label">{{ t('games.col.moves') }}</span> {{ g.moves }}</td>
+          <td role="cell" class="games__c games__c--errors">
+            <span class="games__inline-label">{{ t('games.col.errors') }}</span>
+            {% if not g.analysed %}
+            <span class="games__faint" aria-hidden="true">—</span><span class="visually-hidden">{{ t('games.errors.pending') }}</span>
+            {% elif not (g.inaccuracies or g.mistakes or g.blunders) %}
+            <span class="games__clean">{{ t('games.errors.clean') }}</span>
+            {% else %}
+            <span class="games__errors">
+              {% if g.inaccuracies %}<span class="games__err games__err--inaccuracy"><span aria-hidden="true">{{ g.inaccuracies }} ?!</span><span class="visually-hidden">{{ t('games.errors.inaccuracies', count=g.inaccuracies) }}</span></span>{% endif %}
+              {% if g.mistakes %}<span class="games__err games__err--mistake"><span aria-hidden="true">{{ g.mistakes }} ?</span><span class="visually-hidden">{{ t('games.errors.mistakes', count=g.mistakes) }}</span></span>{% endif %}
+              {% if g.blunders %}<span class="games__err games__err--blunder"><span aria-hidden="true">{{ g.blunders }} ??</span><span class="visually-hidden">{{ t('games.errors.blunders', count=g.blunders) }}</span></span>{% endif %}
+            </span>
+            {% endif %}
+          </td>
+          <td role="cell" class="games__c games__c--status">
+            {% if g.analysed %}
+            <span class="status status--done"><span class="status__dot" aria-hidden="true"></span>{{ t('games.status.analysed') }}</span>
+            {% else %}
+            <span class="status"><span class="status__dot" aria-hidden="true"></span>{{ t('games.status.pending') }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if listing.pages > 1 %}
+  <div class="games__pages" role="navigation" aria-label="{{ t('games.pages') }}">
+    {% if listing.prev_href %}
+    <a class="button button--outline button--small" href="{{ listing.prev_href }}" hx-get="{{ listing.prev_href }}" hx-target="#games-results" hx-swap="outerHTML" hx-push-url="true">{{ t('games.prev') }}</a>
+    {% else %}
+    <span class="games__page-off" aria-hidden="true"></span>
+    {% endif %}
+    <span class="games__page-of">{{ t('games.page', page=listing.page, pages=listing.pages) }}</span>
+    {% if listing.next_href %}
+    <a class="button button--outline button--small" href="{{ listing.next_href }}" hx-get="{{ listing.next_href }}" hx-target="#games-results" hx-swap="outerHTML" hx-push-url="true">{{ t('games.next') }}</a>
+    {% else %}
+    <span class="games__page-off" aria-hidden="true"></span>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% elif listing.everything == 0 %}
+  <div class="games__none">
+    <p class="games__none-title">{{ t('games.none.title') }}</p>
+    <p class="games__none-text">{{ t('games.none.text') }}</p>
+  </div>
+  {% else %}
+  <div class="games__none">
+    <p class="games__none-title">{{ t('games.no_match') }}</p>
+    <p class="games__none-text">{{ t('games.no_match_hint') }}</p>
+    <a class="button button--outline button--small" href="{{ listing.clear_href }}">{{ t('games.clear') }}</a>
+  </div>
+  {% endif %}
+</div>
+{% if nav is not defined %}
+<p id="games-count" hx-swap-oob="innerHTML">{{ count_text() }}</p>
+{% endif %}

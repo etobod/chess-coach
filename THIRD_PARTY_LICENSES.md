@@ -17,5 +17,22 @@ text is in `src/chess_coach/web/static/fonts/OFL.txt`.
 | Component | Files | Licence | Source |
 |---|---|---|---|
 | htmx 2.0.11 | `src/chess_coach/web/static/vendor/htmx.min.js` | Zero-Clause BSD (0BSD) | https://github.com/bigskysoftware/htmx |
+| cm-chessboard 8.15.8 | `src/chess_coach/web/static/vendor/cm-chessboard/` (ES modules of the board, the Markers and Arrows extensions, their CSS and marker/arrow sprites; not its piece sprites) | MIT | https://github.com/shaack/cm-chessboard |
 
-The licence text is in `src/chess_coach/web/static/vendor/htmx.LICENSE.txt`.
+The htmx licence text is in `src/chess_coach/web/static/vendor/htmx.LICENSE.txt`.
+
+The cm-chessboard licence text is in `src/chess_coach/web/static/vendor/cm-chessboard/LICENSE`.
+
+## Chess pieces
+
+| Component | Files | Licence | Source |
+|---|---|---|---|
+| cburnett pieces by Colin M.L. Burnett | `src/chess_coach/web/static/pieces/cburnett.svg` (packed into one sprite by `tools/build_sprite.py`, drawings unchanged; the BSD 3-Clause text is in the sprite's leading comment) | BSD 3-Clause (the author also offers GFDL and GPL) | https://commons.wikimedia.org/wiki/Category:SVG_chess_pieces |
+| fantasy pieces by Maurizio Monge (maurimo/chess-art, commit 18baed27e8a2a721f1d60e7e27452166b3e20c1b) | `src/chess_coach/web/static/pieces/fantasy.svg` (coloured with the project's default colours by `tools/colour_chess_art.py`, drop shadow left out, packed by `tools/build_sprite.py`; the MIT notice is kept at the top of the sprite) | MIT | https://github.com/maurimo/chess-art |
+| spatial pieces by Maurizio Monge (maurimo/chess-art, commit 18baed27e8a2a721f1d60e7e27452166b3e20c1b) | `src/chess_coach/web/static/pieces/spatial.svg` (coloured with the project's default colours by `tools/colour_chess_art.py`, drop shadow left out, packed by `tools/build_sprite.py`; the MIT notice is kept at the top of the sprite) | MIT | https://github.com/maurimo/chess-art |
+
+## Sounds: Kenney Impact Sounds
+
+| Component | Files | Licence | Source |
+|---|---|---|---|
+| Impact Sounds by Kenney (kenney.nl), unchanged | `src/chess_coach/web/static/sounds/impactWood_light_000.ogg` (move), `src/chess_coach/web/static/sounds/impactWood_heavy_000.ogg` (capture) | CC0 1.0 | https://kenney.nl/assets/impact-sounds (files taken from the copy in https://github.com/drwhut/tabletop-club, `game/Sounds/`, which credits this pack as CC0) |

@@ -86,7 +86,7 @@ code {
   height: var(--cc-border-w);
   margin: 0;
   padding: 0;
-  overflow: hidden;
+  /* No overflow: hidden: clip-path already hides the text, and the UI check reads hidden overflow as cut-off text. */
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
@@ -269,6 +269,15 @@ code {
   gap: var(--cc-space-2);
   margin-left: auto;
   min-width: 0;
+}
+
+/* below 80rem the nav takes its own row under the brand and the account tools,
+   so the tools never drop to a third row */
+@media (max-width: 79.99rem) {
+  .mainnav {
+    order: 1;
+    flex-basis: 100%;
+  }
 }
 
 .switcher,
@@ -1673,8 +1682,1717 @@ code {
   --status-colour: var(--cc-link);
 }
 
+/* ---------- Games list ---------- */
+
+.games {
+  padding: var(--cc-space-5) 0 var(--cc-space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-4);
+}
+
+.games__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--cc-space-3);
+}
+
+.games__intro {
+  flex: 1 1 var(--cc-jobs-intro-min);
+  min-width: 0;
+}
+
+.games__title {
+  margin: 0;
+  font-size: var(--cc-fs-2xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.games__count {
+  margin: var(--cc-space-1) 0 0;
+  color: var(--cc-text-muted);
+}
+
+.games__sync {
+  margin: 0;
+}
+
+.games__sync-button {
+  gap: var(--cc-space-2);
+}
+
+.games__sync-icon {
+  flex: none;
+  width: var(--cc-icon-sm);
+  height: var(--cc-icon-sm);
+}
+
+/* Filter bar */
+
+.games__filters {
+  margin: 0;
+  padding: var(--cc-space-3);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--cc-space-3) var(--cc-space-4);
+}
+
+.games__group {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* when a choice wraps (Time class on a phone), its options grow to fill each row instead of leaving one alone */
+.games__group .segmented {
+  display: flex;
+}
+
+.games__group .segmented__option {
+  flex: 1 1 auto;
+}
+
+.games__group .segmented__option > span {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+/* on a phone the six time classes cannot share one row: two even rows of three */
+@media (max-width: 29.99rem) {
+  .games__group .segmented--thirds {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+.games__label {
+  display: block;
+  padding: 0 0 var(--cc-space-1);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.games__field {
+  flex: 1 1 var(--cc-games-filter-min);
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.games__field--wide {
+  flex-grow: 2;
+}
+
+.games__select {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Results card */
+
+.games__results {
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  transition: opacity var(--cc-duration) ease-out;
+}
+
+/* a filter or page change is loading: the old rows dim until the new ones arrive */
+.games__filters.htmx-request ~ .games__results,
+.games__results:has(.htmx-request) {
+  opacity: var(--cc-busy-opacity);
+}
+
+.games__table-wrap {
+  container-type: inline-size;
+}
+
+.games__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--cc-fs-sm);
+}
+
+.games__table th {
+  padding: var(--cc-space-3);
+  border-bottom: var(--cc-border-w) solid var(--cc-border);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-bold);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.games__table td {
+  padding: var(--cc-space-2) var(--cc-space-3);
+  vertical-align: middle;
+}
+
+.games__table tbody tr + tr {
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.games__table tbody tr:hover {
+  background: var(--cc-surface-2);
+}
+
+.games__c--opening {
+  color: var(--cc-text-muted);
+}
+
+.games__c--time,
+.games__c--date,
+.games__c--errors,
+.games__c--status {
+  white-space: nowrap;
+}
+
+.games__c--date {
+  color: var(--cc-text-muted);
+}
+
+.games__c--moves {
+  font-family: var(--cc-font-mono);
+  text-align: right;
+}
+
+.games__table th.games__c--moves {
+  font-family: var(--cc-font-sans);
+  text-align: right;
+}
+
+/* the "Moves" word appears only on the narrow cards, where there is no column heading */
+.games__inline-label {
+  display: none;
+}
+
+.games__mark {
+  display: inline-grid;
+  place-items: center;
+  width: var(--cc-result-mark);
+  height: var(--cc-result-mark);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-3);
+  color: var(--cc-draw);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.games__mark--win {
+  background: var(--cc-good-soft);
+  color: var(--cc-win);
+}
+
+.games__mark--loss {
+  background: var(--cc-blunder-soft);
+  color: var(--cc-loss);
+}
+
+.games__c--opponent {
+  overflow-wrap: anywhere;
+}
+
+.games__piece {
+  display: inline-block;
+  width: var(--cc-piece-swatch);
+  height: var(--cc-piece-swatch);
+  margin-right: var(--cc-space-1);
+  border: var(--cc-border-w) solid var(--cc-border-strong);
+  border-radius: var(--cc-radius-pill);
+  vertical-align: middle;
+}
+
+.games__piece--white {
+  background: var(--cc-eval-white);
+}
+
+.games__piece--black {
+  background: var(--cc-eval-black);
+}
+
+.games__opponent {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--cc-hit);
+  color: var(--cc-text);
+  font-weight: var(--cc-fw-medium);
+  text-decoration: none;
+}
+
+.games__opponent:hover {
+  color: var(--cc-link);
+  text-decoration: underline;
+}
+
+.games__rating {
+  margin-left: var(--cc-space-1);
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-mono);
+}
+
+.games__clock {
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-mono);
+}
+
+/* the player's own errors, in the annotation glyphs of a scoresheet */
+.games__errors {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--cc-space-1) var(--cc-space-3);
+}
+
+.games__err {
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-md);
+  font-weight: var(--cc-fw-medium);
+}
+
+.games__err--inaccuracy {
+  color: var(--cc-inaccuracy);
+}
+
+.games__err--mistake {
+  color: var(--cc-mistake);
+}
+
+.games__err--blunder {
+  color: var(--cc-blunder);
+}
+
+.games__clean,
+.games__faint {
+  color: var(--cc-text-muted);
+}
+
+/* Narrow: each game becomes a small card. The headings leave the layout (see PATTERNS.md);
+   the table roles keep each cell's column for screen readers. */
+@container (width < 52rem) {
+  .games__table thead {
+    display: none;
+  }
+
+  .games__table,
+  .games__table tbody {
+    display: block;
+  }
+
+  .games__table tbody tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) fit-content(40%);
+    grid-template-areas:
+      "result opponent date"
+      "result opening opening"
+      "result time moves"
+      "result status errors";
+    gap: var(--cc-space-1) var(--cc-space-3);
+    align-items: center;
+    padding: var(--cc-space-3) var(--cc-space-4);
+  }
+
+  .games__table td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+  }
+
+  /* the mark sits level with the opponent's name, whose link is one touch target high */
+  .games__table td.games__c--result {
+    grid-area: result;
+    align-self: start;
+    padding-top: calc((var(--cc-hit) - var(--cc-result-mark)) / 2);
+  }
+
+  .games__c--opponent {
+    grid-area: opponent;
+  }
+
+  .games__c--opening {
+    grid-area: opening;
+  }
+
+  .games__c--time {
+    grid-area: time;
+    white-space: normal;
+  }
+
+  .games__c--date {
+    grid-area: date;
+    text-align: right;
+  }
+
+  .games__c--moves {
+    grid-area: moves;
+  }
+
+  .games__c--errors {
+    grid-area: errors;
+    justify-self: end;
+    text-align: right;
+    white-space: normal;
+  }
+
+  .games__errors {
+    justify-content: flex-end;
+  }
+
+  .games__c--status {
+    grid-area: status;
+    white-space: normal;
+  }
+
+  .games__inline-label {
+    display: inline;
+    color: var(--cc-text-muted);
+    font-family: var(--cc-font-sans);
+  }
+}
+
+/* Pages */
+
+.games__pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cc-space-2) var(--cc-space-3);
+  padding: var(--cc-space-3) var(--cc-space-4);
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.games__page-of {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+/* first or last page: the missing link keeps its place, so "Page n of m" stays centred */
+.games__page-off {
+  min-width: var(--cc-hit);
+}
+
+/* No games, or none that match */
+
+.games__none {
+  padding: var(--cc-space-10) var(--cc-space-6);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--cc-space-2);
+  text-align: center;
+}
+
+.games__none-title {
+  margin: 0;
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+}
+
+.games__none-text {
+  margin: 0 0 var(--cc-space-2);
+  max-width: var(--cc-measure);
+  color: var(--cc-text-muted);
+}
+
+/* ---------- Game page ---------- */
+
+/* Narrow: one column, board first, then the moves, then the card.
+   From 48rem the scoresheet sits beside the board; from 72rem the card takes a left column
+   (media queries cannot read a custom property). */
+.game {
+  /* the board's side: as large as allowed, and it fits the window height on wide screens */
+  --cc-game-board: max(var(--cc-game-board-min), min(var(--cc-game-board-max), calc(100vh - var(--cc-game-chrome))));
+  padding: var(--cc-space-4) 0 var(--cc-space-8);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "back"
+    "stage"
+    "moves"
+    "info";
+  gap: var(--cc-space-3) var(--cc-space-4);
+  align-items: start;
+}
+
+.game__back {
+  grid-area: back;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cc-space-1);
+  min-height: var(--cc-hit);
+  padding-right: var(--cc-space-2);
+  color: var(--cc-link);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-medium);
+  text-decoration: none;
+}
+
+.game__back:hover {
+  text-decoration: underline;
+}
+
+.game__back-icon {
+  flex: none;
+  width: var(--cc-icon-sm);
+  height: var(--cc-icon-sm);
+}
+
+/* Board and its buttons; the board fits the window height on wide screens */
+.game__stage {
+  grid-area: stage;
+  width: 100%;
+  max-width: var(--cc-game-board);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+}
+
+/* an analysed game keeps the graph in the window with the board, and gives the eval bar its strip */
+.game--analysed {
+  --cc-game-board: max(var(--cc-game-board-min), min(var(--cc-game-board-max), calc(100vh - var(--cc-game-chrome) - var(--cc-graph-block))));
+}
+
+.game--analysed .game__stage {
+  max-width: calc(var(--cc-game-board) + var(--cc-eval-bar-w) + var(--cc-space-2));
+}
+
+.game__view {
+  display: flex;
+  align-items: stretch;
+  gap: var(--cc-space-2);
+}
+
+.game__view .board {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* [hidden] on the page's own panels wins over their display rules */
+.game [hidden] {
+  display: none;
+}
+
+/* Eval bar: White's share from the bottom, Black's above it; it turns with the board */
+.evalbar {
+  position: relative;
+  flex: none;
+  width: var(--cc-eval-bar-w);
+  border-radius: var(--cc-radius-xs);
+  overflow: hidden;
+  background: var(--cc-eval-black);
+}
+
+/* out of the flow: the 1x100 view box would otherwise set the row height through its ratio */
+.evalbar__svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.evalbar[data-orientation="black"] .evalbar__svg {
+  transform: scaleY(-1);
+}
+
+.evalbar__white {
+  fill: var(--cc-eval-white);
+  transition: y var(--cc-eval-duration) ease-out, height var(--cc-eval-duration) ease-out;
+}
+
+.evalbar__mid {
+  stroke: var(--cc-chart-axis);
+  stroke-width: var(--cc-border-w);
+}
+
+/* "Previewing engine line" over the board's top-left corner */
+.board {
+  position: relative;
+}
+
+.board__preview {
+  position: absolute;
+  top: var(--cc-space-2);
+  left: var(--cc-space-2);
+  margin: 0;
+  padding: var(--cc-space-1) var(--cc-space-2);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-preview-bg);
+  color: var(--cc-preview-ink);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-medium);
+  pointer-events: none;
+}
+
+.board {
+  --cc-sq-light: var(--cc-board-light);
+  --cc-sq-dark: var(--cc-board-dark);
+  --cc-sq-coord-light: var(--cc-board-coord-on-light);
+  --cc-sq-coord-dark: var(--cc-board-coord-on-dark);
+}
+
+.board[data-board-theme="blue"] {
+  --cc-sq-light: var(--cc-board-blue-light);
+  --cc-sq-dark: var(--cc-board-blue-dark);
+  --cc-sq-coord-light: var(--cc-board-blue-coord-light);
+  --cc-sq-coord-dark: var(--cc-board-blue-coord-dark);
+}
+
+.board[data-board-theme="green"] {
+  --cc-sq-light: var(--cc-board-green-light);
+  --cc-sq-dark: var(--cc-board-green-dark);
+  --cc-sq-coord-light: var(--cc-board-green-coord-light);
+  --cc-sq-coord-dark: var(--cc-board-green-coord-dark);
+}
+
+.board[data-board-theme="grey"] {
+  --cc-sq-light: var(--cc-board-grey-light);
+  --cc-sq-dark: var(--cc-board-grey-dark);
+  --cc-sq-coord-light: var(--cc-board-grey-coord-light);
+  --cc-sq-coord-dark: var(--cc-board-grey-coord-dark);
+}
+
+/* before the script draws the board, the empty squares already hold its place */
+.board__surface {
+  width: 100%;
+  aspect-ratio: 1;
+  background: repeating-conic-gradient(var(--cc-sq-dark) 0 25%, var(--cc-sq-light) 0 50%) 0 0 / 25% 25%;
+}
+
+.board__noscript {
+  margin: var(--cc-space-2) 0 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.cm-chessboard.cc-board {
+  display: block;
+}
+
+.cm-chessboard.cc-board .board .square.white {
+  fill: var(--cc-sq-light);
+}
+
+.cm-chessboard.cc-board .board .square.black {
+  fill: var(--cc-sq-dark);
+}
+
+.cm-chessboard.cc-board .board .border {
+  fill: var(--cc-sq-dark);
+  stroke: none;
+}
+
+/* coordinates outside: the frame takes the page colour, so they read as labels beside the board */
+.cm-chessboard.cc-board.border-type-frame .board .border {
+  fill: var(--cc-bg);
+}
+
+.cm-chessboard.cc-board.border-type-frame .board .border-inner {
+  fill: var(--cc-sq-dark);
+  stroke: none;
+}
+
+.cm-chessboard.cc-board .coordinates,
+.cm-chessboard.cc-board .markers-layer,
+.cm-chessboard.cc-board .pieces-layer,
+.cm-chessboard.cc-board .markers-top-layer {
+  pointer-events: none;
+  user-select: none;
+}
+
+.cm-chessboard.cc-board .coordinate {
+  font-family: var(--cc-font-sans);
+  font-weight: var(--cc-fw-bold);
+}
+
+/* cm-chessboard sizes coordinates at a quarter of a square, which crowds the a-file on a large board:
+   inside the board they follow its width within small bounds (its inline size beats a plain rule) */
+.board__surface {
+  container-type: inline-size;
+}
+
+.cm-chessboard.cc-board:not(.border-type-frame) .coordinate {
+  font-size: clamp(var(--cc-board-coord-min), var(--cc-board-coord-fluid), var(--cc-fs-sm)) !important;
+}
+
+/* inside the board, a letter or number may touch a piece that fills its square: a halo in its square's colour,
+   painted under the glyph, keeps it readable on top of the piece */
+.cm-chessboard.cc-board:not(.border-type-frame) .coordinate {
+  paint-order: stroke;
+  stroke-width: var(--cc-board-coord-halo);
+  stroke-linejoin: round;
+}
+
+.cm-chessboard.cc-board:not(.border-type-frame) .coordinate.white {
+  stroke: var(--cc-sq-light);
+}
+
+.cm-chessboard.cc-board:not(.border-type-frame) .coordinate.black {
+  stroke: var(--cc-sq-dark);
+}
+
+/* best-move and preview arrows, and the quality glyph on the destination square */
+.cm-chessboard.cc-board .arrow-line {
+  stroke-linecap: round;
+}
+
+.cm-chessboard.cc-board .arrow-best .arrow-line {
+  stroke: var(--cc-arrow-best);
+}
+
+.cm-chessboard.cc-board .arrow-best .arrow-head {
+  fill: var(--cc-arrow-best);
+}
+
+.cm-chessboard.cc-board .arrow-preview .arrow-line {
+  stroke: var(--cc-arrow-preview);
+}
+
+.cm-chessboard.cc-board .arrow-preview .arrow-head {
+  fill: var(--cc-arrow-preview);
+}
+
+.cm-chessboard.cc-board .quality-mark__disc {
+  stroke: var(--cc-text-inverse);
+  stroke-width: var(--cc-graph-ring);
+}
+
+.cm-chessboard.cc-board .quality-mark--inaccuracy .quality-mark__disc {
+  fill: var(--cc-inaccuracy);
+}
+
+.cm-chessboard.cc-board .quality-mark--mistake .quality-mark__disc {
+  fill: var(--cc-mistake);
+}
+
+.cm-chessboard.cc-board .quality-mark--blunder .quality-mark__disc {
+  fill: var(--cc-blunder);
+}
+
+.cm-chessboard.cc-board .quality-mark__glyph {
+  fill: var(--cc-text-inverse);
+  font-family: var(--cc-font-sans);
+  font-weight: var(--cc-fw-bold);
+}
+
+.cm-chessboard.cc-board .coordinate.white {
+  fill: var(--cc-sq-coord-light);
+}
+
+.cm-chessboard.cc-board .coordinate.black {
+  fill: var(--cc-sq-coord-dark);
+}
+
+.cm-chessboard.cc-board.border-type-frame .coordinate {
+  fill: var(--cc-text-muted);
+}
+
+.cm-chessboard.cc-board .last-move__square {
+  fill: var(--cc-board-last-move);
+}
+
+/* the move announcer: unseen, laid out across the board so its text wraps instead of running off the page */
+.board__speech {
+  inset: 0 auto auto 0;
+  width: 100%;
+  white-space: normal;
+}
+
+/* two rows at every width, both from the left edge: the step buttons with the move on the board,
+   then the view tools */
+.board__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-1);
+}
+
+.board__tools {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-1);
+}
+
+/* Arrows and Analysis: when on, filled with brass and underlined by the scoresheet's current-move line */
+.board__toggle[aria-pressed="true"] {
+  background: var(--cc-accent-soft);
+  box-shadow: inset 0 calc(var(--cc-nav-line) * -1) 0 var(--cc-accent);
+  color: var(--cc-text);
+}
+
+.board__toggle[aria-pressed="true"] .board__icon {
+  color: var(--cc-accent);
+}
+
+.board__toggle[aria-pressed="true"]:hover {
+  background: var(--cc-surface-3);
+}
+
+/* "?": the way into the shortcuts list, drawn as a round key */
+.board__keys {
+  border: var(--cc-border-w) solid var(--cc-border-strong);
+  border-radius: var(--cc-radius-pill);
+  background: transparent;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+}
+
+.board__keys:hover {
+  color: var(--cc-text);
+}
+
+/* on a phone the tools keep icon and word, packed closer */
+@media (max-width: 29.99rem) {
+  .board__tools .board__button--text {
+    gap: var(--cc-space-1);
+    padding: 0 var(--cc-space-2);
+  }
+}
+
+.board__button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--cc-space-2);
+  min-width: var(--cc-hit);
+  min-height: var(--cc-hit);
+  padding: 0;
+  border: 0;
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface);
+  color: var(--cc-text);
+  font: inherit;
+  font-size: var(--cc-fs-sm);
+  cursor: pointer;
+}
+
+.board__button:hover {
+  background: var(--cc-surface-3);
+}
+
+.board__button[aria-disabled="true"] {
+  background: var(--cc-surface);
+  color: var(--cc-text-faint);
+  cursor: default;
+}
+
+.board__button--text {
+  padding: 0 var(--cc-space-3);
+  color: var(--cc-text-muted);
+}
+
+.board__icon {
+  flex: none;
+  width: var(--cc-icon);
+  height: var(--cc-icon);
+}
+
+/* the move on the board, right after the step buttons */
+.board__where {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-left: var(--cc-space-2);
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh-tight);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+/* Win-chance graph: the course of the game at a glance; a click on it jumps to that move */
+.graph {
+  padding: var(--cc-space-3);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.graph__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--cc-space-1) var(--cc-space-3);
+  margin-bottom: var(--cc-space-2);
+}
+
+.graph__title {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-medium);
+}
+
+.graph__now {
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-sm);
+}
+
+.graph__plot {
+  position: relative;
+  height: var(--cc-graph-h);
+  border-radius: var(--cc-radius-sm);
+  overflow: hidden;
+}
+
+.graph__svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.graph__ground {
+  fill: var(--cc-surface-2);
+}
+
+.graph__white {
+  fill: var(--cc-chart-white);
+}
+
+.graph__black {
+  fill: var(--cc-chart-black);
+}
+
+.graph__axis {
+  stroke: var(--cc-chart-axis);
+  stroke-width: var(--cc-border-w);
+}
+
+.graph__cursor {
+  stroke: var(--cc-chart-cursor);
+  stroke-width: var(--cc-graph-cursor);
+}
+
+/* a flagged move: a disc in its quality colour, cut out of the curve by a ring of the panel colour */
+.graph__ring,
+.graph__dot {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.graph__ring {
+  stroke: var(--cc-surface);
+  stroke-width: calc(var(--cc-graph-dot) + var(--cc-graph-ring) * 2);
+}
+
+.graph__dot {
+  stroke-width: var(--cc-graph-dot);
+}
+
+.graph__dot--inaccuracy {
+  stroke: var(--cc-inaccuracy);
+}
+
+.graph__dot--mistake {
+  stroke: var(--cc-mistake);
+}
+
+.graph__dot--blunder {
+  stroke: var(--cc-blunder);
+}
+
+/* one strip per move over the plot: the click targets */
+.graph__hits {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+/* Move i is drawn at x = i/count, so its strip is centred there: a half strip leads, and the last strip is a half. */
+.graph__hits::before {
+  content: "";
+  flex: 0.5 1 0;
+}
+
+.graph__hit {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.graph__hit:last-child {
+  flex-grow: 0.5;
+}
+
+.graph__hit:hover {
+  background: var(--cc-accent-soft);
+}
+
+.graph__hit:focus-visible {
+  outline-offset: calc(var(--cc-focus-w) * -1);
+}
+
+/* move numbers under the plot, each at its move */
+.graph__ticks {
+  display: flex;
+  height: var(--cc-space-5);
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-2xs);
+}
+
+.graph__tick {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.graph__tick-label {
+  position: absolute;
+  top: var(--cc-space-1);
+  right: 0;
+  transform: translateX(50%);
+}
+
+.graph__tick-label--start {
+  right: auto;
+  left: 0;
+  transform: none;
+}
+
+.graph__tick-label--end {
+  transform: none;
+}
+
+/* An unanalysed game: where the graph would be */
+.pending {
+  padding: var(--cc-space-4);
+  border: var(--cc-border-w) dashed var(--cc-border-strong);
+  border-radius: var(--cc-radius-md);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--cc-space-2);
+}
+
+.pending__text {
+  margin: 0;
+  max-width: var(--cc-measure);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.pending__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--cc-hit);
+  color: var(--cc-link);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-medium);
+}
+
+/* Right column: engine, scoresheet, engine facts */
+.game__side {
+  grid-area: moves;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+/* Engine: the score, the engine and its depth, then its lines */
+.engine {
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.engine__head {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-3);
+  padding: var(--cc-space-3);
+}
+
+.engine__eval {
+  flex: none;
+  min-width: var(--cc-line-first-min);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.engine__meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+/* engine name and depth stay on one line; when short of room the name is cut, the depth never */
+/* the engine name over its depth, always: two short lines read better than one that breaks where it must */
+.engine__about {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.engine__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.engine__depth {
+  flex: none;
+  white-space: nowrap;
+}
+
+.engine__win {
+  flex: none;
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-xs);
+}
+
+.engine__lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.engine__lines li + li {
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+/* the move the engine wants stands out; the rest of the line follows it in the muted colour */
+.engine__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--cc-space-1);
+  width: 100%;
+  min-height: var(--cc-hit);
+  padding: var(--cc-space-2) var(--cc-space-3);
+  border: 0;
+  background: transparent;
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.engine__line:hover {
+  background: var(--cc-surface-3);
+}
+
+.engine__line:focus-visible {
+  outline-offset: calc(var(--cc-focus-w) * -1);
+  background: var(--cc-surface-3);
+}
+
+.engine__first {
+  min-width: var(--cc-line-first-min);
+  margin-right: var(--cc-space-1);
+  padding: 0 var(--cc-space-2);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-3);
+  color: var(--cc-text);
+  font-weight: var(--cc-fw-medium);
+  text-align: center;
+}
+
+.engine__line:hover .engine__first {
+  background: var(--cc-surface-2);
+}
+
+.engine__move:hover {
+  color: var(--cc-text);
+  text-decoration: underline;
+}
+
+.engine__none {
+  margin: 0;
+  padding: var(--cc-space-3);
+  border-top: var(--cc-border-w) solid var(--cc-border);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+/* Engine facts of a flagged move */
+.facts {
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.facts__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cc-space-2);
+}
+
+.facts__title {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-bold);
+}
+
+.facts__quality {
+  padding: var(--cc-space-1) var(--cc-space-2);
+  border-radius: var(--cc-radius-pill);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-bold);
+}
+
+.facts__glyph {
+  font-family: var(--cc-font-mono);
+}
+
+.facts--inaccuracy .facts__quality {
+  background: var(--cc-inaccuracy-soft);
+  color: var(--cc-inaccuracy);
+}
+
+.facts--mistake .facts__quality {
+  background: var(--cc-mistake-soft);
+  color: var(--cc-mistake);
+}
+
+.facts--blunder .facts__quality {
+  background: var(--cc-blunder-soft);
+  color: var(--cc-blunder);
+}
+
+.facts__list {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, var(--cc-facts-label-w)) minmax(0, 1fr);
+  gap: var(--cc-space-2) var(--cc-space-3);
+  font-size: var(--cc-fs-sm);
+}
+
+.facts__list dt {
+  color: var(--cc-text-muted);
+}
+
+.facts__list dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.facts__mono {
+  font-family: var(--cc-font-mono);
+}
+
+.facts__best {
+  color: var(--cc-good);
+}
+
+.facts__span {
+  color: var(--cc-text-muted);
+}
+
+.facts__fast {
+  margin-left: var(--cc-space-1);
+  padding: 0 var(--cc-space-2);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-mistake-soft);
+  color: var(--cc-mistake);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-medium);
+  white-space: nowrap;
+}
+
+.facts__muted {
+  color: var(--cc-text-muted);
+}
+
+.facts__fen {
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-xs);
+  word-break: break-all;
+}
+
+.facts-none {
+  margin: 0;
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+/* Scoresheet: move number, White's move, Black's move */
+.moves {
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.moves__sheet {
+  position: relative;
+  max-height: var(--cc-game-moves-h);
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: var(--cc-game-num-w) minmax(0, 1fr) minmax(0, 1fr);
+  align-content: start;
+  border-radius: var(--cc-radius-md);
+}
+
+.moves__num {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 var(--cc-space-2);
+  background: var(--cc-surface-2);
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-xs);
+}
+
+.moves__gap {
+  display: flex;
+  align-items: center;
+  padding: 0 var(--cc-space-3);
+  color: var(--cc-text-muted);
+}
+
+.moves__move {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-1);
+  min-width: 0;
+  min-height: var(--cc-control-h);
+  padding: 0 var(--cc-space-3);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--cc-text);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.moves__move:hover {
+  background: var(--cc-surface-3);
+}
+
+.moves__move:focus-visible {
+  outline-offset: calc(var(--cc-focus-offset) * -1 - var(--cc-focus-w));
+}
+
+/* the move on the board: a brass bar down its left edge, as on a marked scoresheet */
+.moves__move[aria-current="step"] {
+  background: var(--cc-accent-soft);
+  box-shadow: inset var(--cc-nav-line) 0 0 var(--cc-accent);
+  font-weight: var(--cc-fw-medium);
+}
+
+.moves__san {
+  overflow-wrap: anywhere;
+}
+
+.moves__badge {
+  font-weight: var(--cc-fw-medium);
+}
+
+.moves__move--inaccuracy .moves__badge {
+  color: var(--cc-inaccuracy);
+}
+
+.moves__move--mistake .moves__badge {
+  color: var(--cc-mistake);
+}
+
+.moves__move--blunder .moves__badge {
+  color: var(--cc-blunder);
+}
+
+.moves__none {
+  margin: 0;
+  padding: var(--cc-space-4);
+  color: var(--cc-text-muted);
+}
+
+/* Game card and the player's errors */
+.game__info {
+  grid-area: info;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--cc-space-3);
+}
+
+.game__card,
+.game__errors {
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.game__card p,
+.game__errors p {
+  margin: 0;
+}
+
+.game__kind {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2);
+}
+
+.game__clock {
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-mono);
+}
+
+.game__tag {
+  margin-left: auto;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.game__when {
+  margin-top: calc(var(--cc-space-2) * -1);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.game__players {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+}
+
+.game__player {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+  min-width: 0;
+}
+
+.game__disc {
+  flex: none;
+  width: var(--cc-game-side-disc);
+  height: var(--cc-game-side-disc);
+  border: var(--cc-border-w) solid var(--cc-border-strong);
+  border-radius: var(--cc-radius-pill);
+}
+
+.game__disc--white {
+  background: var(--cc-eval-white);
+}
+
+.game__disc--black {
+  background: var(--cc-eval-black);
+}
+
+.game__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.game__player--you .game__name {
+  font-weight: var(--cc-fw-bold);
+}
+
+.game__rating {
+  margin-left: auto;
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-sm);
+}
+
+.game__result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--cc-space-1) var(--cc-space-3);
+  padding-top: var(--cc-space-3);
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.game__score {
+  font-size: var(--cc-fs-xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.game__end {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.game__opening {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.game__eco {
+  color: var(--cc-text);
+  font-family: var(--cc-font-mono);
+}
+
+.game__heading {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-bold);
+}
+
+/* the scoresheet's annotation glyphs as the key of the tally */
+.game__tally {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-1);
+}
+
+.game__count {
+  display: flex;
+  align-items: baseline;
+  gap: var(--cc-space-3);
+}
+
+.game__count-label {
+  min-width: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.game__glyph {
+  display: inline-block;
+  min-width: var(--cc-space-6);
+  font-family: var(--cc-font-mono);
+  font-weight: var(--cc-fw-medium);
+}
+
+.game__count-n {
+  order: 1;
+  margin-left: auto;
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+}
+
+.game__count--inaccuracy :is(.game__glyph, .game__count-n) {
+  color: var(--cc-inaccuracy);
+}
+
+.game__count--mistake :is(.game__glyph, .game__count-n) {
+  color: var(--cc-mistake);
+}
+
+.game__count--blunder :is(.game__glyph, .game__count-n) {
+  color: var(--cc-blunder);
+}
+
+.game__note {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+@media (min-width: 48rem) {
+  .game {
+    grid-template-columns: minmax(0, var(--cc-game-board-max)) minmax(var(--cc-game-moves-min), 1fr);
+    grid-template-areas:
+      "back back"
+      "stage moves"
+      "info info";
+    align-items: stretch;
+  }
+
+  .game__back,
+  .game__stage,
+  .game__info {
+    align-self: start;
+  }
+
+  .game__info {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+@media (min-width: 72rem) {
+  .game {
+    grid-template-columns: var(--cc-game-side-w) minmax(0, var(--cc-game-board-max)) minmax(var(--cc-game-moves-min), 1fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      "back stage moves"
+      "info stage moves";
+  }
+
+  .game__info {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* "z": the analysis hidden, to replay the game without hints; the bar keeps its strip so the board stays put */
+.game--blind .evalbar {
+  visibility: hidden;
+}
+
+.game--blind :is(.graph, .engine, .facts, .facts-none, .moves__badge, .moves__quality) {
+  display: none;
+}
+
+/* Keyboard shortcuts: each key drawn as a keycap, beside what it does */
+.keys {
+  width: min(var(--cc-keys-w), calc(100vw - var(--cc-space-8)));
+  max-width: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cc-radius-lg);
+  background: var(--cc-surface);
+  color: var(--cc-text);
+  box-shadow: var(--cc-shadow-2);
+}
+
+.keys::backdrop {
+  background: var(--cc-overlay);
+}
+
+.keys__body {
+  padding: var(--cc-space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-4);
+}
+
+.keys__head {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-3);
+}
+
+.keys__title {
+  margin: 0;
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.keys__form {
+  margin: 0 0 0 auto;
+}
+
+.keys__close {
+  display: grid;
+  place-items: center;
+  width: var(--cc-hit);
+  height: var(--cc-hit);
+  padding: 0;
+  border: 0;
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-surface-2);
+  color: var(--cc-text);
+  cursor: pointer;
+}
+
+.keys__close:hover {
+  background: var(--cc-surface-3);
+}
+
+.keys__list {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--cc-space-3) var(--cc-space-4);
+  align-items: center;
+  font-size: var(--cc-fs-sm);
+}
+
+.keys__keys {
+  display: flex;
+  gap: var(--cc-space-1);
+}
+
+.keys__what {
+  margin: 0;
+  min-width: 0;
+}
+
+.keys__cap {
+  min-width: var(--cc-keycap-min);
+  padding: var(--cc-space-1) var(--cc-space-2);
+  border: var(--cc-border-w) solid var(--cc-border-strong);
+  border-bottom-width: var(--cc-keycap-edge);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-2);
+  color: var(--cc-text);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh-tight);
+  text-align: center;
+}
+
+/* An unknown game */
+
+.game-missing {
+  max-width: var(--cc-empty-max);
+  margin: 0 auto;
+  padding: var(--cc-space-16) 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--cc-space-3);
+  text-align: center;
+}
+
+.game-missing__title {
+  margin: 0;
+  font-size: var(--cc-fs-2xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.game-missing__text {
+  margin: 0 0 var(--cc-space-2);
+  max-width: var(--cc-measure);
+  color: var(--cc-text-muted);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .games__results {
+    transition: none;
+  }
+
   .toggle::before {
+    transition: none;
+  }
+
+  .evalbar__white {
     transition: none;
   }
 

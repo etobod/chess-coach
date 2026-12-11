@@ -23,8 +23,8 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from chess_coach import db, i18n, jobs, paths, profiles
-from chess_coach.web import accounts, jobs_view, settings_view
+from chess_coach import db, games, i18n, jobs, paths, profiles
+from chess_coach.web import accounts, games_view, jobs_view, settings_view
 from chess_coach.settings import Settings, SettingsError
 
 logger = logging.getLogger(__name__)
@@ -216,8 +216,53 @@ def create_app(
             return RedirectResponse("/welcome", status_code=303)
         return page(request, "empty.html", "dashboard")
 
+    @app.get("/games", response_class=HTMLResponse)
+    def games_page(request: Request) -> HTMLResponse:
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return page(request, "empty.html", "games")
+        conn = db.connect()
+        try:
+            listing = games_view.view(conn, profile.id, request.query_params, settings)
+        finally:
+            conn.close()
+        fragment = (request.headers.get("HX-Request") == "true" and request.headers.get("HX-Boosted") != "true"
+                    and request.headers.get("HX-History-Restore-Request") != "true")
+        if fragment:
+            # A filter or page change swaps only the results; a history restore needs the whole page.
+            response = templates.TemplateResponse(request, "games_results.html", {**_look(settings), "listing": listing})
+        else:
+            response = page(request, "games.html", "games", listing=listing)
+        # The same URL answers a fragment or a page, so caches must keep them apart.
+        response.headers["Vary"] = "HX-Request, HX-History-Restore-Request"
+        return response
+
+    @app.get("/games/{game_id}", response_class=HTMLResponse)
+    def game_page(request: Request, game_id: int) -> HTMLResponse:
+        settings = Settings.load()
+        conn = db.connect()
+        try:
+            view = games.game_view(conn, game_id, settings)
+        finally:
+            conn.close()
+        back = games_view.back_href(request.query_params.get("back"))
+        if view is None:
+            response = page(request, "game_missing.html", "games", back_href=back)
+            response.status_code = 404
+            return response
+        board = {
+            "theme": settings.get("ui.board_theme"),
+            "coordinates": settings.get("ui.coordinates"),
+            "sprite": f"/static/pieces/{settings.get('ui.piece_set')}.svg",
+            "sounds": games_view.SOUNDS if settings.get("ui.sounds") else None,
+        }
+        graph = games_view.graph(games.graph_points(view["plies"]), games_view.GRAPH_WIDTH, games_view.GRAPH_HEIGHT)
+        return page(request, "game.html", "games", view=view, board=board, graph=graph,
+                    step=games_view.read_ply(request.query_params, len(view["plies"])), back_href=back)
+
     for key, href in NAV:
-        if key not in ("settings", "dashboard", "jobs"):
+        if key not in ("settings", "dashboard", "jobs", "games"):
             app.add_api_route(href, placeholder(key), methods=["GET"], response_class=HTMLResponse)
 
     def profile_choices() -> list[tuple[str, str]]:

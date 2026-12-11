@@ -269,13 +269,19 @@ FIELDS: list[Field] = [
     Field(key="ui.board_theme", type="choice", default="brown", group="ui", label="settings.ui.board_theme",
           choices=("brown", "blue", "green", "grey")),
     Field(key="ui.piece_set", type="choice", default="cburnett", group="ui", label="settings.ui.piece_set",
-          choices=("cburnett",)),
+          choices=("cburnett", "fantasy", "spatial")),
     Field(key="ui.coordinates", type="choice", default="inside", group="ui", label="settings.ui.coordinates",
           choices=("inside", "outside", "off")),
     Field(key="ui.sounds", type="bool", default=True, group="ui", label="settings.ui.sounds"),
     # How often an open page asks for job progress while a job runs.
     Field(key="ui.poll_seconds", type="int", default=2, group="ui", label="settings.ui.poll_seconds",
           minimum=1, maximum=30),
+    # Rows per page of the games list.
+    Field(key="games.page_size", type="int", default=50, group="games", label="settings.games.page_size",
+          minimum=1, maximum=500),
+    # Rating points around the player's rating that count as an opponent of similar strength.
+    Field(key="games.opponent_band", type="int", default=100, group="games", label="settings.games.opponent_band",
+          minimum=1, maximum=1000),
     # The Claude API key stays in the data folder (CLAUDE.md), never in the repository.
     Field(key="ai.api_key", type="secret", default="", group="ai", label="settings.ai.api_key"),
     Field(key="ai.model", type="str", default="claude-sonnet-4-5", group="ai", label="settings.ai.model"),

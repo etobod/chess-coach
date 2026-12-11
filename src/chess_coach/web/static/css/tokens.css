@@ -216,6 +216,66 @@
   --cc-switch: 999;             /* multiplier that turns a width difference into on/off */
 }
 
+/* Games list (theme-independent) */
+:root {
+  --cc-result-mark: 24px;       /* W / D / L square in the first column */
+  --cc-piece-swatch: 10px;      /* the opponent's piece colour beside their name */
+  --cc-games-filter-min: 160px; /* a select of the filter bar before it wraps */
+  --cc-busy-opacity: 0.55;      /* results while new ones load */
+  /* the table turns into cards below 52rem of its own width (a container query cannot read a property) */
+}
+
+/* Game page (theme-independent) */
+:root {
+  --cc-game-side-w: 260px;      /* left column: back link and game card */
+  --cc-game-board-max: 640px;   /* the board never grows past this */
+  --cc-game-board-min: 280px;   /* nor shrinks below this to fit a short window */
+  --cc-game-chrome: 176px;      /* top bar, controls and padding: the board fits the window height */
+  --cc-game-moves-min: 280px;   /* right column: the scoresheet */
+  --cc-game-moves-h: 360px;     /* scoresheet height when the columns stack */
+  --cc-game-num-w: 40px;        /* move-number column of the scoresheet */
+  --cc-game-side-disc: 12px;    /* a player's colour beside their name */
+  --cc-icon: 18px;
+  --cc-icon-sm: 16px;
+  --cc-board-move-duration: 160ms; /* one step forward or back slides the piece; read by game_view.js */
+  /* board beside the moves from 48rem of window width, three columns from 72rem (set in app.css) */
+
+  /* Coordinates on each board theme: dark text on light squares, light text on dark squares */
+  --cc-board-blue-coord-light: #5a7280;
+  --cc-board-blue-coord-dark: #f4f7f8;
+  --cc-board-green-coord-light: #56703c;
+  --cc-board-green-coord-dark: #f5f7e8;
+  --cc-board-grey-coord-light: #66625d;
+  --cc-board-grey-coord-dark: #f4f2ef;
+  --cc-board-coord-min: 9px;      /* coordinates inside the board: scaled with it, within these bounds */
+  --cc-board-coord-fluid: 2.2cqi;
+  --cc-board-coord-halo: 0.3em; /* coordinates inside the board: the square-coloured ring that lifts them off a piece */
+}
+
+/* Game page analysis: eval bar, win-chance graph, engine lines, engine facts (theme-independent) */
+:root {
+  --cc-eval-bar-w: 16px;          /* vertical bar beside the board */
+  --cc-eval-duration: 240ms;      /* the bar's fill follows the move */
+  --cc-graph-h: 110px;            /* plot height; the SVG viewBox is 840 x 110 */
+  --cc-graph-block: 168px;        /* the graph panel under the board, kept in the window with it */
+  --cc-graph-dot: 10px;           /* a flagged move on the graph */
+  --cc-graph-ring: 2px;
+  --cc-graph-cursor: 2px;
+  --cc-quality-mark: 0.2;         /* quality badge on the board: radius as a share of a square; read by game_view.js */
+  --cc-line-first-min: 64px;      /* the engine line's first move */
+  --cc-facts-label-w: 132px;
+  --cc-game-moves-min-h: 168px;   /* the scoresheet never shrinks below this beside the board */
+  --cc-preview-bg: rgba(0, 48, 136, 0.92); /* "Previewing engine line" badge: the preview arrow's blue */
+  --cc-preview-ink: #ffffff;
+}
+
+/* Game page keys: the shortcuts list and its keycaps (theme-independent) */
+:root {
+  --cc-keys-w: 400px;             /* the shortcuts dialog */
+  --cc-keycap-min: 28px;          /* a one-character key */
+  --cc-keycap-edge: 2px;          /* the deeper bottom edge that makes a keycap read as a key */
+}
+
 [data-theme="light"] {
   color-scheme: light;
 

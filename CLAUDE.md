@@ -31,7 +31,7 @@ Screenshots: on
 References: on
 Tokens: src/chess_coach/web/static/css/tokens.css
 Widths: 375, 768, 1440
-Pages: http://127.0.0.1:8765/ started with .venv\Scripts\coach serve --port 8765 --no-browser --data loc/tmp/ui-data
+Pages: http://127.0.0.1:8765/, http://127.0.0.1:8765/games and http://127.0.0.1:8765/games/1; first run .venv/Scripts/python -B tools/seed_ui_data.py loc/tmp/ui-game, then start .venv\Scripts\coach serve --port 8765 --no-browser --data loc/tmp/ui-game
 Scene views: none
 Design plugin: none
 

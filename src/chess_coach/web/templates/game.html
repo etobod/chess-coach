@@ -1,0 +1,326 @@
+{% extends "base.html" %}
+{% block title %}{% set g = view.game %}{% set you_white = g.color == 'white' %}{% set player = g.player_name or t('game.unknown_player') %}{% set opponent = g.opponent_name or t('games.unknown_opponent') %}{{ t('game.title', white=player if you_white else opponent, black=opponent if you_white else player) }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+{% macro clock(control) -%}
+{%- if control and '/' not in control -%}
+{%- set parts = control.split('+') -%}
+{%- set base = parts[0] | int(-1) -%}
+{%- if base > 0 -%}{{ (base // 60) if base % 60 == 0 else (base ~ 's') }}+{{ parts[1] if parts | length > 1 else '0' }}{%- else -%}{{ control }}{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+{% set g = view.game %}
+{% set plies = view.plies %}
+{% set you_white = g.color == 'white' %}
+{% set player = g.player_name or t('game.unknown_player') %}
+{% set opponent = g.opponent_name or t('games.unknown_opponent') %}
+{% set white = {'name': player if you_white else opponent, 'rating': g.player_rating if you_white else g.opponent_rating, 'you': you_white} %}
+{% set black = {'name': opponent if you_white else player, 'rating': g.opponent_rating if you_white else g.player_rating, 'you': not you_white} %}
+{% set months = [t('games.month.1'), t('games.month.2'), t('games.month.3'), t('games.month.4'), t('games.month.5'), t('games.month.6'), t('games.month.7'), t('games.month.8'), t('games.month.9'), t('games.month.10'), t('games.month.11'), t('games.month.12')] %}
+{% set class_labels = {'bullet': t('choice.import.time_classes.bullet'), 'blitz': t('choice.import.time_classes.blitz'), 'rapid': t('choice.import.time_classes.rapid'), 'classical': t('choice.import.time_classes.classical'), 'daily': t('choice.import.time_classes.daily')} %}
+{% set sources = {'chesscom': t('source.chesscom'), 'lichess': t('source.lichess')} %}
+{% set endings = {'checkmated': t('game.end.checkmated'), 'resigned': t('game.end.resigned'), 'timeout': t('game.end.timeout'), 'abandoned': t('game.end.abandoned'), 'agreed': t('game.end.agreed'), 'repetition': t('game.end.repetition'), 'stalemate': t('game.end.stalemate'), 'insufficient': t('game.end.insufficient'), '50move': t('game.end.50move'), 'timevsinsufficient': t('game.end.timevsinsufficient'), 'draw': t('game.end.draw')} %}
+{% set badges = {'inaccuracy': '?!', 'mistake': '?', 'blunder': '??'} %}
+{% set quality_labels = {'inaccuracy': t('game.quality.inaccuracy'), 'mistake': t('game.quality.mistake'), 'blunder': t('game.quality.blunder')} %}
+{% set score = {'win': '1–0' if you_white else '0–1', 'loss': '0–1' if you_white else '1–0', 'draw': '½–½'}.get(g.result, '') %}
+{% macro move_number(p) -%}
+{%- set parts = (p.fen_before or '').split(' ') -%}
+{{ parts[5] if parts | length > 5 else (p.ply + 1) // 2 }}
+{%- endmacro %}
+{% macro move_label(p) -%}
+{{ move_number(p) }}{{ '.' if p.color == 'white' else '…' }} {{ p.san }}
+{%- endmacro %}
+{#- an engine score as text: a real minus sign; a dash when there is none -#}
+{% macro ev(text) -%}
+{%- if not text -%}–
+{%- elif text.startswith('#-') -%}#−{{ text[2:] }}
+{%- elif text.startswith('-') -%}−{{ text[1:] }}
+{%- else -%}{{ text }}{%- endif -%}
+{%- endmacro %}
+{% set analysis = graph is not none %}
+{% set count = plies | length %}
+{#- the position the page opens on: `current` plies played (0 is the start), from ?ply= -#}
+{% set current = step %}
+{% set now = plies[current - 1] if current > 0 else none %}
+{% set wins = plies[:current] | selectattr('win_after', 'ne', none) | map(attribute='win_after') | list %}
+{% set win_now = (wins[-1] | round | int) if wins else 50 %}
+{#- the words the page speaks: the move announcer and the board's description -#}
+{% set words = {
+  'pieces': {'k': t('game.piece.k'), 'q': t('game.piece.q'), 'r': t('game.piece.r'), 'b': t('game.piece.b'), 'n': t('game.piece.n'), 'p': t('game.piece.p')},
+  'quality': quality_labels,
+  'move': t('game.say.move'), 'takes': t('game.say.takes'), 'check': t('game.say.check'), 'mate': t('game.say.mate'),
+  'short': t('game.say.short'), 'long': t('game.say.long'), 'promotes': t('game.say.promotes'), 'start': t('game.first'),
+  'white': t('game.side.white'), 'black': t('game.side.black'),
+  'white_to_move': t('game.desc.white_to_move'), 'black_to_move': t('game.desc.black_to_move'), 'side': t('game.desc.side'),
+  'arrows_on': t('game.say.arrows_on'), 'arrows_off': t('game.say.arrows_off'),
+  'analysis_on': t('game.say.analysis_on'), 'analysis_off': t('game.say.analysis_off'), 'bottom': t('game.say.bottom')
+} %}
+<div class="game{% if analysis %} game--analysed{% endif %}" data-game data-engine="{{ g.engine or '' }}" data-player="{{ g.color }}" data-current="{{ current }}">
+  <a class="game__back" href="{{ back_href }}">
+    <svg class="game__back-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M15 6l-6 6 6 6"/></svg>{{ t('game.all_games') }}
+  </a>
+
+  <div class="game__stage">
+    <div class="game__view">
+      {% if analysis %}
+      <div class="evalbar" data-eval-bar data-orientation="{{ g.color }}" data-template="{{ t('game.eval.bar') }}" role="img" aria-label="{{ t('game.eval.bar', win=win_now) }}">
+        <svg class="evalbar__svg" viewBox="0 0 1 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          <rect class="evalbar__white" x="0" y="{{ 100 - win_now }}" width="1" height="{{ win_now }}"/>
+          <line class="evalbar__mid" x1="0" y1="50" x2="1" y2="50" vector-effect="non-scaling-stroke"/>
+        </svg>
+      </div>
+      {% endif %}
+      <div class="board" data-board data-board-theme="{{ board.theme }}" data-coordinates="{{ board.coordinates }}" data-sprite="{{ board.sprite }}" data-sounds="{{ 'true' if board.sounds else 'false' }}"{% if board.sounds %} data-sound-move="{{ board.sounds.move }}" data-sound-capture="{{ board.sounds.capture }}"{% endif %} data-orientation="{{ g.color }}" data-label="{{ t('game.board') }}">
+        <div class="board__surface"></div>
+        {% if analysis %}<p class="board__preview" data-preview hidden>{{ t('game.preview') }}</p>{% endif %}
+        {#- read through the board's aria-describedby; a hidden element still gives its text -#}
+        <p id="board-description" data-board-description hidden></p>
+        <p class="visually-hidden board__speech" aria-live="polite" data-announce></p>
+        <noscript><p class="board__noscript">{{ t('game.noscript') }}</p></noscript>
+      </div>
+    </div>
+    <div class="board__controls" role="group" aria-label="{{ t('game.controls') }}">
+      <button type="button" class="board__button" data-action="first" aria-label="{{ t('game.first') }}" aria-keyshortcuts="Home"{% if current <= 0 %} aria-disabled="true"{% endif %}>
+        <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M18 6l-6 6 6 6M7 5v14"/></svg>
+      </button>
+      <button type="button" class="board__button" data-action="prev" aria-label="{{ t('game.prev') }}" aria-keyshortcuts="ArrowLeft"{% if current <= 0 %} aria-disabled="true"{% endif %}>
+        <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M15 6l-6 6 6 6"/></svg>
+      </button>
+      <button type="button" class="board__button" data-action="next" aria-label="{{ t('game.next') }}" aria-keyshortcuts="ArrowRight"{% if current >= count %} aria-disabled="true"{% endif %}>
+        <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
+      <button type="button" class="board__button" data-action="last" aria-label="{{ t('game.last') }}" aria-keyshortcuts="End"{% if current >= count %} aria-disabled="true"{% endif %}>
+        <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l6 6-6 6M17 5v14"/></svg>
+      </button>
+      <span class="board__where" data-where data-start="{{ t('game.start') }}">{{ move_label(now) if now else t('game.start') }}</span>
+      <div class="board__tools">
+        <button type="button" class="board__button board__button--text" data-action="flip" aria-label="{{ t('game.flip_label') }}" aria-keyshortcuts="f">
+          <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/></svg><span class="board__label">{{ t('game.flip') }}</span>
+        </button>
+        {% if analysis %}
+        <button type="button" class="board__button board__button--text board__toggle" data-toggle="arrows" aria-label="{{ t('game.arrows') }}" aria-pressed="true" aria-keyshortcuts="a">
+          <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M5 19L19 5M10 5h9v9"/></svg><span class="board__label">{{ t('game.arrows') }}</span>
+        </button>
+        <button type="button" class="board__button board__button--text board__toggle" data-toggle="analysis" aria-label="{{ t('game.analysis') }}" aria-pressed="true" aria-keyshortcuts="z">
+          <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/></svg><span class="board__label">{{ t('game.analysis') }}</span>
+        </button>
+        {% endif %}
+        <button type="button" class="board__button board__keys" data-open-keys aria-haspopup="dialog" aria-label="{{ t('game.keys.title') }}" aria-keyshortcuts="?">?</button>
+      </div>
+    </div>
+
+    {% if analysis %}
+    {% set gw = graph.width %}{% set gh = graph.height %}
+    {% set cursor_x = '%.1f' | format(gw * current / count) if count else '0' %}
+    <section class="graph" aria-labelledby="graph-title" data-eval-graph data-width="{{ gw }}">
+      <div class="graph__head">
+        <h2 id="graph-title" class="graph__title">{{ t('game.graph.title') }}</h2>
+        <span class="graph__now" data-graph-now>{{ (move_label(now) ~ ' ' ~ ev(now.eval)) if now else t('game.start') }}</span>
+      </div>
+      <div class="graph__plot">
+        <svg class="graph__svg" viewBox="0 0 {{ gw }} {{ gh }}" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          <rect class="graph__ground" x="0" y="0" width="{{ gw }}" height="{{ gh }}"/>
+          <polygon class="graph__white" points="{{ graph.white }}"/>
+          <polygon class="graph__black" points="{{ graph.black }}"/>
+          <line class="graph__axis" x1="0" y1="{{ graph.middle }}" x2="{{ gw }}" y2="{{ graph.middle }}" vector-effect="non-scaling-stroke"/>
+          <line class="graph__cursor" data-graph-cursor x1="{{ cursor_x }}" y1="0" x2="{{ cursor_x }}" y2="{{ gh }}" vector-effect="non-scaling-stroke"/>
+          {% for d in graph.dots %}
+          {% set x = '%.1f' | format(d.left * gw / 100) %}{% set y = '%.1f' | format(d.top * gh / 100) %}
+          <path class="graph__ring" d="M{{ x }},{{ y }}h0" vector-effect="non-scaling-stroke"/>
+          <path class="graph__dot graph__dot--{{ d.quality }}" d="M{{ x }},{{ y }}h0" vector-effect="non-scaling-stroke"/>
+          {% endfor %}
+        </svg>
+        <div class="graph__hits">
+          {% for p in plies %}
+          {% set label = t('game.graph.point', move=move_label(p), eval=ev(p.eval)) %}
+          <button type="button" class="graph__hit" data-graph-ply="{{ p.ply }}" data-step="{{ loop.index }}" aria-label="{{ label }}" title="{{ label }}" tabindex="{{ '0' if loop.index == [current, 1] | max else '-1' }}"{% if loop.index == current %} aria-current="step"{% endif %}></button>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="graph__ticks" aria-hidden="true">
+        {% for p in plies %}
+        {% set n = move_number(p) | int %}
+        <span class="graph__tick">
+          {%- if loop.last %}<span class="graph__tick-label graph__tick-label--end">{{ n }}</span>
+          {%- elif loop.first %}<span class="graph__tick-label graph__tick-label--start">{{ n }}</span>
+          {%- elif p.color == 'white' and n % 10 == 0 and loop.revindex > 8 %}<span class="graph__tick-label">{{ n }}</span>{% endif -%}
+        </span>
+        {% endfor %}
+      </div>
+    </section>
+    {% elif not g.analysed %}
+    <div class="pending" data-not-analysed>
+      <p class="pending__text">{{ t('game.not_run') }}</p>
+      <a class="pending__link" href="/jobs">{{ t('game.not_run_link') }}</a>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="game__side">
+  {% if analysis %}
+  <section class="engine" aria-labelledby="engine-title" data-engine-lines>
+    <h2 id="engine-title" class="visually-hidden">{{ t('game.lines.title') }}</h2>
+    <div class="engine__head">
+      <strong class="engine__eval" data-eval-text>{{ ev(now.eval) if now else '–' }}</strong>
+      <p class="engine__meta">
+        {#- the engine name sits over its depth; a long name is cut, its full form in the title -#}
+        <span class="engine__about"><span class="engine__name" title="{{ g.engine }}">{{ g.engine }}</span> <span class="engine__depth" data-eval-depth data-template="{{ t('game.eval.depth') }}"{% if not (now and now.depth) %} hidden{% endif %}>{{ t('game.eval.depth', depth=now.depth) if now and now.depth else '' }}</span></span>
+        <span class="engine__hint" data-lines-hint hidden>{{ t('game.lines.hint') }}</span>
+      </p>
+      <span class="engine__win" data-eval-win data-template="{{ t('game.eval.white') }}">{{ t('game.eval.white', win=win_now) }}</span>
+    </div>
+    <ol class="engine__lines" data-lines hidden></ol>
+    <p class="engine__none" data-lines-none data-end="{{ t('game.lines.none_end') }}" data-kept="{{ t('game.lines.none') }}">{{ t('game.lines.none_end') if current >= count else t('game.lines.none') }}</p>
+  </section>
+  {% endif %}
+
+  <section class="moves" aria-labelledby="moves-title">
+    <h2 id="moves-title" class="visually-hidden">{{ t('game.moves') }}</h2>
+    {% if plies %}
+    <div class="moves__sheet" data-sheet>
+      {% for p in plies %}
+      {% if p.color == 'white' %}
+      <span class="moves__num">{{ move_number(p) }}</span>
+      {% elif loop.first %}
+      <span class="moves__num">{{ move_number(p) }}</span><span class="moves__gap" aria-hidden="true">…</span>
+      {% endif %}
+      <button type="button" class="moves__move{% if p.quality in badges %} moves__move--{{ p.quality }}{% endif %}" data-ply="{{ p.ply }}" data-index="{{ loop.index }}" data-label="{{ move_label(p) }}"{% if loop.index == current %} aria-current="step"{% endif %}>
+        <span class="moves__san">{{ p.san }}</span>
+        {%- if p.quality in badges %}<span class="moves__badge" aria-hidden="true">{{ badges[p.quality] }}</span><span class="visually-hidden moves__quality">, {{ quality_labels[p.quality] }}</span>{% endif %}
+      </button>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="moves__none">{{ t('game.no_moves') }}</p>
+    {% endif %}
+  </section>
+
+  {% if analysis %}
+  {% for p in plies %}
+  {% if p.quality in badges %}
+  {% set prev = plies[loop.index0 - 1] if loop.index0 > 0 else none %}
+  {% set white_move = p.color == 'white' %}
+  <section class="facts facts--{{ p.quality }}" data-engine-facts="{{ p.ply }}" data-step="{{ loop.index }}" aria-labelledby="facts-{{ p.ply }}"{% if loop.index != current %} hidden{% endif %}>
+    <div class="facts__head">
+      <h2 id="facts-{{ p.ply }}" class="facts__title">{{ t('game.facts.title') }}</h2>
+      <span class="facts__quality">{{ quality_labels[p.quality] | capitalize }} <span class="facts__glyph">{{ badges[p.quality] }}</span></span>
+    </div>
+    <dl class="facts__list">
+      <dt>{{ t('game.facts.played') }}</dt>
+      <dd class="facts__mono">{{ move_label(p) }}</dd>
+      <dt>{{ t('game.facts.best') }}</dt>
+      <dd class="facts__mono facts__best">{% if p.best_san %}{{ move_number(p) }}{{ '.' if white_move else '…' }} {{ p.best_san }}{% else %}–{% endif %}</dd>
+      <dt>{{ t('game.facts.drop') }}</dt>
+      <dd class="facts__mono">
+        {%- if p.win_drop is not none -%}
+        {{ '%.1f' | format(p.win_drop) }} pp
+        {%- if prev and prev.win_after is not none and p.win_after is not none -%}
+        {%- set before = prev.win_after if white_move else 100 - prev.win_after -%}
+        {%- set after = p.win_after if white_move else 100 - p.win_after %} <span class="facts__span">({{ '%.0f' | format(before) }}% → {{ '%.0f' | format(after) }}%)</span>
+        {%- endif -%}
+        {%- else -%}–{%- endif -%}
+      </dd>
+      <dt>{{ t('game.facts.time') }}</dt>
+      <dd>
+        {%- if p.time_spent is not none -%}
+        <span class="facts__mono">{{ t('game.facts.seconds', seconds=('%.0f' if p.time_spent >= 10 else '%.1f') | format(p.time_spent)) }}</span>
+        {%- if p.fast %} <span class="facts__fast">{{ t('game.facts.fast') }}</span>{% endif -%}
+        {%- else -%}<span class="facts__muted">{{ t('game.facts.no_time') }}</span>{%- endif -%}
+      </dd>
+      <dt>{{ t('game.facts.fen') }}</dt>
+      <dd class="facts__fen">{{ p.fen_before }}</dd>
+    </dl>
+  </section>
+  {% endif %}
+  {% endfor %}
+  <p class="facts-none" data-facts-none{% if now and now.quality in badges %} hidden{% endif %}>{{ t('game.facts.none') }}</p>
+  {% endif %}
+  </div>
+
+  <div class="game__info">
+    <section class="game__card" aria-labelledby="game-title">
+      <h1 id="game-title" class="visually-hidden">{{ t('game.title', white=white.name, black=black.name) }}</h1>
+      <p class="game__kind">
+        <span>{{ class_labels.get(g.time_class, g.time_class or '') }}{% set c = clock(g.time_control) %}{% if c %} <span class="game__clock">{{ c }}</span>{% endif %}</span>
+        {% if g.rated is not none %}<span class="game__tag">{{ t('game.rated') if g.rated else t('game.casual') }}</span>{% endif %}
+      </p>
+      {% if g.played_at and g.played_at | length >= 10 %}
+      {% set month = g.played_at[5:7] | int %}
+      {% set date = (g.played_at[8:10] | int | string) ~ ' ' ~ (months[month - 1] if 1 <= month <= 12 else g.played_at[5:7]) ~ ' ' ~ g.played_at[0:4] %}
+      <p class="game__when"><time datetime="{{ g.played_at[0:10] }}">{{ t('game.played', date=date, source=sources.get(g.source, g.source or '')) }}</time></p>
+      {% endif %}
+      <ul class="game__players">
+        {% for side, who in (('white', white), ('black', black)) %}
+        <li class="game__player{% if who.you %} game__player--you{% endif %}">
+          <span class="game__disc game__disc--{{ side }}" aria-hidden="true"></span>
+          <span class="game__name">{{ who.name }}</span>
+          {% if who.rating %}<span class="game__rating">{{ who.rating }}</span>{% endif %}
+          <span class="visually-hidden">({{ t('game.side.white') if side == 'white' else t('game.side.black') }}{% if who.you %}, {{ t('game.you') }}{% endif %})</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% if score %}
+      <p class="game__result">
+        <span class="game__score">{{ score }}</span>
+        {% set ending = endings.get(g.termination) %}
+        {% if ending and plies %}<span class="game__end">{{ t('game.ended', how=ending, move=move_number(plies[-1])) }}</span>
+        {% elif ending %}<span class="game__end">{{ ending }}</span>
+        {% elif plies %}<span class="game__end">{{ t('game.end_move', move=move_number(plies[-1])) }}</span>{% endif %}
+      </p>
+      {% endif %}
+      {% if g.eco or g.opening_name %}
+      <p class="game__opening">{% if g.eco %}<span class="game__eco">{{ g.eco }}</span> {% endif %}{{ g.opening_name or '' }}</p>
+      {% endif %}
+    </section>
+
+    <section class="game__errors" aria-labelledby="errors-title">
+      <h2 id="errors-title" class="game__heading">{{ t('game.errors.title') }}</h2>
+      {% if g.analysed %}
+      <ul class="game__tally">
+        <li class="game__count game__count--inaccuracy"><span class="game__count-n">{{ g.errors.inaccuracy }}</span><span class="game__count-label"><span class="game__glyph" aria-hidden="true">?!</span> {{ t('game.errors.inaccuracy') }}</span></li>
+        <li class="game__count game__count--mistake"><span class="game__count-n">{{ g.errors.mistake }}</span><span class="game__count-label"><span class="game__glyph" aria-hidden="true">?</span> {{ t('game.errors.mistake') }}</span></li>
+        <li class="game__count game__count--blunder"><span class="game__count-n">{{ g.errors.blunder }}</span><span class="game__count-label"><span class="game__glyph" aria-hidden="true">??</span> {{ t('game.errors.blunder') }}</span></li>
+      </ul>
+      {% else %}
+      <p class="game__note">{{ t('game.not_analysed') }}</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <dialog class="keys" data-shortcuts aria-labelledby="keys-title">
+    <div class="keys__body">
+      <div class="keys__head">
+        <h2 id="keys-title" class="keys__title">{{ t('game.keys.title') }}</h2>
+        <form method="dialog" class="keys__form">
+          <button type="submit" class="keys__close" aria-label="{{ t('game.keys.close') }}">
+            <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </form>
+      </div>
+      <dl class="keys__list">
+        <dt class="keys__keys"><kbd class="keys__cap">←</kbd><kbd class="keys__cap">→</kbd></dt>
+        <dd class="keys__what">{{ t('game.keys.step') }}</dd>
+        <dt class="keys__keys"><kbd class="keys__cap">Home</kbd><kbd class="keys__cap">End</kbd></dt>
+        <dd class="keys__what">{{ t('game.keys.ends') }}</dd>
+        <dt class="keys__keys"><kbd class="keys__cap">↑</kbd><kbd class="keys__cap">↓</kbd></dt>
+        <dd class="keys__what">{{ t('game.keys.flagged') }}</dd>
+        <dt class="keys__keys"><kbd class="keys__cap">f</kbd></dt>
+        <dd class="keys__what">{{ t('game.keys.flip') }}</dd>
+        {% if analysis %}
+        <dt class="keys__keys"><kbd class="keys__cap">a</kbd></dt>
+        <dd class="keys__what">{{ t('game.keys.arrows') }}</dd>
+        <dt class="keys__keys"><kbd class="keys__cap">z</kbd></dt>
+        <dd class="keys__what">{{ t('game.keys.analysis') }}</dd>
+        {% endif %}
+        <dt class="keys__keys"><kbd class="keys__cap">?</kbd></dt>
+        <dd class="keys__what">{{ t('game.keys.help') }}</dd>
+        <dt class="keys__keys"><kbd class="keys__cap">Esc</kbd></dt>
+        <dd class="keys__what">{{ t('game.keys.close_list') }}</dd>
+      </dl>
+    </div>
+  </dialog>
+</div>
+<script type="application/json" id="game-data">{{ {"plies": plies} | tojson }}</script>
+<script type="application/json" id="game-words">{{ words | tojson }}</script>
+<script src="/static/js/game_view_logic.js"></script>
+<script type="module" src="/static/js/game_view.js"></script>
+{% endblock %}
