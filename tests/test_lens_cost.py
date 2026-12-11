@@ -95,3 +95,229 @@ def test_bands(conn):
     assert newest["bad_exchange"].games == 1
     both = cost.category_costs(conn, 1, Settings(), last=2)
     assert set(both) == {"bad_exchange", "hasty_move"}
+
+
+def _note(conn, game_id, ply, updated_at="2026-12-01T10:00:00Z"):
+    conn.execute(
+        "INSERT INTO notes (game_id, ply, text, updated_at) VALUES (?, ?, 'Attack the king.', ?)",
+        (game_id, ply, updated_at),
+    )
+    conn.commit()
+
+
+def _review(conn, game_id, ply, category, agrees, created_at, status="ok"):
+    """A note_reviews row; returns its id."""
+    count = conn.execute("SELECT COUNT(*) FROM note_reviews").fetchone()[0]
+    review_id = conn.execute(
+        "INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model,"
+        " prompt_version, status, text, created_at) VALUES (?, ?, ?, ?, ?, 'en', 'm', 1, ?, ?, ?)",
+        (f"hash-{count}", game_id, ply, category, agrees, status,
+         "t" if status == "ok" else None, created_at),
+    ).lastrowid
+    conn.commit()
+    return review_id
+
+
+def _entries(reviews):
+    return sorted(
+        (entry["game_id"], entry["ply"], entry["category"], entry["agrees"]) for entry in reviews
+    )
+
+
+def test_plan_reviews_current(conn):
+    game_id = _game(conn, 1, "loss", [])
+    # Reviewed, then edited, then reviewed again: only the newer review counts.
+    _review(conn, game_id, 11, "aimless_plan", 0, "2026-12-01T09:00:00Z")
+    _note(conn, game_id, 11, updated_at="2026-12-01T10:00:00Z")
+    _review(conn, game_id, 11, "none", 1, "2026-12-01T11:00:00Z")
+    # Reviewed once, then edited: the review is older than the edit, so nothing for this note.
+    _review(conn, game_id, 21, "ignoring_opponent_plan", 0, "2026-12-01T09:00:00Z")
+    _note(conn, game_id, 21, updated_at="2026-12-01T10:00:00Z")
+
+    assert _entries(cost.plan_reviews(conn, 1)) == [(game_id, 11, "none", 1)]
+
+
+def test_plan_reviews_skips(conn):
+    game_id = _game(conn, 1, "loss", [])
+    # Newer failed_check and refused rows are not taken over the ok row.
+    _note(conn, game_id, 11)
+    _review(conn, game_id, 11, "aimless_plan", 0, "2026-12-01T11:00:00Z")
+    _review(conn, game_id, 11, None, None, "2026-12-01T12:00:00Z", status="failed_check")
+    _review(conn, game_id, 11, None, None, "2026-12-01T13:00:00Z", status="refused")
+    # Two ok rows with the same created_at: the higher id wins.
+    _note(conn, game_id, 21)
+    first = _review(conn, game_id, 21, "ignoring_opponent_plan", 0, "2026-12-01T11:00:00Z")
+    second = _review(conn, game_id, 21, "none", 1, "2026-12-01T11:00:00Z")
+    assert second > first
+    # A note with only failed_check and refused rows gives nothing.
+    _note(conn, game_id, 31)
+    _review(conn, game_id, 31, None, None, "2026-12-01T11:00:00Z", status="failed_check")
+    _review(conn, game_id, 31, None, None, "2026-12-01T12:00:00Z", status="refused")
+    # A review whose note was deleted is not returned.
+    _note(conn, game_id, 41)
+    _review(conn, game_id, 41, "aimless_plan", 1, "2026-12-01T11:00:00Z")
+    conn.execute("DELETE FROM notes WHERE game_id = ? AND ply = ?", (game_id, 41))
+    conn.commit()
+
+    assert _entries(cost.plan_reviews(conn, 1)) == [
+        (game_id, 11, "aimless_plan", 0),
+        (game_id, 21, "none", 1),
+    ]
+
+
+def test_plan_reviews_scope(conn):
+    older = _game(conn, 1, "loss", [])
+    newer = _game(conn, 2, "draw", [])
+    others = _game(conn, 3, "loss", [], profile_id=2)
+    for game_id in (older, newer, others):
+        _note(conn, game_id, 11)
+        _review(conn, game_id, 11, "aimless_plan", 0, "2026-12-01T11:00:00Z")
+
+    # Another profile's reviews are never returned.
+    assert _entries(cost.plan_reviews(conn, 1)) == [
+        (older, 11, "aimless_plan", 0),
+        (newer, 11, "aimless_plan", 0),
+    ]
+    assert _entries(cost.plan_reviews(conn, 2)) == [(others, 11, "aimless_plan", 0)]
+    # Only the newest `last` analysed games of the profile count.
+    assert _entries(cost.plan_reviews(conn, 1, last=1)) == [(newer, 11, "aimless_plan", 0)]
+
+
+def test_review_time_format(conn, monkeypatch):
+    import re
+
+    from chess_coach import notes
+
+    stamp = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+    game_id = _game(conn, 1, "loss", [(11, "hasty_move", 75.0, 40.0)])
+    monkeypatch.setattr(notes, "game_key_moments", lambda *args: [{"ply": 11}])
+    notes.save_note(conn, game_id, 11, "First plan.", Settings())
+    conn.execute("UPDATE notes SET updated_at = 'old' WHERE game_id = ? AND ply = 11", (game_id,))
+    notes.save_note(conn, game_id, 11, "Edited plan.", Settings())
+    updated_at = conn.execute("SELECT updated_at FROM notes WHERE game_id = ? AND ply = 11", (game_id,)).fetchone()[0]
+    assert stamp.match(updated_at), updated_at
+
+    conn.execute(
+        "INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model, prompt_version,"
+        " status, text) VALUES ('h', ?, 11, 'none', 1, 'en', 'm', 1, 'ok', 't')",
+        (game_id,),
+    )
+    created_at = conn.execute("SELECT created_at FROM note_reviews WHERE input_hash = 'h'").fetchone()[0]
+    assert stamp.match(created_at), created_at
+
+
+def test_same_text_keeps_review(conn, monkeypatch):
+    from chess_coach import notes
+
+    game_id = _game(conn, 1, "loss", [(11, "hasty_move", 75.0, 40.0)])
+    monkeypatch.setattr(notes, "game_key_moments", lambda *args: [{"ply": 11}])
+    notes.save_note(conn, game_id, 11, "My plan.", Settings())
+    conn.execute("UPDATE notes SET updated_at = '2026-01-01T00:00:00Z' WHERE game_id = ? AND ply = 11", (game_id,))
+    conn.execute(
+        "INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model, prompt_version,"
+        " status, text, created_at) VALUES ('h', ?, 11, 'aimless_plan', 0, 'en', 'm', 1, 'ok', 't',"
+        " '2026-01-01T00:00:01Z')",
+        (game_id,),
+    )
+    conn.commit()
+    notes.save_note(conn, game_id, 11, "  My plan. ", Settings())
+    assert cost.plan_reviews(conn, 1) == [
+        {"game_id": game_id, "ply": 11, "category": "aimless_plan", "agrees": 0}]
+    notes.save_note(conn, game_id, 11, "Another plan.", Settings())
+    assert cost.plan_reviews(conn, 1) == []
+
+
+# ------------------------------------------------------------ plan categories in the cost (plan 034 M2)
+
+
+def _move(conn, game_id, ply, win_before, win_drop):
+    """A move of the player with no mistakes row (a drop below every quality threshold, or one no rule named)."""
+    conn.execute(
+        "INSERT INTO moves (game_id, ply, color, san, uci, fen_before, win_before, win_after, win_drop, quality)"
+        " VALUES (?, ?, 'white', 'e4', 'e2e4', ?, ?, ?, ?, NULL)",
+        (game_id, ply, START, win_before, win_before - win_drop, win_drop),
+    )
+    conn.commit()
+
+
+def _figures(category_cost):
+    return (category_cost.mistakes, category_cost.games, category_cost.win_pct_lost,
+            category_cost.rating_points, category_cost.decided_games)
+
+
+def test_plan_category_cost(conn):
+    # Lost; the rule mistake at ply 21 drops 15, the aimless plan at ply 31 (no mistakes row) drops 25 from 75%.
+    game_id = _game(conn, 1, "loss", [(21, "missed_opponent_threat", 60.0, 15.0)])
+    _move(conn, game_id, 31, 75.0, 25.0)
+    _note(conn, game_id, 31)
+    _review(conn, game_id, 31, "aimless_plan", 0, "2026-12-01T11:00:00Z")
+
+    costs = cost.category_costs(conn, 1, Settings())
+
+    assert set(costs) == {"missed_opponent_threat", "aimless_plan"}
+    aimless = costs["aimless_plan"]
+    # The plan drop is the game's decisive one: lost from the win band, a full point times cost_k 20.
+    assert _figures(aimless) == (1, 1, pytest.approx(25.0), pytest.approx(20.0), 1)
+    assert list(aimless.game_ids) == [game_id]
+    threat = costs["missed_opponent_threat"]
+    assert _figures(threat) == (1, 1, pytest.approx(15.0), 0, 0)
+
+
+def test_plan_category_shares_ply(conn):
+    # The ignoring-plan review sits on the ply of the hasty_move row: that row keeps the drop and the decisive role.
+    game_id = _game(conn, 1, "loss", [(21, "hasty_move", 75.0, 40.0)])
+    _note(conn, game_id, 21)
+    _review(conn, game_id, 21, "ignoring_opponent_plan", 0, "2026-12-01T11:00:00Z")
+
+    costs = cost.category_costs(conn, 1, Settings())
+
+    assert set(costs) == {"hasty_move", "ignoring_opponent_plan"}
+    ignoring = costs["ignoring_opponent_plan"]
+    assert (ignoring.mistakes, ignoring.games, ignoring.win_pct_lost, ignoring.rating_points) == (
+        1, 1, pytest.approx(0.0), pytest.approx(0.0))
+    assert list(ignoring.game_ids) == [game_id]
+    hasty = costs["hasty_move"]
+    assert _figures(hasty) == (1, 1, pytest.approx(40.0), pytest.approx(20.0), 1)
+
+
+def test_plan_category_none(conn):
+    game_id = _game(conn, 1, "loss", [(21, "hasty_move", 75.0, 40.0)])
+    # A larger drop with no mistakes row: a sound-plan review on it must not compete for the decisive mistake.
+    _move(conn, game_id, 31, 80.0, 50.0)
+    before = cost.category_costs(conn, 1, Settings())
+
+    _note(conn, game_id, 31)
+    _review(conn, game_id, 31, "none", 1, "2026-12-01T11:00:00Z")
+    _note(conn, game_id, 21)
+    _review(conn, game_id, 21, None, None, "2026-12-01T11:00:00Z")
+
+    after = cost.category_costs(conn, 1, Settings())
+
+    assert set(after) == {"hasty_move"}
+    assert _figures(after["hasty_move"]) == _figures(before["hasty_move"])
+    assert _figures(after["hasty_move"]) == (1, 1, pytest.approx(40.0), pytest.approx(20.0), 1)
+    assert list(after["hasty_move"].game_ids) == list(before["hasty_move"].game_ids)
+
+
+# ------------------------------------------------------------ plan agreement (plan 034 M3 K1)
+
+
+def test_plan_agreement(conn):
+    first = _game(conn, 1, "loss", [])
+    second = _game(conn, 2, "draw", [])
+    # Three current reviews over two games: an aimless plan the engine disagrees with,
+    # a sound plan it agrees with, and a sound plan with no agreement verdict.
+    _note(conn, first, 11)
+    _review(conn, first, 11, "aimless_plan", 0, "2026-12-01T11:00:00Z")
+    _note(conn, first, 21)
+    _review(conn, first, 21, "none", 1, "2026-12-01T11:00:00Z")
+    _note(conn, second, 11)
+    _review(conn, second, 11, "none", None, "2026-12-01T11:00:00Z")
+
+    agreement = cost.plan_agreement(conn, 1)
+
+    assert dict(agreement.by_category) == {"aimless_plan": 1, "ignoring_opponent_plan": 0, "none": 2}
+    assert agreement.judged == 2
+    assert agreement.agreeing == 1
+    # The number of distinct games the entries come from (a count, like CategoryCost.games).
+    assert agreement.games == 2

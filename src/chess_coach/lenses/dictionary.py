@@ -23,6 +23,9 @@ CATEGORIES: dict[str, str] = {
     "other_endgame": "other",
 }
 
+# The plan categories a note review can give (D-10).
+PLAN_CATEGORIES = ("aimless_plan", "ignoring_opponent_plan")
+
 # Categories about the whole game; one wins its ply over a move category, which it keeps.
 GAME_LEVEL = ("wasted_win", "bad_opening")
 

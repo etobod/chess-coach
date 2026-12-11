@@ -231,3 +231,240 @@ def test_repertoire_exits(data_dir):
     all_text = "\n".join(everything)
     assert "| 1. d4 |" in all_text, everything
     assert t("report.based_on", count=5) in all_text, everything
+
+
+# ------------------------------------------------------------ plan categories footnote (plan 034 M2 K4)
+# Assumptions (the criteria do not fix them):
+# - `report.render` is reached through `coach report --last 3 --out FILE` (its signature is not in the
+#   criteria); the data come from `tools/seed_ui_data.py`, whose one note (game 3, ply 6) has one `ok` review;
+# - the catalogues are flat JSON objects key -> string with `{name}` placeholders;
+# - a categories-table row is a Markdown table line (starting with `|`) carrying the category label;
+# - "under the table" means after that row and before the next Markdown heading.
+
+
+def _seeded_report_folder(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "tools" / "seed_ui_data.py"
+    folder = tmp_path / "ui-game"
+    folder.mkdir()
+    result = subprocess.run([sys.executable, "-B", str(script), str(folder)], capture_output=True, text=True,
+                            timeout=300)
+    assert result.returncode == 0, result.stderr
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    return folder
+
+
+def _set_review_category(category):
+    from chess_coach import db
+
+    conn = db.connect()
+    try:
+        # The seeded review counts as the note's current one: not older than the note's last edit.
+        conn.execute(
+            "UPDATE note_reviews SET category = ?, status = 'ok', created_at = ("
+            " SELECT n.updated_at FROM notes n WHERE n.game_id = note_reviews.game_id AND n.ply = note_reviews.ply)",
+            (category,),
+        )
+        conn.commit()
+        assert conn.execute("SELECT COUNT(*) FROM note_reviews WHERE category IS ?", (category,)).fetchone()[0] >= 1
+    finally:
+        conn.close()
+
+
+def _report_text(folder, name):
+    from typer.testing import CliRunner
+
+    from chess_coach.cli import app
+
+    out = folder.parent / name
+    result = CliRunner().invoke(app, ["report", "--last", "3", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    return out.read_text(encoding="utf-8")
+
+
+def test_plan_categories_note(tmp_path, monkeypatch):
+    import json
+    import re
+    from pathlib import Path
+
+    import chess_coach
+
+    catalogue = json.loads((Path(chess_coach.__file__).parent / "locales" / "en.json").read_text(encoding="utf-8"))
+    assert "report.plan_categories_note" in catalogue, "no report.plan_categories_note key in en.json"
+    placeholder = re.compile(r"\{[^{}]*\}")
+    note = re.compile(".+?".join(re.escape(part) for part in placeholder.split(catalogue["report.plan_categories_note"])))
+    plan_labels = [catalogue["category.aimless_plan"], catalogue["category.ignoring_opponent_plan"]]
+    heading = re.compile(r"^#{1,6}\s")
+
+    folder = _seeded_report_folder(tmp_path, monkeypatch)
+    settings = Settings.load()
+    settings.set("ui.language", "en")
+    settings.save()
+
+    # No plan category in the table: no footnote.
+    _set_review_category("none")
+    without = _report_text(folder, "report-without.md")
+    assert not any(line.lstrip().startswith("|") and any(label in line for label in plan_labels)
+                   for line in without.splitlines()), without
+    assert not note.search(without), without
+
+    # An aimless_plan review: an "Aimless plan" row, and the footnote under the table.
+    _set_review_category("aimless_plan")
+    text = _report_text(folder, "report-with.md")
+    lines = text.splitlines()
+    rows = [index for index, line in enumerate(lines)
+            if line.lstrip().startswith("|") and catalogue["category.aimless_plan"] in line]
+    assert rows, text
+    row = rows[0]
+    end = next((index for index in range(row + 1, len(lines)) if heading.match(lines[index])), len(lines))
+    below = [line for line in lines[row + 1:end] if not line.lstrip().startswith("|")]
+    assert any(note.search(line) for line in below), lines[row:end]
+
+
+# ------------------------------------------------------------ plans section (plan 034 M3 K2, K3)
+# Assumptions (the criteria do not fix them), beyond those of the footnote test above:
+# - the section heading is a Markdown heading whose whole text is the `report.plans` text;
+# - the section runs from that heading to the next Markdown heading;
+# - a count "carries its label" when the label and the count (as a whole number) are on the same line;
+# - the reviews are placed on the newest two analysed games of the seeded profile, which `--last 3` covers.
+
+
+def _catalogue(language="en"):
+    import json
+    from pathlib import Path
+
+    import chess_coach
+
+    path = Path(chess_coach.__file__).parent / "locales" / f"{language}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _template_pattern(template, **known):
+    """A regex for a catalogue text: known placeholders filled in, the others matching any text."""
+    import re
+
+    parts = re.split(r"(\{[^{}]*\})", template)
+    pattern = ""
+    for part in parts:
+        match = re.fullmatch(r"\{([^{}:!]*)[^{}]*\}", part)
+        if match:
+            name = match.group(1)
+            pattern += re.escape(str(known[name])) if name in known else ".+?"
+        else:
+            pattern += re.escape(part)
+    return re.compile(pattern)
+
+
+def _set_plan_reviews(reviews):
+    """Replace every note and review with `reviews`: (game index in the window, category, agrees).
+
+    Each review gets its own note on a move of the player, and counts as the note's current review.
+    """
+    from chess_coach import db
+
+    conn = db.connect()
+    try:
+        conn.execute("DELETE FROM note_reviews")
+        conn.execute("DELETE FROM notes")
+        profile_id = conn.execute(
+            "SELECT profile_id FROM games WHERE analyzed_at IS NOT NULL ORDER BY played_at DESC LIMIT 1"
+        ).fetchone()[0]
+        window = conn.execute(
+            "SELECT id, color FROM games WHERE profile_id = ? AND analyzed_at IS NOT NULL"
+            " ORDER BY played_at DESC LIMIT 2",
+            (profile_id,),
+        ).fetchall()
+        assert len(window) == 2, window
+        used = {index: 0 for index in range(len(window))}
+        for number, (index, category, agrees) in enumerate(reviews):
+            game_id, color = window[index]
+            plies = [row[0] for row in conn.execute(
+                "SELECT ply FROM moves WHERE game_id = ? AND color = ? ORDER BY ply", (game_id, color))]
+            assert len(plies) > used[index], plies
+            ply = plies[used[index]]
+            used[index] += 1
+            stamp = "2026-12-01T10:00:00Z"
+            conn.execute("INSERT INTO notes (game_id, ply, text, updated_at) VALUES (?, ?, 'Attack the king.', ?)",
+                         (game_id, ply, stamp))
+            conn.execute(
+                "INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model,"
+                " prompt_version, status, text, created_at) VALUES (?, ?, ?, ?, ?, 'en', 'm', 1, 'ok', 't', ?)",
+                (f"plans-{number}", game_id, ply, category, agrees, stamp),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _plans_section(text, catalogue):
+    import re
+
+    lines = text.splitlines()
+    heading = re.compile(r"^#{1,6}\s")
+    title = re.compile(r"^#{1,6}\s+" + re.escape(catalogue["report.plans"]) + r"\s*$")
+    starts = [index for index, line in enumerate(lines) if title.match(line.strip())]
+    assert len(starts) == 1, text
+    start = starts[0]
+    end = next((index for index in range(start + 1, len(lines)) if heading.match(lines[index])), len(lines))
+    return lines[start + 1:end]
+
+
+def _has_count(section, label, count):
+    import re
+
+    number = re.compile(rf"(?<!\d){count}(?!\d)")
+    return any(label in line and number.search(line.replace(label, "")) for line in section)
+
+
+def _english_report_folder(tmp_path, monkeypatch):
+    folder = _seeded_report_folder(tmp_path, monkeypatch)
+    settings = Settings.load()
+    settings.set("ui.language", "en")
+    settings.save()
+    return folder
+
+
+def test_plans_section(tmp_path, monkeypatch):
+    catalogue = _catalogue()
+    assert "report.plans" in catalogue, "no report.plans key in en.json"
+    assert "report.plan_agreement" in catalogue, "no report.plan_agreement key in en.json"
+    folder = _english_report_folder(tmp_path, monkeypatch)
+    # An aimless plan the engine disagrees with, a sound plan it agrees with, a sound plan with no verdict.
+    _set_plan_reviews([(0, "aimless_plan", 0), (0, "none", 1), (1, "none", None)])
+
+    section = _plans_section(_report_text(folder, "report-plans.md"), catalogue)
+
+    assert _has_count(section, catalogue["category.aimless_plan"], 1), section
+    assert _has_count(section, catalogue["category.ignoring_opponent_plan"], 0), section
+    assert _has_count(section, catalogue["game.review.none"], 2), section
+    agreement = _template_pattern(catalogue["report.plan_agreement"], agreeing=1, judged=2)
+    assert any(agreement.search(line) for line in section), section
+    based_on = _template_pattern(catalogue["report.based_on"], count=2)
+    assert any(based_on.search(line) for line in section), section
+
+
+def test_plans_section_empty(tmp_path, monkeypatch):
+    catalogue = _catalogue()
+    assert "report.plans" in catalogue, "no report.plans key in en.json"
+    assert "report.plan_agreement" in catalogue, "no report.plan_agreement key in en.json"
+    folder = _english_report_folder(tmp_path, monkeypatch)
+    no_data = _template_pattern(catalogue["report.no_data"])
+    agreement = _template_pattern(catalogue["report.plan_agreement"])
+
+    # No reviews at all: the section says there is no data, and has no agreement line.
+    _set_plan_reviews([])
+    empty = _plans_section(_report_text(folder, "report-no-plans.md"), catalogue)
+    assert any(no_data.search(line) for line in empty), empty
+    assert not any(agreement.search(line) for line in empty), empty
+
+    # Reviews, none with an agreement verdict: the counts show, the agreement line does not (no division by zero).
+    _set_plan_reviews([(0, "aimless_plan", None), (1, "none", None)])
+    unjudged = _plans_section(_report_text(folder, "report-unjudged-plans.md"), catalogue)
+    assert _has_count(unjudged, catalogue["category.aimless_plan"], 1), unjudged
+    assert _has_count(unjudged, catalogue["category.ignoring_opponent_plan"], 0), unjudged
+    assert _has_count(unjudged, catalogue["game.review.none"], 1), unjudged
+    assert not any(agreement.search(line) for line in unjudged), unjudged
+    assert not any(no_data.search(line) for line in unjudged), unjudged

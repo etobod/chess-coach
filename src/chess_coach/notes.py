@@ -58,7 +58,8 @@ def save_note(conn: sqlite3.Connection, game_id: int, ply: int, text: str, setti
     if text:
         conn.execute(
             "INSERT INTO notes (game_id, ply, text) VALUES (?, ?, ?) ON CONFLICT (game_id, ply)"
-            " DO UPDATE SET text = excluded.text, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+            " DO UPDATE SET text = excluded.text, updated_at = CASE WHEN notes.text = excluded.text"
+            " THEN notes.updated_at ELSE strftime('%Y-%m-%dT%H:%M:%SZ', 'now') END",
             (game_id, ply, text),
         )
     else:

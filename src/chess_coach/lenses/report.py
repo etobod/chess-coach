@@ -404,6 +404,22 @@ def render(conn: sqlite3.Connection, profile_id: int, settings: Settings, last: 
             out.append(f"| {t('category.' + item.category)} | {item.mistakes} | {_number(item.win_pct_lost)} "
                        f"| {_number(item.rating_points)} | {item.decided_games} "
                        f"| {t('report.based_on', count=item.games)} |")
+        if any(item.category in dictionary.PLAN_CATEGORIES for item in costs):
+            out += ["", t("report.plan_categories_note")]
+    out.append("")
+
+    plans = cost_module.plan_agreement(conn, profile_id, last)
+    out += [f"## {t('report.plans')}", ""]
+    if not plans.reviews:
+        out.append(t("report.no_data"))
+    else:
+        for key, number in plans.by_category.items():
+            label = t("game.review.none") if key == "none" else t("category." + key)
+            out.append(f"- {label}: {number}")
+        if plans.judged:
+            share = f"{_number(100 * plans.agreeing / plans.judged, 0)}%"
+            out.append(f"- {t('report.plan_agreement', agreeing=plans.agreeing, judged=plans.judged, share=share)}")
+        out.append(f"\n{t('report.based_on', count=plans.games)}")
     out.append("")
 
     out += [f"## {t('report.blunder_list')}", ""]
