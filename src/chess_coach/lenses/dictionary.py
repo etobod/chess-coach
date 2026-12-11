@@ -14,6 +14,7 @@ CATEGORIES: dict[str, str] = {
     "passive_king": "endgames",
     "wasted_win": "endgames",
     "bad_opening": "opening",
+    "left_repertoire": "opening",
     "other_opening": "other",
     "other_middlegame": "other",
     "other_endgame": "other",
@@ -22,8 +23,10 @@ CATEGORIES: dict[str, str] = {
 # Categories about the whole game; one wins its ply over a move category, which it keeps.
 GAME_LEVEL = ("wasted_win", "bad_opening")
 
-# Move categories on one ply: the first in this order wins.
-MOVE_PRIORITY = ("hasty_move", "missed_opponent_threat", "missed_own_chance", "bad_exchange", "passive_king")
+# Move categories on one ply: the first in this order wins. Leaving the repertoire is the
+# last: a move that also has a more specific cause keeps it (plan 022, answer 1 A of 018).
+MOVE_PRIORITY = ("hasty_move", "missed_opponent_threat", "missed_own_chance", "bad_exchange", "passive_king",
+                 "left_repertoire")
 
 # A qualifying move of the player's no lens named gets the "other" category of its phase.
 OTHER_BY_PHASE = {"opening": "other_opening", "middlegame": "other_middlegame", "endgame": "other_endgame"}

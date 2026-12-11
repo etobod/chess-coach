@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block title %}{{ t('nav.settings') }} · {{ t('app.name') }}{% endblock %}
 {% block content %}
+{#- loaded before the groups, so the file rows are drawn once, in their scripted form -#}
+<script src="/static/js/repertoire_upload.js"></script>
 <div class="settings">
   <h1 class="settings__title">{{ t('nav.settings') }}</h1>
   <div class="settings__layout">

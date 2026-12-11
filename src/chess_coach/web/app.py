@@ -23,8 +23,8 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from chess_coach import db, games, i18n, jobs, paths, profiles
-from chess_coach.web import accounts, games_view, jobs_view, settings_view
+from chess_coach import db, games, i18n, jobs, paths, profiles, repertoire
+from chess_coach.web import accounts, games_view, jobs_view, openings_view, settings_view
 from chess_coach.settings import Settings, SettingsError
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,8 @@ SESSION_COOKIE = "coach_session"
 CSRF_FIELD = "csrf_token"
 CSRF_HEADER = "x-csrf-token"
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
+# The form field of a repertoire upload.
+REPERTOIRE_FIELD = "file"
 
 # The navigation: (key, path); its text is the catalogue key `nav.<key>`.
 # Pages of later plans show the empty state until then.
@@ -198,6 +200,14 @@ def create_app(
         base.update(context)
         return templates.TemplateResponse(request, template, base)
 
+    def board_look(settings: Settings) -> dict[str, Any]:
+        """The board's theme, coordinates and piece set, as the settings choose them."""
+        return {
+            "theme": settings.get("ui.board_theme"),
+            "coordinates": settings.get("ui.coordinates"),
+            "sprite": f"/static/pieces/{settings.get('ui.piece_set')}.svg",
+        }
+
     def placeholder(key: str) -> Callable[[Request], HTMLResponse]:
         def show(request: Request) -> HTMLResponse:
             return page(request, "empty.html", key)
@@ -247,18 +257,29 @@ def create_app(
             response = page(request, "game_missing.html", "games", back_href=back)
             response.status_code = 404
             return response
-        board = {
-            "theme": settings.get("ui.board_theme"),
-            "coordinates": settings.get("ui.coordinates"),
-            "sprite": f"/static/pieces/{settings.get('ui.piece_set')}.svg",
-            "sounds": games_view.SOUNDS if settings.get("ui.sounds") else None,
-        }
+        board = {**board_look(settings), "sounds": games_view.SOUNDS if settings.get("ui.sounds") else None}
         graph = games_view.graph(games.graph_points(view["plies"]), games_view.GRAPH_WIDTH, games_view.GRAPH_HEIGHT)
         return page(request, "game.html", "games", view=view, board=board, graph=graph,
                     step=games_view.read_ply(request.query_params, len(view["plies"])), back_href=back)
 
+    @app.get("/openings", response_class=HTMLResponse)
+    def openings_page(request: Request) -> HTMLResponse:
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return page(request, "empty.html", "openings")
+        conn = db.connect()
+        try:
+            view = openings_view.view(conn, profile.id, request.query_params, settings,
+                                      i18n.translator(settings.get("ui.language")))
+        finally:
+            conn.close()
+        if view is None:
+            return page(request, "empty.html", "openings")
+        return page(request, "openings.html", "openings", view=view, board=board_look(settings))
+
     for key, href in NAV:
-        if key not in ("settings", "dashboard", "jobs", "games"):
+        if key not in ("settings", "dashboard", "jobs", "games", "openings"):
             app.add_api_route(href, placeholder(key), methods=["GET"], response_class=HTMLResponse)
 
     def profile_choices() -> list[tuple[str, str]]:
@@ -343,6 +364,67 @@ def create_app(
         section = settings_view.group_view(settings, group, t, profile_keys=choices, saved=True)
         changed_look = before != (settings.get("ui.theme"), settings.get("ui.language"))
         return group_response(request, settings, section, refresh=changed_look)
+
+    def repertoire_response(request: Request, color: str, kind: str, text: str) -> Response:
+        """The Repertoire section after an upload or a removal; an error keeps the old file.
+
+        htmx gets the section (200 even for an error: htmx 2 does not swap 4xx answers);
+        a plain form POST is redirected back, or gets the whole page with status 400.
+        """
+        settings = Settings.load()
+        t = i18n.translator(settings.get("ui.language"))
+        section = settings_view.group_view(settings, "repertoire", t, profile_keys=profile_choices(),
+                                           repertoire_notes={color: (kind, text)})
+        if request.headers.get("hx-request") == "true":
+            return templates.TemplateResponse(
+                request, "settings_group.html",
+                {**_look(settings), "section": section, "csrf_token": csrf_token(request)})
+        if kind == "error":
+            sections = [section if s.get("name") == "repertoire" else s for s in settings_sections(settings, t)]
+            response = page(request, "settings.html", "settings", sections=sections)
+            response.status_code = 400
+            return response
+        return RedirectResponse(f"/settings#{section['id']}", status_code=303)
+
+    @app.post("/settings/repertoire/{color}")
+    async def upload_repertoire(request: Request, color: str) -> Response:
+        if color not in repertoire.COLORS:
+            return PlainTextResponse("Not Found", status_code=404)
+        settings = Settings.load()
+        t = i18n.translator(settings.get("ui.language"))
+        form = await request.form()
+        upload = form.get(REPERTOIRE_FIELD)
+        data = b"" if upload is None or isinstance(upload, str) else await upload.read()
+        if not data:
+            return repertoire_response(request, color, "error", t("settings.repertoire.error.no_file"))
+        try:
+            await run_in_threadpool(repertoire.save, color, data, settings)
+        except repertoire.RepertoireTooLarge as error:
+            return repertoire_response(request, color, "error",
+                                       t("settings.repertoire.error.too_large", limit=error.limit_kb))
+        except repertoire.RepertoireError as error:
+            return repertoire_response(request, color, "error", t("settings.repertoire.error.bad_file", error=error))
+        except OSError as error:
+            logger.exception("the %s repertoire file could not be written", color)
+            return repertoire_response(request, color, "error",
+                                       t("settings.repertoire.error.write", error=error.strerror or error))
+        jobs.queue_new("lenses", {})
+        return repertoire_response(request, color, "saved", t("settings.repertoire.uploaded"))
+
+    @app.post("/settings/repertoire/{color}/clear")
+    def clear_repertoire(request: Request, color: str) -> Response:
+        if color not in repertoire.COLORS:
+            return PlainTextResponse("Not Found", status_code=404)
+        t = i18n.translator(Settings.load().get("ui.language"))
+        try:
+            removed = repertoire.clear(color)
+        except OSError as error:
+            logger.exception("the %s repertoire file could not be removed", color)
+            return repertoire_response(request, color, "error",
+                                       t("settings.repertoire.error.write", error=error.strerror or error))
+        if removed:
+            jobs.queue_new("lenses", {})
+        return repertoire_response(request, color, "saved", t("settings.repertoire.removed"))
 
     @app.post("/settings/clear/{key}")
     def clear_secret(request: Request, key: str) -> Response:

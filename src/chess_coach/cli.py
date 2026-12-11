@@ -9,7 +9,7 @@ from typing import Any, Callable, Optional
 import httpx
 import typer
 
-from chess_coach import __version__, db, i18n, jobs, paths, profiles
+from chess_coach import __version__, db, i18n, jobs, paths, profiles, repertoire
 from chess_coach import sync as sync_module
 from chess_coach.engine.evaluate import EngineMissing
 from chess_coach.engine.setup import find_engine
@@ -21,6 +21,79 @@ from chess_coach.sources.http import HttpError, RateLimited
 app = typer.Typer(help="Chess coach.", no_args_is_help=True)
 settings_app = typer.Typer(help="Read and change settings.", no_args_is_help=True)
 app.add_typer(settings_app, name="settings")
+repertoire_app = typer.Typer(help="Your opening repertoire files.", no_args_is_help=True)
+app.add_typer(repertoire_app, name="repertoire")
+
+
+_COLOR_HELP = "white or black"
+
+
+def _say(text: str, err: bool = False) -> None:
+    """A line as UTF-8 bytes: a path or an error quoting the file can hold characters a
+    Windows pipe's code page lacks (cp1250/cp1252)."""
+    typer.echo(text.encode("utf-8"), err=err)
+
+
+def _color(value: str) -> str:
+    color = value.strip().lower()
+    if color not in repertoire.COLORS:
+        typer.echo(f"error: --color must be one of {', '.join(repertoire.COLORS)}", err=True)
+        raise typer.Exit(1)
+    return color
+
+
+def _queue_lenses() -> None:
+    jobs.queue_new("lenses", {})
+    typer.echo("mistake categories: recompute queued (runs in the app, or with: coach lenses)")
+
+
+@repertoire_app.command("set")
+def repertoire_set(
+    file: Path = typer.Argument(..., help="The PGN file with your repertoire's variations."),
+    color: str = typer.Option(..., "--color", help=_COLOR_HELP),
+) -> None:
+    """Store a repertoire PGN for one colour; a file that cannot be read keeps the old one."""
+    color = _color(color)
+    settings = _load()
+    try:
+        data = file.read_bytes()
+    except OSError as error:
+        _say(f"error: {file} could not be read ({error})", err=True)
+        raise typer.Exit(1)
+    try:
+        index = repertoire.save(color, data, settings)
+    except repertoire.RepertoireError as error:
+        _say(f"error: {file}: {error}; the previous file is kept", err=True)
+        raise typer.Exit(1)
+    except OSError as error:
+        _say(f"error: the {color} repertoire could not be stored ({error}); the previous file is kept", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{color}: {index.lines} lines stored")
+    _queue_lenses()
+
+
+@repertoire_app.command("clear")
+def repertoire_clear(color: str = typer.Option(..., "--color", help=_COLOR_HELP)) -> None:
+    """Remove the repertoire file of one colour."""
+    color = _color(color)
+    if not repertoire.clear(color):
+        typer.echo(f"{color}: no repertoire file")
+        return
+    typer.echo(f"{color}: repertoire removed")
+    _queue_lenses()
+
+
+@repertoire_app.command("show")
+def repertoire_show() -> None:
+    """Per colour: the repertoire's line count and upload date, or none."""
+    for color in repertoire.COLORS:
+        found = repertoire.info(color)
+        if found is None:
+            typer.echo(f"{color}: none")
+        elif found["lines"] is None:
+            _say(f"{color}: unreadable ({found['error']})")
+        else:
+            typer.echo(f"{color}: {found['lines']} lines, uploaded {found['updated']:%Y-%m-%d %H:%M}")
 
 
 def _version(value: bool) -> None:

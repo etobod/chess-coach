@@ -319,6 +319,18 @@ FIELDS: list[Field] = [
           minimum=0.0, maximum=1000.0),
     Field(key="ai.explanation_language", type="choice", default="ui", group="ai",
           label="settings.ai.explanation_language", choices=("ui", "en", "pl")),
+    # Largest repertoire PGN file accepted, in KB.
+    Field(key="repertoire.max_file_kb", type="int", default=1024, group="repertoire",
+          label="settings.repertoire.max_file_kb", minimum=1, maximum=102400),
+    # "Still in repertoire at move N" on the openings page and in the report.
+    Field(key="repertoire.check_move", type="int", default=8, group="repertoire",
+          label="settings.repertoire.check_move", minimum=1, maximum=100),
+    # Opening tree rows with fewer games than this are left out.
+    Field(key="openings.tree_min_games", type="int", default=2, group="openings",
+          label="settings.openings.tree_min_games", minimum=1, maximum=10000),
+    # Rows of "Where you leave it" (most common player exits).
+    Field(key="openings.exits_shown", type="int", default=5, group="openings",
+          label="settings.openings.exits_shown", minimum=1, maximum=100),
     Field(key="app.first_run_done", type="bool", default=False, group="app", label="settings.app.first_run_done"),
     Field(key="app.auto_sync_on_start", type="bool", default=True, group="app", label="settings.app.auto_sync_on_start"),
     Field(key="app.start_with_windows", type="bool", default=False, group="app", label="settings.app.start_with_windows"),

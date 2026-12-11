@@ -140,3 +140,37 @@ def test_lenses_job_migration(tmp_path, data_dir):
         assert _lenses_jobs(fresh) == []
     finally:
         fresh.close()
+
+
+def test_repertoire_migration(tmp_path, data_dir):
+    """Plan 022 M2 K7: 0008 adds `repertoire_exits`; its rows go with their game."""
+    old = db.connect(migrations_dir=_migrations_until(tmp_path, 7))
+    try:
+        assert old.execute("PRAGMA user_version").fetchone()[0] == 7
+        old.execute("INSERT INTO profiles (id, source, username, created_at) VALUES (1, 'lichess', 'alice', '2026-01-01')")
+        old.execute(
+            "INSERT INTO games (id, profile_id, source_game_id, played_at, color, result, pgn, analyzed_at)"
+            " VALUES (1, 1, 'g1', '2026-11-01T00:00:00Z', 'white', 'win', '', '2026-12-01T00:00:00Z')")
+        old.commit()
+    finally:
+        old.close()
+
+    upgraded = db.connect()
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 8
+        upgraded.execute(
+            "INSERT INTO repertoire_exits (game_id, ply, by_player, san, uci, repertoire_moves_json)"
+            " VALUES (1, 3, 1, 'Bf4', 'c1f4', '[\"c4\"]')")
+        upgraded.commit()
+        assert upgraded.execute("SELECT COUNT(*) FROM repertoire_exits").fetchone()[0] == 1
+    finally:
+        upgraded.close()
+
+    from chess_coach import profiles
+
+    profiles.remove_profile(1, delete_games=True)
+    after = db.connect()
+    try:
+        assert after.execute("SELECT COUNT(*) FROM repertoire_exits").fetchone()[0] == 0
+    finally:
+        after.close()

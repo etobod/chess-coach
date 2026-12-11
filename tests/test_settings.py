@@ -238,3 +238,40 @@ def test_broken_file_that_cannot_be_moved(data_dir, monkeypatch):
     with pytest.raises(SettingsError):
         settings.save()
     assert path.read_text(encoding="utf-8") == "{broken"
+
+
+def test_repertoire_max_file_kb(data_dir):
+    """Plan 022 M1 K5: the repertoire size limit, its default and invalid values."""
+    settings = _load()
+    assert _values(settings)["repertoire.max_file_kb"] == 1024
+    assert settings.field("repertoire.max_file_kb").group == "repertoire"
+
+    for bad in (0, -5, "1024", 1.5, True):
+        with pytest.raises(SettingsError):
+            settings.set("repertoire.max_file_kb", bad)
+    with pytest.raises(SettingsError):
+        settings.set_text("repertoire.max_file_kb", "a lot")
+    assert _values(settings)["repertoire.max_file_kb"] == 1024
+
+    settings.set_text("repertoire.max_file_kb", "2048")
+    settings.save()
+    assert _values(_load())["repertoire.max_file_kb"] == 2048
+
+
+def test_openings_settings(data_dir):
+    """Plan 022 M4 K5: the three openings settings, their defaults, groups and invalid values."""
+    settings = _load()
+    expected = {"openings.tree_min_games": (2, "openings"), "openings.exits_shown": (5, "openings"),
+                "repertoire.check_move": (8, "repertoire")}
+    for key, (default, group) in expected.items():
+        assert _values(settings)[key] == default, key
+        assert settings.field(key).group == group, key
+        for bad in (0, -1, "3", 2.5, True):
+            with pytest.raises(SettingsError):
+                settings.set(key, bad)
+        with pytest.raises(SettingsError):
+            settings.set_text(key, "many")
+        assert _values(settings)[key] == default, key
+    settings.set_text("openings.exits_shown", "7")
+    settings.save()
+    assert _values(_load())["openings.exits_shown"] == 7

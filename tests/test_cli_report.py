@@ -296,3 +296,94 @@ def test_report_warns_when_recompute_fails(seeded, monkeypatch):
     assert result.exit_code == 0, result.output
     assert out.exists()
     assert "could not be recomputed" in result.stderr
+
+
+# Plan 022 M6 K2, K3: repertoire exits in the report's Opening section.
+# Assumptions (the criteria do not fix them):
+# - the Opening section's heading is a `report.*` text whose key contains "opening";
+#   the section runs until the next heading of the same or a higher level;
+# - the seeded White repertoire is 1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 and a seeded game leaves it
+#   with 2.Bc4; its exit entry (one table row or paragraph) names the move number 2, the
+#   move played `Bc4` and the repertoire move `Nf3`, in SAN;
+# - the "who left" wording of an exit entry is a `report.*` text;
+# - the "how to add one" hint names the command `coach repertoire set` verbatim.
+
+HEADING_LEVEL = re.compile(r"^(#{1,6})\s")
+
+
+def _section(text, texts, word="opening"):
+    """The lines of the section whose heading is a report.* text with `word` in its key."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        match = HEADING.match(line)
+        if not match:
+            continue
+        if not any(word in key for key in _heading_keys(match.group(1), texts)):
+            continue
+        level = len(HEADING_LEVEL.match(line).group(1))
+        end = len(lines)
+        for later in range(index + 1, len(lines)):
+            found = HEADING_LEVEL.match(lines[later])
+            if found and len(found.group(1)) <= level:
+                end = later
+                break
+        return "\n".join(lines[index:end])
+    raise AssertionError(f"no heading with a report.* '{word}' key in:\n{text}")
+
+
+def _exit_entries(section):
+    """Entries of the section naming 2.Bc4 where the repertoire has Nf3."""
+    return [entry for entry in _entries_with(section, "Bc4")
+            if "Nf3" in entry and re.search(r"(?<![\d.])2(?!\d)", entry)]
+
+
+def _texts_in(entry, texts):
+    """report.* keys whose text (placeholders filled in) occurs in `entry`."""
+    return {key for key, value in texts.items()
+            if re.search(r"[^\W\d_]", PLACEHOLDER.sub("", value))
+            and re.search(_template(value), entry)}
+
+
+def test_report_repertoire(seeded):
+    english, polish = _catalogue("en"), _catalogue("pl")
+    en_texts, pl_texts = _report_texts(english), _report_texts(polish)
+
+    _set_language("en")
+    english_report = _write_report(seeded, "report-en.md")
+    en_section = _section(english_report, en_texts)
+    en_entries = _exit_entries(en_section)
+    assert en_entries, ("no exit of 2.Bc4 (repertoire 2.Nf3) in the Opening section", en_section)
+    en_keys = set().union(*(_texts_in(entry, en_texts) for entry in en_entries))
+    assert en_keys, ("the 2.Bc4 exit has no report.* text (who left)", en_entries)
+
+    _set_language("pl")
+    polish_report = _write_report(seeded, "report-pl.md")
+    pl_section = _section(polish_report, pl_texts)
+    pl_entries = _exit_entries(pl_section)
+    assert pl_entries, ("no exit of 2.Bc4 in the Polish Opening section", pl_section)
+
+    # The exit's texts are the Polish texts of the same keys.
+    pl_keys = set().union(*(_texts_in(entry, pl_texts) for entry in pl_entries))
+    assert en_keys & pl_keys, (en_entries, pl_entries)
+    if any(english[key] != polish[key] for key in en_keys & pl_keys):
+        assert set(pl_entries) != set(en_entries), "the exit did not change language"
+
+
+def test_report_no_repertoire(seeded):
+    texts = _report_texts(_catalogue("en"))
+    _set_language("en")
+    with_file = _section(_write_report(seeded, "report-with.md"), texts)
+
+    result = runner.invoke(app, ["repertoire", "clear", "--color", "white"])
+    assert result.exit_code == 0, result.output
+    assert not (seeded / "repertoire" / "white.pgn").exists()
+
+    without = _section(_write_report(seeded, "report-without.md"), texts)
+
+    # The section says no repertoire is set, with a report.* text the section with a
+    # file does not have, and how to add one.
+    new_keys = _texts_in(without, texts) - _texts_in(with_file, texts)
+    assert new_keys, ("no 'no repertoire set' report.* text in the Opening section", without)
+    assert "coach repertoire set" in without, without
+    # No exits are listed without a repertoire.
+    assert not _exit_entries(without), without

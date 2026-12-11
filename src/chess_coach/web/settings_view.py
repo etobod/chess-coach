@@ -9,12 +9,13 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Mapping
 
-from chess_coach import winpct
+from chess_coach import repertoire, winpct
 from chess_coach.settings import Field, Settings, SettingsError
 
 # Sections of the page, in the order of `Settings.dc.html`; a field group the list
 # does not name yet goes at the end, so a later plan's group shows without work here.
-GROUP_ORDER = ("ui", "profiles", "import", "engine", "tablebase", "thresholds", "lenses", "ai", "jobs", "app")
+GROUP_ORDER = ("ui", "profiles", "import", "engine", "tablebase", "thresholds", "lenses", "ai", "repertoire",
+               "openings", "jobs", "app")
 # Choices up to this many show as a segmented control, more as a select.
 SEGMENTED_MAX = 4
 # Choices whose labels are proper names, the same in every language.
@@ -106,7 +107,7 @@ def win_formula() -> dict[str, str]:
 
 def group_view(settings: Settings, group: str, t: Translate, *, submitted: Mapping[str, Any] | None = None,
                errors: Mapping[str, str] | None = None, profile_keys: list[tuple[str, str]] = (),
-               saved: bool = False) -> dict[str, Any]:
+               saved: bool = False, repertoire_notes: Mapping[str, tuple[str, str]] | None = None) -> dict[str, Any]:
     errors = errors or {}
     fields = []
     for field in settings.fields.values():
@@ -122,6 +123,9 @@ def group_view(settings: Settings, group: str, t: Translate, *, submitted: Mappi
             "fields": fields, "saved": saved, "failed": bool(errors)}
     if group == "thresholds":
         view["win_formula"] = win_formula()
+    if group == "repertoire":
+        # The file rows are rendered with the group whatever was posted, so every answer holds them.
+        view["repertoire"] = repertoire_rows(t, repertoire_notes)
     return view
 
 
@@ -183,3 +187,26 @@ def save_group(settings: Settings, group: str, form: Any, t: Translate,
         except SettingsError:
             errors[key] = _error(field, raw, t)
     return submitted, errors
+
+
+def repertoire_rows(t: Translate, notes: Mapping[str, tuple[str, str]] | None = None) -> list[dict[str, Any]]:
+    """The White and Black file rows of the Repertoire section.
+
+    `notes` maps a colour to ("saved" or "error", text) after an upload or a removal.
+    """
+    notes = notes or {}
+    rows = []
+    for color in repertoire.COLORS:
+        stored = repertoire.info(color)
+        if stored is None:
+            status = t("settings.repertoire.no_file")
+        elif stored["error"]:
+            status = t("settings.repertoire.unreadable", error=stored["error"])
+        else:
+            status = t("settings.repertoire.stored", lines=stored["lines"],
+                       date=stored["updated"].strftime("%Y-%m-%d"))
+        kind, text = notes.get(color, (None, None))
+        rows.append({"color": color, "id": f"repertoire-{color}", "label": t(f"settings.repertoire.{color}"),
+                     "status": status, "has_file": stored is not None,
+                     "saved": text if kind == "saved" else None, "error": text if kind == "error" else None})
+    return rows

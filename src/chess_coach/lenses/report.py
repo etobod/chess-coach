@@ -278,6 +278,55 @@ def _count_line(t: Translate, key: str, stat: Stat) -> str:
     return f"- {t(key)}: {value}"
 
 
+def repertoire_lines(conn: sqlite3.Connection, profile_id: int, settings: Settings, last: int | None,
+                     t: Translate) -> list[str]:
+    """The Opening section's repertoire part: per colour with a file, the share still in it and the exits.
+
+    Counted over the profile's newest `last` analysed games (all of them when None).
+    """
+    # Imported here: `openings` builds on this module's `Stat`.
+    from chess_coach import openings, repertoire
+
+    indexes = {}
+    for color in repertoire.COLORS:
+        try:
+            index = repertoire.load(color)
+        except (repertoire.RepertoireError, OSError):
+            index = None
+        if index is not None:
+            indexes[color] = index
+    if not indexes:
+        return [t("report.repertoire.none"), ""]
+    games = openings.load_games(conn, [game_id for game_id, _ in cost_module.analysed_games(conn, profile_id, last)])
+    pending = openings.lenses_pending(conn)
+    check = int(settings.get("repertoire.check_move"))
+    out = []
+    for color, index in indexes.items():
+        out += [f"**{t('report.repertoire.title', color=t('report.repertoire.' + color))}**", ""]
+        found = openings.tiles(games, color, settings, index, pending=pending)
+        if found.still_in == openings.PENDING:
+            out.append(f"- {t('report.repertoire.still_in', move=check)}: {t('report.repertoire.pending')}")
+        else:
+            out.append(f"- {t('report.repertoire.still_in', move=check)}: {_number(found.still_in.value, 0)}% "
+                       f"({t('report.based_on', count=found.still_in.base)})")
+        groups = openings.all_exits(games, color, settings)
+        out.append("")
+        if not groups:
+            out += [t("report.repertoire.no_exits"), ""]
+            continue
+        out.append(f"| {t('report.repertoire.played')} | {t('report.repertoire.moves')} "
+                   f"| {t('report.repertoire.left_by')} | {t('report.games')} |")
+        out.append("|---|---|---|---|")
+        for group in groups:
+            mover = color if group.by_player else ("black" if color == "white" else "white")
+            dots = "." if mover == "white" else "..."
+            instead = ", ".join(f"{group.move_number}{dots} {san}" for san in group.repertoire_moves)
+            who = t("report.repertoire.you") if group.by_player else t("report.repertoire.opponent")
+            out.append(f"| {group.move_number}{dots} {group.san} | {instead} | {who} | {group.games} |")
+        out.append("")
+    return out
+
+
 def render(conn: sqlite3.Connection, profile_id: int, settings: Settings, last: int, t: Translate) -> str:
     """The whole report as Markdown, in the language of `t`."""
     games = report_games(conn, profile_id, settings, last)
@@ -329,6 +378,7 @@ def render(conn: sqlite3.Connection, profile_id: int, settings: Settings, last: 
         out.append(f"| {row.name} | {row.games} | {row.wins}/{row.draws}/{row.losses} "
                    f"| {_number(row.eval_after.value, 2)} ({t('report.based_on', count=row.eval_after.base)}) |")
     out.append("")
+    out += repertoire_lines(conn, profile_id, settings, last, t)
 
     thrown = thrown_wins(games, settings)
     out += [f"## {t('report.thrown')}", ""]

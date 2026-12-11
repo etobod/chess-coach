@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}{{ t('openings.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+<div class="openings">
+  <header class="openings__head">
+    <div class="openings__heading">
+      <h1 class="openings__title">{{ t('openings.title') }}</h1>
+      <p class="openings__lead">{{ t('openings.lead', count=view.total) }}</p>
+    </div>
+    <div class="openings__colors" role="group" aria-label="{{ t('openings.color') }}">
+      {% for choice in view.colors %}
+      <a class="openings__color" href="{{ choice.href }}" role="button" aria-pressed="{{ 'true' if choice.pressed else 'false' }}"><span class="openings__swatch openings__swatch--{{ choice.value }}" aria-hidden="true"></span>{{ choice.label }}</a>
+      {% endfor %}
+    </div>
+  </header>
+
+  <div class="openings__tiles">
+    {% for tile in view.tiles %}
+    <div class="tile">
+      <div class="tile__label">{{ tile.label }}</div>
+      <div class="tile__value tile__value--{{ tile.tone }}">{{ tile.value }}</div>
+      <div class="tile__note">{{ tile.note }}</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="openings__body">
+    <section class="openings__tree" aria-labelledby="tree-title">
+      {% if view.rows %}
+      <div class="tree__scroll">
+      <table class="tree">
+        <caption id="tree-title" class="visually-hidden">{{ t('openings.tree.title') }}</caption>
+        <thead>
+          <tr>
+            <th scope="col" class="tree__head">{{ t('openings.tree.title') }}</th>
+            <th scope="col" class="tree__head tree__head--number">{{ t('openings.tree.games') }}</th>
+            <th scope="col" class="tree__head">{{ t('openings.tree.results') }}</th>
+            <th scope="col" class="tree__head tree__head--number">{{ t('openings.tree.eval', move=view.depth) }}</th>
+            <th scope="col" class="tree__head">{{ t('openings.tree.repertoire') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in view.rows %}
+          <tr class="tree__row{% if row.selected %} tree__row--selected{% endif %}" data-node="{{ row.key }}">
+            <td class="tree__move" style="--depth: {{ row.depth }}">
+              <a class="tree__link" href="{{ row.href }}"{% if row.selected %} aria-current="true"{% endif %}>{% if row.depth %}<span class="tree__branch" aria-hidden="true">└ </span>{% endif %}{{ row.label }}</a>
+            </td>
+            <td class="tree__number tree__games" data-label="{{ t('openings.tree.games') }}" data-games>{{ row.games }}</td>
+            <td class="tree__results">
+              <span class="wdl" role="img" aria-label="{{ row.results }}" title="{{ row.results }}">
+                <span class="wdl__part wdl__part--win" style="width: {{ row.win_share }}%"></span><span class="wdl__part wdl__part--draw" style="width: {{ row.draw_share }}%"></span><span class="wdl__part wdl__part--loss" style="width: {{ row.loss_share }}%"></span>
+              </span>
+              <span class="wdl__numbers">{{ row.wins }}/{{ row.draws }}/{{ row.losses }}</span>
+            </td>
+            <td class="tree__number tree__eval tree__eval--{{ row.eval_tone }}" data-label="{{ t('openings.tree.eval', move=view.depth) }}">{{ row.eval }}</td>
+            <td class="tree__repertoire">
+              {% if row.in_repertoire is none %}<span class="tree__mark tree__mark--none">–</span>
+              {% elif row.in_repertoire %}<span class="tree__mark tree__mark--in">{{ t('openings.tree.in') }}</span>
+              {% else %}<span class="tree__mark tree__mark--out">{{ t('openings.tree.out') }}</span>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% else %}
+      <h2 id="tree-title" class="openings__subtitle">{{ t('openings.tree.title') }}</h2>
+      <p class="openings__message">{{ view.tree_message }}</p>
+      {% endif %}
+    </section>
+
+    <aside class="openings__side">
+      {% if view.selected %}
+      <div class="openings__position">
+      <div class="board board--static" data-board data-board-theme="{{ board.theme }}" data-coordinates="{{ board.coordinates }}" data-sprite="{{ board.sprite }}" data-fen="{{ view.selected.fen }}" data-orientation="{{ view.selected.orientation }}" data-label="{{ t('openings.board') }}">
+        <div class="board__surface"></div>
+        <noscript><p class="board__noscript">{{ t('game.noscript') }}</p></noscript>
+      </div>
+      <div class="openings__selected" data-selected-node>
+        <span class="openings__path">{{ view.selected.path }}</span>
+        <span class="openings__stats">{{ t('openings.selected.games') }} <span data-games>{{ view.selected.games }}</span> · {{ view.selected.stats }}</span>
+      </div>
+      </div>
+      {% endif %}
+
+      <section class="repertoire-card" aria-labelledby="repertoire-title">
+        <h2 id="repertoire-title" class="repertoire-card__title">{{ t('openings.repertoire.title') }}</h2>
+        <div class="repertoire-card__file repertoire-card__file--{{ view.card.state }}" data-repertoire="{{ view.card.state }}">
+          <div class="repertoire-card__text">
+            <div class="repertoire-card__name">{{ view.card.title }}</div>
+            <div class="repertoire-card__meta">{% if view.card.lines is defined %}{{ t('openings.repertoire.lines') }} <span data-repertoire-lines>{{ view.card.lines }}</span> · {% endif %}{{ view.card.meta }}</div>
+          </div>
+          <a class="button button--small {{ 'button--primary' if view.card.state == 'none' else 'button--outline' }}" href="{{ view.settings_href }}">{{ view.card.action }}</a>
+        </div>
+        {% if view.has_file %}
+        <h3 class="repertoire-card__subtitle">{{ t('openings.exits.title') }}</h3>
+        {% if view.leaves %}
+        <ul class="leaves">
+          {% for leave in view.leaves %}
+          <li class="leave" data-exit>
+            <span class="leave__moves">{{ leave.played }} <span class="leave__instead">{{ t('openings.exits.instead') }}</span> {{ leave.instead }}</span>
+            <span class="leave__note">{{ leave.note }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="openings__message">{{ t('openings.exits.none') }}</p>
+        {% endif %}
+        {% endif %}
+      </section>
+    </aside>
+  </div>
+</div>
+{% if view.selected %}<script type="module" src="/static/js/openings_board.js"></script>{% endif %}
+{% endblock %}

@@ -8,16 +8,19 @@ rows are replaced in one transaction.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from typing import Callable, Iterable
 
-from chess_coach import winpct
+from chess_coach import repertoire, winpct
 from chess_coach.lenses import dictionary
 from chess_coach.lenses.base import Candidate
 from chess_coach.lenses.facts import GameFacts, build_facts
 from chess_coach.settings import Settings
 
 Lens = Callable[[GameFacts, Settings], list[Candidate]]
+
+logger = logging.getLogger(__name__)
 
 
 def default_lenses() -> list[Lens]:
@@ -85,18 +88,52 @@ def choose(facts: GameFacts, candidates: list[Candidate], settings: Settings) ->
     return rows
 
 
+def _repertoire_exit(facts: GameFacts) -> repertoire.Exit | None:
+    """The game's exit from the repertoire of the player's colour; None without a usable file."""
+    try:
+        index = repertoire.load(facts.color)
+    except (repertoire.RepertoireError, OSError):
+        logger.exception("the %s repertoire file could not be read; no exits", facts.color)
+        return None
+    return None if index is None else repertoire.find_exit(facts, index)
+
+
+def _exit_candidate(facts: GameFacts, found: repertoire.Exit | None, settings: Settings) -> list[Candidate]:
+    """`left_repertoire` for a player's exit of quality at least `lenses.min_quality`."""
+    if found is None or not found.by_player:
+        return []
+    ply = facts.by_ply().get(found.ply)
+    if ply is None or not dictionary.at_least(ply.quality, settings.get("lenses.min_quality")):
+        return []
+    return [Candidate(ply=found.ply, lens=dictionary.CATEGORIES["left_repertoire"], category="left_repertoire",
+                      details={"repertoire_moves": found.repertoire_moves})]
+
+
 def run_lenses(conn: sqlite3.Connection, game_id: int, settings: Settings, engine_key: str | None,
                lenses: list[Lens] | None = None) -> int:
-    """Recompute the game's qualities and categories; returns the number of `mistakes` rows written."""
+    """Recompute the game's qualities, categories and repertoire exit; returns the number of `mistakes` rows.
+
+    The exit is found whatever `lenses` is given, and stored with the categories in one transaction.
+    """
     try:
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")
         _recompute_quality(conn, game_id, settings)
         facts = build_facts(conn, game_id, settings, engine_key)
+        found = _repertoire_exit(facts)
         candidates: list[Candidate] = []
         for lens in default_lenses() if lenses is None else lenses:
             candidates.extend(lens(facts, settings))
+        candidates.extend(_exit_candidate(facts, found, settings))
         rows = choose(facts, candidates, settings)
+        conn.execute("DELETE FROM repertoire_exits WHERE game_id = ?", (game_id,))
+        if found is not None:
+            conn.execute(
+                "INSERT INTO repertoire_exits (game_id, ply, by_player, san, uci, repertoire_moves_json)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (game_id, found.ply, int(found.by_player), found.san, found.uci,
+                 json.dumps(found.repertoire_moves)),
+            )
         conn.execute("DELETE FROM mistakes WHERE game_id = ?", (game_id,))
         conn.executemany(
             "INSERT INTO mistakes (game_id, ply, lens, category, severity, details_json) VALUES (?, ?, ?, ?, ?, ?)",

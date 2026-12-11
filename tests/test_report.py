@@ -1,5 +1,6 @@
 import math
 
+import chess
 import pytest
 
 from chess_coach.lenses import report
@@ -153,3 +154,80 @@ def test_endgame_opening_thrown():
     quiet_thrown = _endgame_game(4, "loss", 250, (6.0,), best="a1a3")
     assert [(row.game_id, row.ply, row.forcing) for row in report.thrown_wins([quiet_thrown], settings)] == [
         (4, 63, False)]
+
+
+# ------------------------------------------------------------ repertoire exits (plan 022 M6 K1)
+
+
+def _stored_game(conn, profile_id, sans, result, played_at, exit_at=None):
+    """An analysed White game with its moves; `exit_at` is (ply, by_player, repertoire moves in SAN)."""
+    import json as json_module
+
+    game_id = conn.execute(
+        "INSERT INTO games (profile_id, source_game_id, color, result, pgn, played_at, analyzed_at,"
+        " analysis_engine_key) VALUES (?, ?, 'white', ?, '', ?, ?, 'test-engine')",
+        (profile_id, f"g-{played_at}", result, played_at, played_at),
+    ).lastrowid
+    board = chess.Board()
+    played = {}
+    for ply, san in enumerate(sans, start=1):
+        move = board.parse_san(san)
+        conn.execute(
+            "INSERT INTO moves (game_id, ply, color, san, uci, fen_before) VALUES (?, ?, ?, ?, ?, ?)",
+            (game_id, ply, "white" if board.turn == chess.WHITE else "black", san, move.uci(), board.fen()),
+        )
+        played[ply] = (san, move.uci())
+        board.push(move)
+    if exit_at is not None:
+        ply, by_player, moves = exit_at
+        conn.execute(
+            "INSERT INTO repertoire_exits (game_id, ply, by_player, san, uci, repertoire_moves_json)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (game_id, ply, int(by_player), *played[ply], json_module.dumps(moves)),
+        )
+    return game_id
+
+
+def test_repertoire_exits(data_dir):
+    from chess_coach import db, i18n, repertoire
+
+    settings = Settings.load()
+    settings.set("repertoire.check_move", 8)
+    settings.set("openings.exits_shown", 5)
+    settings.save()
+    repertoire.save("white", b"1. e4 e5 2. Nf3 Nc6 *\n", settings)
+    t = i18n.translator("en")
+    conn = db.connect()
+    try:
+        profile_id = conn.execute("INSERT INTO profiles (source, username) VALUES ('lichess', 'alice')").lastrowid
+        # The oldest game, left by the player's 1.d4: outside the last 4 games, so never counted.
+        _stored_game(conn, profile_id, ["d4"], "loss", "2026-11-01T00:00:00Z", (1, True, ["e4"]))
+        _stored_game(conn, profile_id, ["e4", "e5", "Bc4"], "win", "2026-11-02T00:00:00Z", (3, True, ["Nf3"]))
+        _stored_game(conn, profile_id, ["e4", "e5", "Bc4"], "loss", "2026-11-03T00:00:00Z", (3, True, ["Nf3"]))
+        _stored_game(conn, profile_id, ["e4", "c5"], "draw", "2026-11-04T00:00:00Z", (2, False, ["e5"]))
+        _stored_game(conn, profile_id, ["e4", "e5", "Nf3", "Nc6"], "win", "2026-11-05T00:00:00Z")
+        conn.commit()
+
+        lines = report.repertoire_lines(conn, profile_id, settings, 4, t)
+        everything = report.repertoire_lines(conn, profile_id, settings, None, t)
+    finally:
+        conn.close()
+
+    text = "\n".join(lines)
+    # Only White has a file.
+    assert t("report.repertoire.title", color=t("report.repertoire.white")) in text
+    assert t("report.repertoire.title", color=t("report.repertoire.black")) not in text
+    # Still in repertoire at move 8: only the last game (1 of 4).
+    still = [line for line in lines if t("report.repertoire.still_in", move=8) in line]
+    assert len(still) == 1, lines
+    assert "25%" in still[0] and t("report.based_on", count=4) in still[0], still[0]
+    # The exits, most games first, with who left them.
+    rows = [line for line in lines if line.startswith("| ") and ("Bc4" in line or "c5" in line or "d4" in line)]
+    assert len(rows) == 2, lines
+    cells = [[cell.strip() for cell in row.strip("|").split("|")] for row in rows]
+    assert cells[0] == ["2. Bc4", "2. Nf3", t("report.repertoire.you"), "2"], cells
+    assert cells[1] == ["1... c5", "1... e5", t("report.repertoire.opponent"), "1"], cells
+    # With every game the oldest exit and its game count too.
+    all_text = "\n".join(everything)
+    assert "| 1. d4 |" in all_text, everything
+    assert t("report.based_on", count=5) in all_text, everything

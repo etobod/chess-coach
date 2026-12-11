@@ -276,6 +276,21 @@
   --cc-keycap-edge: 2px;          /* the deeper bottom edge that makes a keycap read as a key */
 }
 
+/* Openings page (theme-independent) */
+:root {
+  --cc-openings-side-w: 400px;    /* board and repertoire column beside the tree, from 64rem of window width */
+  --cc-openings-part-min: 300px;  /* board and repertoire card side by side when the column sits under the tree */
+  --cc-tile-label-min: 2.6em;     /* a tile label: room for two lines, so values line up across the strip */
+  --cc-tree-indent: 18px;         /* one level of the opening tree */
+  --cc-tree-indent-narrow: 12px;  /* the same on a phone, where each row is a small card */
+  --cc-tree-games-slot: 76px;     /* the card's games label and count, right-aligned so cards line up */
+  --cc-tree-eval-slot: 120px;     /* the card's eval ("Ocena @10 −1.20"), likewise; also holds the mark above it ("Poza repertuarem") */
+  --cc-wdl-w: 96px;               /* the win / draw / loss bar */
+  --cc-wdl-h: 10px;
+  --cc-exit-edge: 3px;            /* the mistake-coloured edge of a "Where you leave it" row */
+  /* the tree's rows turn into cards below 40rem of its own width (a container query cannot read a property) */
+}
+
 [data-theme="light"] {
   color-scheme: light;
 

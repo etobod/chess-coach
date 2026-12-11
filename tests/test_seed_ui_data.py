@@ -53,6 +53,19 @@ def test_seed(tmp_path):
     settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
     assert settings["app.auto_sync_on_start"] is False
     assert settings["app.first_run_done"] is True
+    assert settings["openings.tree_min_games"] == 1
+    stored = (folder / "repertoire" / "white.pgn").read_text(encoding="utf-8")
+    assert stored.split() == "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 *".split()
+    assert not (folder / "repertoire" / "black.pgn").exists()
+    conn = sqlite3.connect(folder / "coach.sqlite3")
+    try:
+        exit_row = conn.execute(
+            "SELECT e.ply, e.by_player, e.san, e.repertoire_moves_json FROM repertoire_exits e "
+            "JOIN games g ON g.id = e.game_id WHERE g.source_game_id = 'mate0001'").fetchall()
+    finally:
+        conn.close()
+    assert [(ply, by_player, san, json.loads(moves)) for ply, by_player, san, moves in exit_row] == [
+        (3, 1, "Bc4", ["Nf3"])]
 
     second = _run(folder)
     assert second.returncode == 0, second.stderr

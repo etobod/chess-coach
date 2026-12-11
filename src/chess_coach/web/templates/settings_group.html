@@ -1,7 +1,11 @@
 {% from "_fields.html" import settings_field with context %}
+{#- In the repertoire group, the Save form and every file form swap the same section: while one
+    of them is in flight, every control of the section is disabled, so no second request can
+    land on a section already replaced. -#}
+{% set lock = ' hx-disabled-elt="#' ~ section.id ~ ' button, #' ~ section.id ~ ' input, #' ~ section.id ~ ' select"' if section.repertoire else '' %}
 <section class="settings-group" id="{{ section.id }}" aria-labelledby="{{ section.id }}-title">
   <h2 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h2>
-  <form class="settings-group__form" method="post" action="/settings/{{ section.name }}" hx-post="/settings/{{ section.name }}" hx-target="closest section" hx-swap="outerHTML" novalidate>
+  <form class="settings-group__form" method="post" action="/settings/{{ section.name }}" hx-post="/settings/{{ section.name }}" hx-target="closest section" hx-swap="outerHTML"{{ lock|safe }} novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {% for f in section.fields %}
     {{ settings_field(f) }}
@@ -22,4 +26,35 @@
       <button type="submit" class="button button--outline">{{ t('settings.save') }}</button>
     </div>
   </form>
+  {% if section.repertoire %}
+  <div class="repertoire-files">
+    <h3 class="repertoire-files__title">{{ t('settings.repertoire.files') }}</h3>
+    <p class="repertoire-files__help">{{ t('settings.repertoire.files_help') }}</p>
+    {% for row in section.repertoire %}
+    <div class="repertoire-file" id="{{ row.id }}">
+      <form class="repertoire-file__upload" method="post" action="/settings/repertoire/{{ row.color }}" enctype="multipart/form-data" hx-post="/settings/repertoire/{{ row.color }}" hx-encoding="multipart/form-data" hx-target="closest section" hx-swap="outerHTML"{{ lock|safe }} data-repertoire-error="{{ t('settings.repertoire.upload_failed') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="repertoire-file__text">
+          <label class="field__label repertoire-file__label" id="{{ row.id }}-label" for="{{ row.id }}-input"><span class="openings__swatch openings__swatch--{{ row.color }}" aria-hidden="true"></span>{{ row.label }}</label>
+          <span class="field__help repertoire-file__status" id="{{ row.id }}-status">{{ row.status }}</span>
+        </div>
+        {% set pick_text = t('settings.repertoire.choose') if row.has_file else t('settings.repertoire.add') %}
+        <div class="repertoire-file__controls">
+          <button type="button" class="button button--outline repertoire-file__pick" data-repertoire-pick="{{ row.id }}-input" aria-describedby="{{ row.id }}-label {{ row.id }}-status">{{ pick_text }}</button>
+          <input class="repertoire-file__input" id="{{ row.id }}-input" type="file" name="file" accept=".pgn" data-repertoire-input aria-label="{{ pick_text }} {{ row.label }}">
+          <noscript><button type="submit" class="button button--outline">{{ t('settings.repertoire.upload') }}</button></noscript>
+        </div>
+      </form>
+      {% if row.has_file %}
+      <form class="repertoire-file__remove" method="post" action="/settings/repertoire/{{ row.color }}/clear" hx-post="/settings/repertoire/{{ row.color }}/clear" hx-target="closest section" hx-swap="outerHTML"{{ lock|safe }}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button button--outline repertoire-file__remove-button">{{ t('settings.repertoire.remove') }}</button>
+      </form>
+      {% endif %}
+      {% if row.saved %}<span class="settings-group__status settings-group__status--ok" role="status">{{ row.saved }}</span>{% endif %}
+      {% if row.error %}<span class="field__error" role="alert">{{ row.error }}</span>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
 </section>

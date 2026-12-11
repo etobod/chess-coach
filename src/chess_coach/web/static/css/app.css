@@ -1225,6 +1225,148 @@ code {
   margin: var(--cc-space-2) 0 0;
 }
 
+/* ---------- Repertoire files (settings) ---------- */
+
+.repertoire-files {
+  margin-top: var(--cc-space-4);
+  padding-top: var(--cc-space-4);
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.repertoire-files__title {
+  margin: 0 0 var(--cc-space-1);
+  font-size: var(--cc-fs-md);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.repertoire-files__help {
+  margin: 0 0 var(--cc-space-3);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+  color: var(--cc-text-muted);
+}
+
+/* one colour per row: text on the left, controls on the right, wrapping under at narrow widths */
+.repertoire-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-4);
+  padding: var(--cc-space-3) 0;
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.repertoire-file form {
+  margin: 0;
+}
+
+/* the upload form lends its text and controls to the row, so Remove sits beside Upload */
+.repertoire-file__upload {
+  display: contents;
+}
+
+.repertoire-file__text {
+  flex: 1 1 var(--cc-settings-label-min);
+  min-width: 0;
+}
+
+.repertoire-file__label {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+}
+
+/* the side's piece colour: the same square swatch as on the openings page */
+.repertoire-file__status {
+  margin-top: var(--cc-space-1);
+  padding-left: calc(var(--cc-piece-swatch) + var(--cc-space-2));
+  line-height: var(--cc-lh);
+  overflow-wrap: anywhere;
+}
+
+.repertoire-file__status--error {
+  color: var(--cc-blunder);
+}
+
+/* one group: the picker button (or, without scripts, the native input and Upload) */
+.repertoire-file__controls {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--cc-space-2);
+}
+
+.repertoire-file__controls > * {
+  flex: none;
+}
+
+/* the scripted form: one button opens the picker, the choice is sent at once */
+.repertoire-file__pick {
+  display: none;
+}
+
+.has-js .repertoire-file__pick {
+  display: inline-flex;
+  white-space: nowrap;
+}
+
+.has-js .repertoire-file__input {
+  display: none;
+}
+
+.repertoire-file__pick[aria-busy="true"] {
+  cursor: progress;
+  color: var(--cc-text-muted);
+}
+
+/* the no-script fallback */
+.repertoire-file__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--cc-radius-sm);
+  color: var(--cc-text-muted);
+  font: inherit;
+  font-size: var(--cc-fs-sm);
+  cursor: pointer;
+}
+
+.repertoire-file__input::file-selector-button {
+  min-height: var(--cc-hit);
+  margin-right: var(--cc-space-2);
+  padding: 0 var(--cc-space-4);
+  border: var(--cc-border-w) dashed var(--cc-border-strong);
+  border-radius: var(--cc-radius-sm);
+  background: transparent;
+  color: var(--cc-text);
+  font: inherit;
+  font-weight: var(--cc-fw-medium);
+  cursor: pointer;
+}
+
+.repertoire-file__input:hover::file-selector-button {
+  border-color: var(--cc-accent);
+}
+
+.repertoire-file__remove-button {
+  color: var(--cc-blunder);
+}
+
+.repertoire-file__remove-button:hover {
+  border-color: var(--cc-blunder);
+  background: var(--cc-blunder-soft);
+}
+
+.repertoire-file > .settings-group__status,
+.repertoire-file > .field__error {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
 /* ---------- Progress bars (shared by the jobs card and the top-bar line) ---------- */
 
 .jobs__bar,
@@ -3384,6 +3526,572 @@ code {
   margin: 0 0 var(--cc-space-2);
   max-width: var(--cc-measure);
   color: var(--cc-text-muted);
+}
+
+/* ---------- Openings page ---------- */
+
+.openings {
+  padding: var(--cc-space-5) 0 var(--cc-space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-4);
+}
+
+.openings__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--cc-space-3);
+}
+
+.openings__heading {
+  flex: 1 1 var(--cc-jobs-intro-min);
+  min-width: 0;
+}
+
+.openings__title {
+  margin: 0;
+  font-size: var(--cc-fs-2xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.openings__lead {
+  margin: var(--cc-space-1) 0 0;
+  color: var(--cc-text-muted);
+}
+
+/* As White / As Black: two links in one track, the pressed one raised */
+.openings__colors {
+  display: inline-flex;
+  padding: var(--cc-track-pad);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.openings__color {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+  min-height: var(--cc-control-h);
+  padding: 0 var(--cc-space-4);
+  border-radius: var(--cc-radius-sm);
+  color: var(--cc-text-muted);
+  font-weight: var(--cc-fw-medium);
+  text-decoration: none;
+}
+
+.openings__color:hover {
+  color: var(--cc-text);
+}
+
+.openings__color[aria-pressed="true"] {
+  background: var(--cc-surface-3);
+  color: var(--cc-text);
+}
+
+.openings__swatch {
+  flex: none;
+  width: var(--cc-piece-swatch);
+  height: var(--cc-piece-swatch);
+  border: var(--cc-border-w) solid var(--cc-border-strong);
+  border-radius: var(--cc-radius-xs);
+}
+
+.openings__swatch--white {
+  background: var(--cc-eval-white);
+}
+
+.openings__swatch--black {
+  background: var(--cc-eval-black);
+}
+
+/* The four figures: one strip split by hairlines, two by two on a phone */
+.openings__tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--cc-border-w);
+  border: var(--cc-border-w) solid var(--cc-border);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-border);
+  clip-path: inset(0 round var(--cc-radius-md));
+}
+
+@media (min-width: 48rem) {
+  .openings__tiles {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.tile {
+  min-width: 0;
+  padding: var(--cc-space-3) var(--cc-space-4);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-1);
+}
+
+.tile__label {
+  min-height: var(--cc-tile-label-min);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh-tight);
+}
+
+.tile__value {
+  font-size: var(--cc-fs-2xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+  font-variant-numeric: tabular-nums;
+}
+
+.tile__value--loss {
+  color: var(--cc-loss);
+}
+
+.tile__value--mistake {
+  color: var(--cc-mistake);
+}
+
+.tile__note {
+  color: var(--cc-text-faint);
+  font-size: var(--cc-fs-xs);
+}
+
+/* Tree beside the board column from 64rem; under it, the board and the card share a row when they fit */
+.openings__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--cc-space-4);
+  align-items: start;
+}
+
+@media (min-width: 64rem) {
+  .openings__body {
+    grid-template-columns: minmax(0, 1fr) var(--cc-openings-side-w);
+  }
+}
+
+.openings__tree {
+  min-width: 0;
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.openings__subtitle {
+  margin: 0;
+  padding: var(--cc-space-4) var(--cc-space-4) 0;
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+}
+
+.openings__message {
+  margin: 0;
+  padding: var(--cc-space-2) var(--cc-space-4) var(--cc-space-4);
+  color: var(--cc-text-muted);
+}
+
+.tree__scroll {
+  container: tree / inline-size;
+}
+
+.tree {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--cc-fs-sm);
+}
+
+.tree__head {
+  padding: var(--cc-space-3);
+  border-bottom: var(--cc-border-w) solid var(--cc-border);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+  text-align: left;
+  vertical-align: bottom;
+}
+
+.tree__head--number {
+  text-align: right;
+}
+
+.tree__head:first-child {
+  padding-left: var(--cc-space-4);
+}
+
+/* a row is one link: the move's link stretches over the whole row */
+.tree__row {
+  position: relative;
+}
+
+.tree__row + .tree__row {
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.tree__row:hover {
+  background: var(--cc-surface-2);
+}
+
+.tree__row td {
+  padding: var(--cc-space-3);
+  vertical-align: middle;
+}
+
+/* two classes: beats the cell padding of `.tree__row td` */
+.tree__row .tree__move {
+  padding-left: calc(var(--cc-space-4) + var(--depth) * var(--cc-tree-indent));
+  font-family: var(--cc-font-mono);
+}
+
+.tree__link {
+  color: var(--cc-text);
+  text-decoration: none;
+}
+
+.tree__link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.tree__link:focus-visible {
+  outline: none;
+}
+
+.tree__link:focus-visible::after {
+  outline: var(--cc-focus-w) solid var(--cc-focus);
+  outline-offset: calc(var(--cc-focus-w) * -1);
+}
+
+.tree__branch {
+  color: var(--cc-text-muted);
+}
+
+/* the selected move: a brass edge and tint, the line the board on the right shows */
+.tree__row--selected,
+.tree__row--selected:hover {
+  background: var(--cc-accent-soft);
+}
+
+.tree__row--selected .tree__move {
+  box-shadow: inset var(--cc-nav-line) 0 0 var(--cc-accent);
+}
+
+.tree__row--selected .tree__link {
+  font-weight: var(--cc-fw-bold);
+}
+
+.tree__number {
+  font-family: var(--cc-font-mono);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.tree__eval--loss {
+  color: var(--cc-loss);
+}
+
+.tree__results {
+  white-space: nowrap;
+}
+
+.wdl {
+  display: inline-flex;
+  width: var(--cc-wdl-w);
+  height: var(--cc-wdl-h);
+  border-radius: var(--cc-radius-xs);
+  background: var(--cc-surface-3);
+  clip-path: inset(0 round var(--cc-radius-xs));
+  vertical-align: middle;
+}
+
+.wdl__part--win {
+  background: var(--cc-win);
+}
+
+.wdl__part--draw {
+  background: var(--cc-border-strong);
+}
+
+.wdl__part--loss {
+  background: var(--cc-loss);
+}
+
+.wdl__numbers {
+  margin-left: var(--cc-space-2);
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-xs);
+  vertical-align: middle;
+}
+
+.tree__mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+  font-size: var(--cc-fs-xs);
+  line-height: var(--cc-lh-tight);
+}
+
+.tree__mark--in,
+.tree__mark--out {
+  font-weight: var(--cc-fw-medium);
+}
+
+.tree__mark--in::before,
+.tree__mark--out::before {
+  content: "";
+  flex: none;
+  width: var(--cc-dot);
+  height: var(--cc-dot);
+  border-radius: var(--cc-radius-pill);
+  background: currentColor;
+}
+
+.tree__mark--in {
+  color: var(--cc-good);
+}
+
+.tree__mark--out {
+  color: var(--cc-mistake);
+}
+
+.tree__mark--none {
+  color: var(--cc-text-muted);
+}
+
+/* the column labels of the games count and eval appear only on the narrow cards */
+.tree__games::before,
+.tree__eval::before {
+  display: none;
+}
+
+/* Narrow: each row is a small card, the move on top, its numbers under it */
+@container tree (width < 40rem) {
+  .tree thead {
+    display: none;
+  }
+
+  .tree,
+  .tree tbody {
+    display: block;
+  }
+
+  .tree__row {
+    display: grid;
+    /* fixed slots for games and eval, so their values line up down the list whatever the depth */
+    grid-template-columns: minmax(0, 1fr) var(--cc-tree-games-slot) var(--cc-tree-eval-slot);
+    grid-template-areas:
+      "move move mark"
+      "results games eval";
+    gap: var(--cc-space-1) var(--cc-space-2);
+    align-items: center;
+    padding: var(--cc-space-3) var(--cc-space-4);
+  }
+
+  .tree__row td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+  }
+
+  .tree__row .tree__move {
+    grid-area: move;
+    padding-left: calc(var(--depth) * var(--cc-tree-indent-narrow));
+  }
+
+  .tree__row--selected .tree__move {
+    box-shadow: none;
+  }
+
+  .tree__row--selected {
+    box-shadow: inset var(--cc-nav-line) 0 0 var(--cc-accent);
+  }
+
+  .tree__repertoire {
+    grid-area: mark;
+    justify-self: end;
+  }
+
+  .tree__row .tree__results {
+    grid-area: results;
+    display: flex;
+    align-items: center;
+    gap: var(--cc-space-2);
+  }
+
+  .tree__row .tree__games {
+    grid-area: games;
+    text-align: right;
+  }
+
+  .tree__row .tree__eval {
+    grid-area: eval;
+    text-align: right;
+  }
+
+  .tree__games::before,
+  .tree__eval::before {
+    content: attr(data-label);
+    display: inline;
+    margin-right: var(--cc-space-1);
+    color: var(--cc-text-muted);
+    font-family: var(--cc-font-sans);
+    font-size: var(--cc-fs-xs);
+  }
+
+  /* the bar gives way first, so the numbers beside it stay whole */
+  .wdl {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: var(--cc-wdl-w);
+  }
+
+  .wdl__numbers {
+    flex: none;
+    margin-left: 0;
+  }
+}
+
+/* Board, selected move and the repertoire card */
+.openings__side {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--cc-space-4);
+}
+
+.openings__position,
+.repertoire-card {
+  flex: 1 1 var(--cc-openings-part-min);
+  min-width: 0;
+}
+
+.openings__position {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.openings__selected {
+  padding: var(--cc-space-3) var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-1);
+  font-size: var(--cc-fs-sm);
+}
+
+.openings__path {
+  font-family: var(--cc-font-mono);
+  font-weight: var(--cc-fw-medium);
+  overflow-wrap: anywhere;
+}
+
+.openings__stats {
+  color: var(--cc-text-muted);
+}
+
+.repertoire-card {
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.repertoire-card__title {
+  margin: 0;
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+}
+
+.repertoire-card__file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-3);
+  padding: var(--cc-space-3);
+  border: var(--cc-border-w) solid var(--cc-border);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-2);
+}
+
+/* no file yet: an open slot waiting for one */
+.repertoire-card__file--none {
+  border-style: dashed;
+  border-color: var(--cc-border-strong);
+  background: transparent;
+}
+
+.repertoire-card__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.repertoire-card__name {
+  font-weight: var(--cc-fw-medium);
+}
+
+.repertoire-card__meta {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.repertoire-card__file--error .repertoire-card__meta {
+  color: var(--cc-loss);
+}
+
+.repertoire-card__subtitle {
+  margin: var(--cc-space-1) 0 0;
+  font-size: var(--cc-fs-md);
+  font-weight: var(--cc-fw-bold);
+}
+
+.repertoire-card .openings__message {
+  padding: 0;
+}
+
+.leaves {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+}
+
+.leave {
+  padding: var(--cc-space-2) var(--cc-space-3);
+  border-left: var(--cc-exit-edge) solid var(--cc-mistake);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-1);
+}
+
+.leave__moves {
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-medium);
+}
+
+.leave__instead {
+  color: var(--cc-text-muted);
+  font-family: var(--cc-font-sans);
+  font-weight: var(--cc-fw-regular);
+}
+
+.leave__note {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
 }
 
 @media (prefers-reduced-motion: reduce) {

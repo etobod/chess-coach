@@ -6,7 +6,9 @@ The folder is emptied first. It gets one Lichess profile with the fixture games
 `blunder_game.pgn` and `mate_game.pgn`, analysed with the fake engine of
 `tests/fixtures/fake_engine.py` and the score tables of
 `tests/fixtures/seed_scores.json`, so no network and no Stockfish are needed.
-The settings turn off the sync on start and the welcome screen.
+The settings turn off the sync on start and the welcome screen. A White
+repertoire (`WHITE_REPERTOIRE`) is stored before the analysis, so the games have
+repertoire exits, and the opening tree keeps nodes of a single game.
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ GAMES = (
     {"file": "black_blunder_game.pgn", "played_at": "2026-11-22T18:00:00Z", "eco": "C50", "opening": "Italian Game",
      "player_rating": 1504, "opponent_rating": 1480, "termination": "resign"},
 )
+# `mate_game.pgn` leaves it by the player's 2.Bc4, `blunder_game.pgn` by the opponent's 3...Qg5.
+WHITE_REPERTOIRE = "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 *\n"
 
 
 def fen_key(board: chess.Board) -> str:
@@ -88,7 +92,7 @@ def seed(folder: Path) -> int:
     os.environ["CHESS_COACH_DATA"] = str(folder)
 
     # Imported after the data folder is set, so every module reads it.
-    from chess_coach import analysis, db, profiles
+    from chess_coach import analysis, db, profiles, repertoire
     from chess_coach.engine.evaluate import Evaluator
     from chess_coach.settings import Settings
     from chess_coach.sources.common import GameRow, ImportResult, store_game
@@ -100,7 +104,9 @@ def seed(folder: Path) -> int:
     settings.set("app.first_run_done", True)
     settings.set("tablebase.enabled", False)
     settings.set("profiles.current", f"lichess:{USERNAME}")
+    settings.set("openings.tree_min_games", 1)
     settings.save()
+    repertoire.save("white", WHITE_REPERTOIRE.encode("utf-8"), settings)
 
     conn = db.connect()
     try:
