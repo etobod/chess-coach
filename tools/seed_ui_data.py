@@ -8,7 +8,10 @@ The folder is emptied first. It gets one Lichess profile with the fixture games
 `tests/fixtures/seed_scores.json`, so no network and no Stockfish are needed.
 The settings turn off the sync on start and the welcome screen. A White
 repertoire (`WHITE_REPERTOIRE`) is stored before the analysis, so the games have
-repertoire exits, and the opening tree keeps nodes of a single game.
+repertoire exits, and the opening tree keeps nodes of a single game. The player's
+first flagged move with a mistakes row gets one stored `ok` explanation under its
+real cache key, and one Claude call of the current month is recorded in
+`ai_usage`; no network is used.
 """
 
 from __future__ import annotations
@@ -84,6 +87,51 @@ def write_engine(folder: Path, table: dict) -> Path:
         wrapper.chmod(0o755)
     return wrapper
 
+# The stored explanation of the player's 3...Qg5 in `black_blunder_game.pgn`, per explanation language.
+EXPLANATION = {
+    "en": "Qg5 puts the queen on g5, where the knight on f3 attacks it: White answers Nxg5 and wins the queen"
+          " for nothing. Before you move a piece, look at what the opponent's pieces already hit. Nf6 develops"
+          " a piece and keeps the queen safe.",
+    "pl": "Po Qg5 hetman stoi na g5, a skoczek z f3 go atakuje: białe grają Nxg5 i zdobywają hetmana za darmo."
+          " Zanim postawisz figurę, sprawdź, co już biją figury przeciwnika. Lepsze było Nf6: rozwój figury"
+          " i hetman w bezpiecznym miejscu.",
+}
+
+
+def store_explanation(conn, settings) -> None:
+    """One `ok` explanation, under the real cache key of the first flagged player move with a mistakes row."""
+    from chess_coach.ai import explain
+    from chess_coach.lenses.facts import build_facts
+
+    row = conn.execute(
+        "SELECT m.id, m.game_id, m.ply, m.lens, m.category, m.severity, m.details_json, g.analysis_engine_key"
+        " FROM mistakes m JOIN games g ON g.id = m.game_id"
+        " JOIN moves mv ON mv.game_id = m.game_id AND mv.ply = m.ply"
+        " WHERE mv.quality IS NOT NULL AND m.category IS NOT NULL ORDER BY g.id, m.ply, m.id"
+    ).fetchone()
+    facts = build_facts(conn, row[1], settings, row[7])
+    model, language = settings.get("ai.model"), explain.language(settings)
+    key = explain.input_hash(explain.dossier(facts, row[2], row[:7]), explain.PROMPT_VERSION, model, language)
+    conn.execute(
+        "INSERT INTO explanations (input_hash, game_id, ply, category, language, model, prompt_version, status, text)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, 'ok', ?)",
+        (key, row[1], row[2], row[4], language, model, explain.PROMPT_VERSION, EXPLANATION[language]),
+    )
+    conn.commit()
+
+
+def record_spend(conn, settings) -> None:
+    """One Claude call of this month in `ai_usage`, priced like the stored explanation, so the spend line has data."""
+    from chess_coach.ai import models, spend
+    from chess_coach.ai.client import Usage
+
+    model = settings.get("ai.model")
+    usage = Usage(input_tokens=1200, output_tokens=900, cache_read_tokens=0, cache_write_tokens=0)
+    cost = models.cost_usd(model, usage.input_tokens, usage.output_tokens)
+    game_id, ply = conn.execute("SELECT game_id, ply FROM explanations ORDER BY id").fetchone()
+    spend.record(conn, usage, cost, model, game_id, ply)
+    conn.commit()
+
 
 def seed(folder: Path) -> int:
     if folder.exists():
@@ -141,6 +189,8 @@ def seed(folder: Path) -> int:
         with Evaluator(settings, conn) as evaluator:
             for game_id in ids:
                 analysis.analyze_game(game_id, evaluator, settings, conn)
+        store_explanation(conn, settings)
+        record_spend(conn, settings)
     finally:
         conn.close()
     return len(ids)

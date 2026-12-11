@@ -727,3 +727,95 @@ def test_lenses_job_fails_when_every_game_fails(data_dir, monkeypatch):
     _insert_analyzed_game("lichess", "alice", "lens0010")
     job = _lenses_job_with(monkeypatch, lambda game_id: TypeError("lens bug"))
     assert job["state"] == "failed", job
+
+
+# ---------------------------------------------------- plan 025 M4: explain after analysis
+
+
+def _explain_jobs():
+    conn = db_module.connect()
+    try:
+        return conn.execute("SELECT id, state FROM jobs WHERE kind = 'explain' ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+
+def test_explain_queued_after_lenses(data_dir, monkeypatch):
+    """Plan 025 M4 K5: a finished analyze or lenses job queues one explain job, only with a key."""
+    monkeypatch.setitem(jobs.RUNNERS, "analyze", lambda params, conn, settings, progress: {"games": 0})
+    monkeypatch.setitem(jobs.RUNNERS, "lenses", lambda params, conn, settings, progress: {"games": 0})
+
+    # Without a key: nothing is queued.
+    jobs.run_job(_insert_job("lenses", {}))
+    assert _explain_jobs() == []
+
+    settings = _Settings.load()
+    settings.set("ai.api_key", "sk-test")
+    settings.save()
+
+    jobs.run_job(_insert_job("analyze", {"profile_id": 1, "last": None}))
+    queued = _explain_jobs()
+    assert [state for _, state in queued] == ["queued"]
+
+    # A second finish while that one is queued adds none.
+    jobs.run_job(_insert_job("lenses", {}))
+    assert _explain_jobs() == queued
+
+    # Once it has run, a finished lenses job queues a new one.
+    conn = db_module.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'done' WHERE id = ?", (queued[0][0],))
+        conn.commit()
+    finally:
+        conn.close()
+    jobs.run_job(_insert_job("lenses", {}))
+    assert [state for _, state in _explain_jobs()] == ["done", "queued"]
+
+
+def test_explain_queued_on_setting_change(data_dir):
+    """Plan 025 final review: entering the key or changing the model or language queues one explain job."""
+    settings = _Settings.load()
+    before = jobs.explain_values(settings)
+    # No change: nothing is queued.
+    assert jobs.queue_explain_if_changed(before, settings) is None
+    assert _explain_jobs() == []
+
+    # A change without a key queues nothing either.
+    settings.set("ui.language", "pl" if settings.get("ui.language") != "pl" else "en")
+    settings.save()
+    assert jobs.queue_explain_if_changed(before, settings) is None
+    assert _explain_jobs() == []
+
+    before = jobs.explain_values(settings)
+    settings.set("ai.api_key", "sk-test")
+    settings.save()
+    job_id = jobs.queue_explain_if_changed(before, settings)
+    assert job_id is not None
+    assert _explain_jobs() == [(job_id, "queued")]
+
+    # Another model while that one is queued adds none: the queued job reads the new model.
+    from chess_coach.ai import models as ai_models
+
+    before = jobs.explain_values(settings)
+    settings.set("ai.model", next(m for m in ai_models.ids() if m != settings.get("ai.model")))
+    settings.save()
+    assert jobs.queue_explain_if_changed(before, settings) == job_id
+    assert _explain_jobs() == [(job_id, "queued")]
+
+    # Once it has run, an unrelated setting queues none, another model queues a new one.
+    conn = db_module.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'done' WHERE id = ?", (job_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    before = jobs.explain_values(settings)
+    settings.set("engine.depth", int(settings.get("engine.depth")) + 1)
+    settings.save()
+    assert jobs.queue_explain_if_changed(before, settings) is None
+    assert _explain_jobs() == [(job_id, "done")]
+    settings.set("ai.model", next(m for m in ai_models.ids() if m != settings.get("ai.model")))
+    settings.save()
+    second = jobs.queue_explain_if_changed(before, settings)
+    assert second is not None and second != job_id
+    assert _explain_jobs() == [(job_id, "done"), (second, "queued")]

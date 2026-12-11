@@ -263,10 +263,17 @@
   --cc-graph-cursor: 2px;
   --cc-quality-mark: 0.2;         /* quality badge on the board: radius as a share of a square; read by game_view.js */
   --cc-line-first-min: 64px;      /* the engine line's first move */
-  --cc-facts-label-w: 132px;
+  --cc-facts-label-w: 110px;
   --cc-game-moves-min-h: 168px;   /* the scoresheet never shrinks below this beside the board */
   --cc-preview-bg: rgba(0, 48, 136, 0.92); /* "Previewing engine line" badge: the preview arrow's blue */
   --cc-preview-ink: #ffffff;
+}
+
+/* Game page explanation card (theme-independent) */
+:root {
+  --cc-card-edge: 3px;            /* the quality-coloured top edge of the explanation card */
+  --cc-lh-read: 1.55;             /* the coach's text: prose, not a data row */
+  --cc-read-measure: 62ch;        /* the coach's text never runs wider than this */
 }
 
 /* Game page keys: the shortcuts list and its keycaps (theme-independent) */

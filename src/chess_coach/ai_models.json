@@ -1,0 +1,7 @@
+{
+  "models": [
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "input_usd_per_mtok": 2.0, "output_usd_per_mtok": 10.0},
+    {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5", "input_usd_per_mtok": 0.10, "output_usd_per_mtok": 0.50}
+  ]
+}

@@ -20,6 +20,15 @@
       <div class="field__control"><code class="formula"><span class="formula__line">{% if formula_parts|length == 2 %}<span class="formula__part">{{ formula_parts[0] }} =</span> <span class="formula__part">{{ formula_parts[1] }}</span>{% else %}<span class="formula__part">{{ section.win_formula.formula }}</span>{% endif %}</span><span class="formula__line"><span class="formula__part">{{ section.win_formula.constant }}</span></span></code></div>
     </div>
     {% endif %}
+    {% if section.month_spend %}
+    <div class="field field--readonly" data-month-spend>
+      <div class="field__text">
+        <span class="field__label">{{ t('settings.ai.month_spend_label') }}</span>
+        <span class="field__help">{{ t('settings.ai.month_spend_help') }}</span>
+      </div>
+      <div class="field__control"><span class="field__value">{{ section.month_spend }}</span></div>
+    </div>
+    {% endif %}
     <div class="settings-group__actions">
       {% if section.saved %}<span class="settings-group__status settings-group__status--ok" role="status"><svg class="settings-group__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12l5 5 9-10"/></svg>{{ t('settings.saved') }}</span>{% endif %}
       {% if section.failed %}<span class="settings-group__status settings-group__status--error" role="status">{{ t('settings.not_saved') }}</span>{% endif %}

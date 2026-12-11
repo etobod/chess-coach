@@ -9,7 +9,11 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Mapping
 
-from chess_coach import repertoire, winpct
+from datetime import datetime, timezone
+
+from chess_coach import db, repertoire, winpct
+from chess_coach.ai import models as ai_models
+from chess_coach.ai import spend
 from chess_coach.settings import Field, Settings, SettingsError
 
 # Sections of the page, in the order of `Settings.dc.html`; a field group the list
@@ -18,8 +22,11 @@ GROUP_ORDER = ("ui", "profiles", "import", "engine", "tablebase", "thresholds", 
                "openings", "jobs", "app")
 # Choices up to this many show as a segmented control, more as a select.
 SEGMENTED_MAX = 4
+# Choices shown as a select whatever their count: their labels are too long for a segment.
+SELECT_ALWAYS = {"ai.model"}
 # Choices whose labels are proper names, the same in every language.
-NAMED_CHOICES = {"ui.language": {"en": "English", "pl": "Polski"}}
+NAMED_CHOICES = {"ui.language": {"en": "English", "pl": "Polski"},
+                 "ai.model": {model.id: model.label for model in ai_models.load()}}
 
 Translate = Callable[..., str]
 
@@ -45,6 +52,10 @@ def _text(field: Field, value: Any) -> str:
 
 
 def _choice_label(field: Field, value: Any, t: Translate) -> str:
+    if field.key == "ai.model":
+        model = ai_models.get(str(value))
+        return t("settings.ai.model_option", label=model.label, input=f"{model.input_usd_per_mtok:.2f}",
+                 output=f"{model.output_usd_per_mtok:.2f}")
     named = NAMED_CHOICES.get(field.key)
     if named:
         return named[str(value)]
@@ -61,7 +72,8 @@ def _widget(field: Field) -> str:
         "str": "text",
         "secret": "secret",
         "multichoice": "checks",
-        "choice": "segmented" if len(field.choices) <= SEGMENTED_MAX else "select",
+        "choice": "segmented" if len(field.choices) <= SEGMENTED_MAX and field.key not in SELECT_ALWAYS
+        else "select",
     }[field.type]
 
 
@@ -123,6 +135,8 @@ def group_view(settings: Settings, group: str, t: Translate, *, submitted: Mappi
             "fields": fields, "saved": saved, "failed": bool(errors)}
     if group == "thresholds":
         view["win_formula"] = win_formula()
+    if group == "ai":
+        view["month_spend"] = month_spend_line(settings, t)
     if group == "repertoire":
         # The file rows are rendered with the group whatever was posted, so every answer holds them.
         view["repertoire"] = repertoire_rows(t, repertoire_notes)
@@ -187,6 +201,17 @@ def save_group(settings: Settings, group: str, form: Any, t: Translate,
         except SettingsError:
             errors[key] = _error(field, raw, t)
     return submitted, errors
+
+
+def month_spend_line(settings: Settings, t: Translate) -> str:
+    """This calendar month's spend on Claude calls against the monthly budget."""
+    conn = db.connect()
+    try:
+        used = spend.month_spend(conn, datetime.now(timezone.utc))
+    finally:
+        conn.close()
+    return t("settings.ai.month_spend", spend=f"{used:.2f}",
+             budget=f"{float(settings.get('ai.monthly_budget_usd')):.2f}")
 
 
 def repertoire_rows(t: Translate, notes: Mapping[str, tuple[str, str]] | None = None) -> list[dict[str, Any]]:

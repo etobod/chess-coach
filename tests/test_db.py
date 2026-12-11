@@ -157,7 +157,7 @@ def test_repertoire_migration(tmp_path, data_dir):
 
     upgraded = db.connect()
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == db.migrations()[-1][0]
         upgraded.execute(
             "INSERT INTO repertoire_exits (game_id, ply, by_player, san, uci, repertoire_moves_json)"
             " VALUES (1, 3, 1, 'Bf4', 'c1f4', '[\"c4\"]')")
@@ -174,3 +174,55 @@ def test_repertoire_migration(tmp_path, data_dir):
         assert after.execute("SELECT COUNT(*) FROM repertoire_exits").fetchone()[0] == 0
     finally:
         after.close()
+
+
+def _accepts_kind(conn, kind):
+    """Whether the `jobs` table takes a row of this kind (the row is not kept)."""
+    try:
+        conn.execute("SAVEPOINT kind_check")
+        conn.execute("INSERT INTO jobs (kind) VALUES (?)", (kind,))
+    except sqlite3.IntegrityError:
+        return False
+    finally:
+        conn.execute("ROLLBACK TO kind_check")
+        conn.execute("RELEASE kind_check")
+    return True
+
+
+def test_explanations_migration(tmp_path, data_dir):
+    """Plan 025 M2 K1: 0009 adds `explanations` and `ai_usage` and the `explain` job kind."""
+    old = db.connect(migrations_dir=_migrations_until(tmp_path, 8))
+    try:
+        assert old.execute("PRAGMA user_version").fetchone()[0] == 8
+        old.execute("INSERT INTO jobs (kind, params_json, state, done, total, message) VALUES"
+                    " ('analyze', '{\"profile_id\": 1}', 'done', 3, 3, 'ok')")
+        old.execute("INSERT INTO jobs (kind) VALUES ('lenses')")
+        assert not _accepts_kind(old, "explain")
+        old.commit()
+        before = old.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+    finally:
+        old.close()
+
+    upgraded = db.connect()
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] >= 9
+        assert {"explanations", "ai_usage"} <= _tables(upgraded)
+        assert upgraded.execute("SELECT * FROM jobs ORDER BY id").fetchall() == before
+        accepted = {kind: _accepts_kind(upgraded, kind)
+                    for kind in ("explain", "sync", "analyze", "setup_engine", "lenses", "unknown_kind")}
+        assert accepted == {"explain": True, "sync": True, "analyze": True, "setup_engine": True, "lenses": True,
+                            "unknown_kind": False}
+        upgraded.execute("INSERT INTO profiles (id, source, username, created_at) VALUES (1, 'lichess', 'alice', '2026-01-01')")
+        upgraded.execute("INSERT INTO games (id, profile_id, source_game_id, pgn) VALUES (1, 1, 'g1', '')")
+        insert = ("INSERT INTO explanations (input_hash, game_id, ply, category, language, model, prompt_version,"
+                  " status, text) VALUES (?, 1, 3, 'hasty_move', 'en', 'claude-opus-5-5', 1, ?, 'text')")
+        upgraded.execute(insert, ("h1", "ok"))
+        with pytest.raises(sqlite3.IntegrityError):
+            upgraded.execute(insert, ("h1", "ok"))
+        with pytest.raises(sqlite3.IntegrityError):
+            upgraded.execute(insert, ("h2", "unknown_status"))
+        for status in ("failed_check", "refused"):
+            upgraded.execute(insert, (f"h-{status}", status))
+        assert "jobs_state" in {row[1] for row in upgraded.execute("PRAGMA index_list(jobs)").fetchall()}
+    finally:
+        upgraded.close()

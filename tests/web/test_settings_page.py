@@ -2,8 +2,10 @@
 
 import json
 import os
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
+from importlib import resources
 
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
@@ -502,3 +504,174 @@ def test_thresholds_save_queues_lenses(data_dir):
     assert len(after_cli) == 3, after_cli
     assert after_cli[2][1] == {}
     assert after_cli[2][2] == "queued"
+
+
+# ------------------------------------- plan 025 M6: spend and models in settings
+
+# API assumptions (plan 025 M6 fixes the spend line from `month_spend` and the
+# budget, and the model choice from `ai_models.json`; M1/M2 fix the rest):
+# - the budget is the setting `ai.monthly_budget_usd`; spend rows are written with
+#   `spend.record(conn, usage, cost, model, game_id, ply, at=...)` (as in test_ai_spend.py);
+# - the AI section is the largest element holding the `ai.model` control whose
+#   controls are all `ai.*` fields (or a CSRF token); the spend line is inside it;
+# - amounts are shown as numbers with a `.` or `,` decimal separator; the exact
+#   wording and currency sign are not checked;
+# - the model choice is the <select> named `ai.model`, one <option> per model,
+#   each option's `value` the model id; an option's text holds the model's label
+#   and its input and output price per million tokens.
+
+
+def _numbers(text):
+    """Every number in `text`, as floats (a decimal comma counts as a point)."""
+    return [float(n.replace(",", ".")) for n in re.findall(r"\d+(?:[.,]\d+)?", text)]
+
+
+def _has_number(numbers, value):
+    return any(abs(n - value) < 1e-9 for n in numbers)
+
+
+def _ai_section(elements):
+    best = None
+    for ancestor in _ancestors(elements, _control(elements, "ai.model")):
+        names = {n for n in elements[ancestor]["names"] if "csrf" not in n.lower()}
+        if all(n.startswith("ai.") for n in names):
+            best = ancestor
+        else:
+            break
+    assert best is not None
+    return best
+
+
+def _options(elements, select):
+    return [e for e in elements if e["tag"] == "option" and e["parent"] == select]
+
+
+def _shipped_models():
+    shipped = json.loads(
+        resources.files("chess_coach").joinpath("ai_models.json").read_text(encoding="utf-8")
+    )
+    return shipped["models"]
+
+
+def _label_of(entry):
+    if "label" in entry:
+        return entry["label"]
+    others = [v for k, v in entry.items() if k != "id" and isinstance(v, str)]
+    assert len(others) == 1, entry
+    return others[0]
+
+
+def test_ai_month_spend(data_dir):
+    from chess_coach.ai import spend
+    from chess_coach.ai.client import Usage
+
+    _add_profile("chesscom", "alice")
+    settings = Settings.load()
+    settings.set("ai.monthly_budget_usd", 12.5)
+    settings.save()
+
+    now = datetime.now().astimezone()
+    last_month = (now.replace(day=1, hour=12, minute=0, second=0, microsecond=0)
+                  - timedelta(days=1))
+    usage = Usage(input_tokens=100, output_tokens=100, cache_read_tokens=0, cache_write_tokens=0)
+    conn = db.connect()
+    try:
+        spend.record(conn, usage, 1.25, "claude-haiku-5-5", 1, 3, at=now)
+        spend.record(conn, usage, 2.5, "claude-haiku-5-5", 1, 5, at=now)
+        spend.record(conn, usage, 4.0, "claude-haiku-5-5", 1, 7, at=last_month)
+        conn.commit()
+    finally:
+        conn.close()
+
+    page = _client(data_dir).get(SETTINGS_URL)
+
+    assert page.status_code == 200
+    elements = _tree(page.text)
+    section = _ai_section(elements)
+    text = _text(elements[section])
+    # The model options' prices are not part of the spend line.
+    for option in _options(elements, _control(elements, "ai.model")):
+        text = text.replace(_text(option), " ")
+    numbers = _numbers(text)
+    assert _has_number(numbers, 3.75), text  # this month: 1.25 + 2.5
+    assert _has_number(numbers, 12.5), text  # the budget
+    assert not _has_number(numbers, 7.75), text  # last month's 4.0 is not added in
+
+
+def test_ai_model_choices(data_dir):
+    _add_profile("chesscom", "alice")
+    settings = Settings.load()
+    settings.set("ai.model", "claude-sonnet-5-5")
+    settings.save()
+
+    page = _client(data_dir).get(SETTINGS_URL)
+
+    assert page.status_code == 200
+    elements = _tree(page.text)
+    select = _control(elements, "ai.model")
+    assert elements[select]["tag"] == "select"
+    options = _options(elements, select)
+    shipped = _shipped_models()
+    assert [o["attrs"].get("value") for o in options] == [m["id"] for m in shipped]
+    for option, entry in zip(options, shipped):
+        text = _text(option)
+        label = _label_of(entry)
+        assert label in text, (label, text)
+        numbers = _numbers(text.replace(label, " "))
+        assert _has_number(numbers, float(entry["input_usd_per_mtok"])), (entry, text)
+        assert _has_number(numbers, float(entry["output_usd_per_mtok"])), (entry, text)
+    selected = [o["attrs"].get("value") for o in options if "selected" in o["attrs"]]
+    assert selected == ["claude-sonnet-5-5"]
+
+
+# ------------------------------------- plan 025 final review: settings changes queue an explain job
+
+
+def _explain_jobs():
+    """Every `explain` job as (id, state), in id order."""
+    conn = db.connect()
+    try:
+        return conn.execute("SELECT id, state FROM jobs WHERE kind = 'explain' ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+
+def test_explain_queued_on_settings_save(data_dir):
+    _add_profile("chesscom", "alice")
+    client = _client(data_dir)
+
+    # An unrelated group saved with a change: no explain job.
+    page = client.get(SETTINGS_URL)
+    saved = _save_group(client, page.text, "thresholds.blunder_pp", "25")
+    assert saved.status_code in (200, 303), saved.status_code
+    assert _explain_jobs() == []
+
+    # Entering the key queues one.
+    page = client.get(SETTINGS_URL)
+    saved = _save_group(client, page.text, "ai.api_key", "sk-new")
+    assert saved.status_code in (200, 303), saved.status_code
+    assert Settings.load().get("ai.api_key") == "sk-new"
+    first = _explain_jobs()
+    assert [state for _, state in first] == ["queued"]
+
+    # Another language while that one runs queues a second one: the running job keeps the old settings.
+    _set_job_state(first[0][0], "running")
+    language = Settings.load().get("ui.language")
+    page = client.get(SETTINGS_URL)
+    saved = _save_group(client, page.text, "ui.language", "pl" if language != "pl" else "en")
+    assert saved.status_code in (200, 303), saved.status_code
+    assert [state for _, state in _explain_jobs()] == ["running", "queued"]
+
+    # Another model through `coach settings set` while that one is queued adds none.
+    model = next(entry["id"] for entry in _shipped_models() if entry["id"] != Settings.load().get("ai.model"))
+    result = CliRunner().invoke(cli_app, ["settings", "set", "ai.model", model])
+    assert result.exit_code == 0, result.output
+    assert [state for _, state in _explain_jobs()] == ["running", "queued"]
+
+    # Once both are done, `coach settings set` with an ai setting queues a new one.
+    for job_id, _state in _explain_jobs():
+        _set_job_state(job_id, "done")
+    other = next(entry["id"] for entry in _shipped_models() if entry["id"] != model)
+    result = CliRunner().invoke(cli_app, ["settings", "set", "ai.model", other])
+    assert result.exit_code == 0, result.output
+    assert [state for _, state in _explain_jobs()] == ["done", "done", "queued"]

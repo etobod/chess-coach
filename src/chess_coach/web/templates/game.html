@@ -199,11 +199,30 @@
   {% if p.quality in badges %}
   {% set prev = plies[loop.index0 - 1] if loop.index0 > 0 else none %}
   {% set white_move = p.color == 'white' %}
-  <section class="facts facts--{{ p.quality }}" data-engine-facts="{{ p.ply }}" data-step="{{ loop.index }}" aria-labelledby="facts-{{ p.ply }}"{% if loop.index != current %} hidden{% endif %}>
+  {#- a player's flagged move with a mistakes row: the explanation card; any other flagged move: the engine facts alone -#}
+  {% set ex = p.explanation %}
+  {% set told = ex and ex.status == 'ok' and ex.text %}
+  <section class="facts facts--{{ p.quality }}{% if ex %} facts--card{% endif %}"{% if ex %} data-move-card="{{ p.ply }}"{% endif %} data-engine-facts="{{ p.ply }}" data-step="{{ loop.index }}" aria-labelledby="facts-{{ p.ply }}"{% if loop.index != current %} hidden{% endif %}>
+    {% if ex %}
+    <div class="facts__head facts__head--card">
+      <span class="facts__quality">{{ quality_labels[p.quality] | capitalize }} <span class="facts__glyph">{{ badges[p.quality] }}</span></span>
+      <span class="facts__category" data-category="{{ ex.category }}">{% set category_key = 'category.' ~ ex.category %}{{ t(category_key) }}</span>
+      {% if told %}<span class="facts__claude" data-claude-mark>{{ t('game.explain.mark') }}</span>{% endif %}
+    </div>
+    <h2 id="facts-{{ p.ply }}" class="facts__move">{{ move_label(p) }}<span class="facts__move-glyph" aria-hidden="true">{{ badges[p.quality] }}</span></h2>
+    {% if told %}
+    <p class="facts__text" data-explanation-text>{{ ex.text }}</p>
+    {% else %}
+    <p class="facts__status" data-explanation-status="{{ ex.status }}">{% set status_key = 'game.explain.status.' ~ ex.status %}{{ t(status_key) }}</p>
+    {% endif %}
+    <div class="facts__box">
+      <h3 class="facts__title">{{ t('game.facts.title') }}</h3>
+    {% else %}
     <div class="facts__head">
       <h2 id="facts-{{ p.ply }}" class="facts__title">{{ t('game.facts.title') }}</h2>
       <span class="facts__quality">{{ quality_labels[p.quality] | capitalize }} <span class="facts__glyph">{{ badges[p.quality] }}</span></span>
     </div>
+    {% endif %}
     <dl class="facts__list">
       <dt>{{ t('game.facts.played') }}</dt>
       <dd class="facts__mono">{{ move_label(p) }}</dd>
@@ -229,6 +248,7 @@
       <dt>{{ t('game.facts.fen') }}</dt>
       <dd class="facts__fen">{{ p.fen_before }}</dd>
     </dl>
+    {% if ex %}</div>{% endif %}
   </section>
   {% endif %}
   {% endfor %}

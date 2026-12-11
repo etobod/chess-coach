@@ -52,7 +52,7 @@ def _duration(start: str | None, end: str | None) -> str:
 
 
 def _title(job: dict[str, Any], by_id: dict[int, profiles.Profile], t: Translate) -> str:
-    if job["kind"] in ("setup_engine", "lenses"):
+    if job["kind"] in ("setup_engine", "lenses", "explain"):
         # Not tied to one account.
         return t(f"jobs.kind.{job['kind']}")
     profile = by_id.get(job["params"].get("profile_id"))
@@ -77,6 +77,11 @@ def _result(job: dict[str, Any], t: Translate) -> str:
         return t("jobs.result.analyze_speed", games=stats.get("games", 0), seconds=f"{speed:.2f}")
     if job["kind"] == "lenses":
         return t("jobs.result.lenses", games=stats.get("games", 0), mistakes=stats.get("mistakes", 0))
+    if job["kind"] == "explain":
+        if stats.get("stopped") == "no_key":
+            return t("jobs.result.explain_no_key")
+        key = "jobs.result.explain_budget" if stats.get("stopped") == "budget" else "jobs.result.explain"
+        return t(key, written=stats.get("written", 0), cost=f"{float(stats.get('cost_usd') or 0):.2f}")
     return t("jobs.result.setup_engine")
 
 
@@ -85,12 +90,16 @@ def _next_step(job: dict[str, Any], t: Translate) -> str:
     cause = (job["stats"] or {}).get("cause")
     if cause not in jobs.FAILURE_CAUSES:
         cause = "other"
+    if job["kind"] == "explain" and cause != "ai_auth":
+        # No button runs it again: the next analysis queues it, and its settings are the AI group.
+        cause = "explain"
     retry = {"sync": "jobs.sync_now", "analyze": "jobs.analyze_now",
              "lenses": "jobs.lenses_now"}.get(job["kind"], "jobs.engine.download")
     return t(f"jobs.next.{cause}", retry=t(retry), engine=t("jobs.engine.download"),
              analyze=t("jobs.analyze_now"), settings=t("nav.settings"),
              import_group=t("settings.group.import"), accounts=t("settings.group.accounts"),
-             engine_group=t("settings.group.engine"), engine_path=t("settings.engine.path"))
+             engine_group=t("settings.group.engine"), engine_path=t("settings.engine.path"),
+             ai_group=t("settings.group.ai"))
 
 
 def _item(job: dict[str, Any], by_id: dict[int, profiles.Profile], t: Translate) -> dict[str, Any]:

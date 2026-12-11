@@ -139,6 +139,9 @@ async def _lifespan(app: FastAPI):
                 accounts.queue_profile_jobs(profile.id)
         except sqlite3.Error as error:
             logger.warning("Sync on start skipped: %s", error)
+    # A new version may change the prompt: mistakes without an explanation for it are explained
+    # without waiting for a new analysis; with none waiting, no job is queued.
+    jobs.queue_explain_on_start()
     yield
 
 
@@ -349,6 +352,7 @@ def create_app(
             return PlainTextResponse("Not Found", status_code=404)
         before = (settings.get("ui.theme"), settings.get("ui.language"))
         lenses_before = jobs.lenses_values(settings)
+        explain_before = jobs.explain_values(settings)
         t = i18n.translator(settings.get("ui.language"))
         form = await request.form()
         choices = profile_choices()
@@ -360,6 +364,8 @@ def create_app(
         settings.save()
         # Changed thresholds or lenses settings recompute the mistake categories (no engine).
         jobs.queue_lenses_if_changed(lenses_before, settings)
+        # A new key, budget, model or language explains the analysed games' mistakes again.
+        jobs.queue_explain_if_changed(explain_before, settings)
         t = i18n.translator(settings.get("ui.language"))
         section = settings_view.group_view(settings, group, t, profile_keys=choices, saved=True)
         changed_look = before != (settings.get("ui.theme"), settings.get("ui.language"))

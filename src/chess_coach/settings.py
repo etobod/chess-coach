@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from chess_coach import paths
+from chess_coach.ai import models as ai_models
 
 FILE_NAME = "settings.json"
 BAD_SUFFIX = ".bad"
@@ -314,7 +315,18 @@ FIELDS: list[Field] = [
           minimum=1, maximum=1000),
     # The Claude API key stays in the data folder (CLAUDE.md), never in the repository.
     Field(key="ai.api_key", type="secret", default="", group="ai", label="settings.ai.api_key"),
-    Field(key="ai.model", type="str", default="claude-sonnet-4-5", group="ai", label="settings.ai.model"),
+    # The model list with prices ships in `ai_models.json`; its first model is the default.
+    Field(key="ai.model", type="choice", default=ai_models.ids()[0], group="ai", label="settings.ai.model",
+          choices=ai_models.ids()),
+    # Longest answer of one Claude call, in tokens (thinking included).
+    Field(key="ai.max_tokens", type="int", default=16000, group="ai", label="settings.ai.max_tokens",
+          minimum=1000, maximum=64000),
+    # How often an explanation that fails the fact check is asked for again.
+    Field(key="ai.reask_count", type="int", default=1, group="ai", label="settings.ai.reask_count",
+          minimum=0, maximum=5),
+    # The most mistakes one `explain` run sends to Claude; the rest wait for the next run.
+    Field(key="ai.explain_per_run", type="int", default=20, group="ai", label="settings.ai.explain_per_run",
+          minimum=1, maximum=500),
     Field(key="ai.monthly_budget_usd", type="float", default=5.0, group="ai", label="settings.ai.monthly_budget_usd",
           minimum=0.0, maximum=1000.0),
     Field(key="ai.explanation_language", type="choice", default="ui", group="ai",

@@ -20,10 +20,14 @@ import threading
 from typing import Any, Callable
 
 from chess_coach import db as db_module
+from chess_coach.ai import explain, spend
+from chess_coach.ai.client import AiError, ClaudeClient
 from chess_coach.analysis import analyze_pending
 import httpx
 
 from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
+from chess_coach.lenses import dictionary
+from chess_coach.lenses.facts import build_facts
 from chess_coach.lenses.run import run_lenses
 from chess_coach.engine.setup import EngineAssetMissing, EngineDownloadError, install_stockfish
 from chess_coach.settings import Settings
@@ -33,7 +37,7 @@ from chess_coach.sync import AccountNotFound, sync_profile
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("sync", "analyze", "setup_engine", "lenses")
+KINDS = ("sync", "analyze", "setup_engine", "lenses", "explain")
 FINISHED = ("done", "failed", "cancelled")
 COLUMNS = (
     "id", "kind", "params_json", "state", "done", "total", "message", "stats_json",
@@ -199,9 +203,9 @@ def queue_new(
     conn = conn if conn is not None else db_module.connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        # A running `lenses` job read the settings when it was claimed: a change during the run
-        # needs a second run, so only a queued one is the same work.
-        states = "('queued')" if kind == "lenses" else "('queued', 'running')"
+        # A running `lenses` or `explain` job read the settings when it was claimed: a change during
+        # the run needs a second run, so only a queued one is the same work.
+        states = "('queued')" if kind in ("lenses", "explain") else "('queued', 'running')"
         for job_id, params_json in conn.execute(
             f"SELECT id, params_json FROM jobs WHERE kind = ? AND state IN {states}"
             " AND cancel_requested = 0 ORDER BY id",
@@ -241,6 +245,39 @@ def queue_lenses_if_changed(before: dict[str, Any], settings: Settings,
     if lenses_values(settings) == before:
         return None
     return queue("lenses", {}, conn)
+
+
+# Settings outside the `ai` group that change an explanation's input hash.
+EXPLAIN_KEYS = ("ui.language",)
+
+
+def explain_values(settings: Settings) -> dict[str, Any]:
+    """The values of the settings an explanation depends on: a change of any of them queues an `explain` job."""
+    return {key: settings.get(key) for key, field in settings.fields.items()
+            if field.group == "ai" or key in EXPLAIN_KEYS}
+
+
+def queue_explain(conn: sqlite3.Connection | None = None) -> int | None:
+    """Queue one `explain` job when a key is set; the job id, or None (no key, or a busy database)."""
+    if not Settings.load().get("ai.api_key"):
+        return None
+    try:
+        return queue("explain", {}, conn)
+    except sqlite3.Error:
+        logger.exception("could not queue the explain job")
+        return None
+
+
+def queue_explain_if_changed(before: dict[str, Any], settings: Settings,
+                             conn: sqlite3.Connection | None = None) -> int | None:
+    """Queue an `explain` job when a setting the explanations read differs from `before`; the job id, or None.
+
+    A new key, a raised budget, another model or language leaves the analysed games' mistakes
+    without a stored explanation for the current hash: this explains them without a new analysis.
+    """
+    if explain_values(settings) == before:
+        return None
+    return queue_explain(conn)
 
 
 def queued_ids(kind: str, conn: sqlite3.Connection | None = None) -> list[int]:
@@ -434,7 +471,115 @@ def _run_lenses(params: dict, conn: sqlite3.Connection, settings: Settings, prog
     return {"games": len(games) - len(failed), "mistakes": written, "failed_games": failed}
 
 
+def _explain_rows(conn: sqlite3.Connection) -> list[tuple]:
+    """The player's mistakes rows of analysed games whose ply has a quality badge, newest game first, then by ply.
+
+    A game-level row on a ply without a badge is left out: the game view shows no card for it.
+    """
+    badges = ", ".join("?" for _ in dictionary.QUALITY_ORDER)
+    return conn.execute(
+        "SELECT m.id, m.game_id, m.ply, m.lens, m.category, m.severity, m.details_json, g.analysis_engine_key"
+        " FROM mistakes m JOIN games g ON g.id = m.game_id"
+        " JOIN moves mv ON mv.game_id = m.game_id AND mv.ply = m.ply"
+        f" WHERE g.analyzed_at IS NOT NULL AND m.category IS NOT NULL AND mv.quality IN ({badges})"
+        " ORDER BY g.played_at DESC, g.id DESC, m.ply, m.id",
+        dictionary.QUALITY_ORDER,
+    ).fetchall()
+
+
+def explain_waiting(conn: sqlite3.Connection, settings: Settings) -> bool:
+    """Whether a badged mistake has no stored explanation for the current prompt version, model and language."""
+    badges = ", ".join("?" for _ in dictionary.QUALITY_ORDER)
+    row = conn.execute(
+        "SELECT 1 FROM mistakes m JOIN games g ON g.id = m.game_id"
+        " JOIN moves mv ON mv.game_id = m.game_id AND mv.ply = m.ply"
+        f" WHERE g.analyzed_at IS NOT NULL AND m.category IS NOT NULL AND mv.quality IN ({badges})"
+        " AND NOT EXISTS (SELECT 1 FROM explanations e WHERE e.game_id = m.game_id AND e.ply = m.ply"
+        " AND e.prompt_version = ? AND e.model = ? AND e.language = ?) LIMIT 1",
+        (*dictionary.QUALITY_ORDER, explain.PROMPT_VERSION, settings.get("ai.model"), explain.language(settings)),
+    ).fetchone()
+    return row is not None
+
+
+def queue_explain_on_start(conn: sqlite3.Connection | None = None) -> int | None:
+    """At the app's start, queue an `explain` job only when a mistake waits for one (e.g. a new prompt version)."""
+    settings = Settings.load()
+    if not settings.get("ai.api_key"):
+        return None
+    own = conn is None
+    try:
+        conn = conn if conn is not None else db_module.connect()
+        try:
+            if not explain_waiting(conn, settings):
+                return None
+        finally:
+            if own:
+                conn.close()
+    except sqlite3.Error:
+        logger.exception("could not check for mistakes to explain")
+        return None
+    return queue_explain()
+
+
+def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
+    """Explain the badged mistakes that have no explanation yet, within the run's cap and the month's budget."""
+    stats: dict[str, Any] = {"written": 0, "failed_check": 0, "refused": 0, "errors": 0, "cost_usd": 0.0,
+                             "stopped": None}
+    # The caller loaded `settings` before claiming the job, while it was still queued and so
+    # still absorbing new saves (`queue_new`): read them again now that it runs.
+    settings = Settings.load()
+    if not settings.get("ai.api_key"):
+        stats["stopped"] = "no_key"
+        return stats
+    language = explain.language(settings)
+    model = settings.get("ai.model")
+    cap = int(settings.get("ai.explain_per_run"))
+    rows = _explain_rows(conn)
+    progress(0, min(len(rows), cap), None)
+    client = ClaudeClient(settings)
+    first_usage = conn.execute("SELECT COALESCE(MAX(id), 0) FROM ai_usage").fetchone()[0]
+    facts_of: dict[int, Any] = {}
+    asked = 0
+    for row in rows:
+        game_id, engine_key = row[1], row[7]
+        if game_id not in facts_of:
+            facts_of[game_id] = build_facts(conn, game_id, settings, engine_key)
+        facts, mistake = facts_of[game_id], explain.mistake(row[:7])
+        key = explain.input_hash(explain.dossier(facts, mistake["ply"], mistake), explain.PROMPT_VERSION, model,
+                                 language)
+        if conn.execute("SELECT 1 FROM explanations WHERE input_hash = ?", (key,)).fetchone() is not None:
+            continue
+        if asked >= cap:
+            stats["stopped"] = "cap"
+            break
+        if spend.budget_left(conn, settings, dt.datetime.now(dt.timezone.utc)) <= 0:
+            stats["stopped"] = "budget"
+            break
+        asked += 1
+        try:
+            stored = explain.explain_one(conn, client, settings, facts, mistake, language)
+        except AiError as error:
+            if error.cause in ("rate_limit", "network"):
+                # The rest waits for the next run.
+                stats["stopped"] = "network"
+                break
+            if error.cause in ("bad_request", "other"):
+                logger.warning("explain: game %s ply %s: %s", game_id, mistake["ply"], error)
+                stats["errors"] += 1
+            else:
+                raise
+        else:
+            # `ok`, `failed_check` or `refused`.
+            outcome = "written" if stored.get("status") == "ok" else str(stored.get("status"))
+            stats[outcome] = stats.get(outcome, 0) + 1
+        progress(asked, min(len(rows), cap), None)
+    spent = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM ai_usage WHERE id > ?", (first_usage,)).fetchone()
+    stats["cost_usd"] = round(float(spent[0]), 6)
+    return stats
+
+
 RUNNERS: dict[str, Callable[[dict, sqlite3.Connection, Settings, Progress], dict]] = {
+    "explain": _run_explain,
     "lenses": _run_lenses,
     "analyze": _run_analyze,
     "sync": _run_sync,
@@ -442,7 +587,7 @@ RUNNERS: dict[str, Callable[[dict, sqlite3.Connection, Settings, Progress], dict
 }
 
 
-FAILURE_CAUSES = ("contact", "not_found", "engine", "engine_build", "network", "other")
+FAILURE_CAUSES = ("contact", "not_found", "engine", "engine_build", "network", "ai_auth", "other")
 
 
 def failure_cause(error: BaseException) -> str:
@@ -455,6 +600,9 @@ def failure_cause(error: BaseException) -> str:
         return "engine"
     if isinstance(error, EngineAssetMissing):
         return "engine_build"
+    if isinstance(error, AiError) and error.cause in ("auth", "no_key"):
+        # The only AiError that fails an `explain` run: the key is the player's to fix.
+        return "ai_auth"
     if isinstance(error, (HttpError, RateLimited, SourceBusy, httpx.HTTPError, EngineDownloadError)):
         return "network"
     return "other"
@@ -521,6 +669,8 @@ def _execute(
         raise
     else:
         _finish(conn, job_id, "done", None, stats)
+        if job["kind"] in ("analyze", "lenses"):
+            queue_explain(conn)
     finally:
         beating.set()
         beat.join()

@@ -609,6 +609,12 @@ code {
   flex: 1 1 var(--cc-settings-label-min);
 }
 
+.field__value {
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-sm);
+  color: var(--cc-text);
+}
+
 .field__error {
   flex: 1 1 100%;
   margin: 0;
@@ -3077,6 +3083,97 @@ code {
   font-family: var(--cc-font-mono);
   font-size: var(--cc-fs-xs);
   word-break: break-all;
+}
+
+/* The explanation card: quality, category, the played move, the coach's text, then the engine's proof */
+.facts--card {
+  border-top: var(--cc-card-edge) solid var(--cc-border-strong);
+}
+
+.facts--card.facts--inaccuracy {
+  border-top-color: var(--cc-inaccuracy);
+}
+
+.facts--card.facts--mistake {
+  border-top-color: var(--cc-mistake);
+}
+
+.facts--card.facts--blunder {
+  border-top-color: var(--cc-blunder);
+}
+
+.facts__head--card {
+  justify-content: flex-start;
+}
+
+.facts__category {
+  padding: var(--cc-space-1) var(--cc-space-2);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-surface-3);
+  color: var(--cc-text);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-medium);
+}
+
+.facts__claude {
+  margin-left: auto;
+  color: var(--cc-text-faint);
+  font-size: var(--cc-fs-2xs);
+}
+
+.facts__move {
+  margin: 0;
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+  overflow-wrap: anywhere;
+}
+
+.facts__move-glyph {
+  margin-left: var(--cc-space-1);
+}
+
+.facts--inaccuracy .facts__move-glyph {
+  color: var(--cc-inaccuracy);
+}
+
+.facts--mistake .facts__move-glyph {
+  color: var(--cc-mistake);
+}
+
+.facts--blunder .facts__move-glyph {
+  color: var(--cc-blunder);
+}
+
+.facts__text {
+  margin: 0;
+  max-width: var(--cc-read-measure);
+  color: var(--cc-text);
+  font-size: var(--cc-fs-md);
+  line-height: var(--cc-lh-read);
+}
+
+.facts__status {
+  margin: 0;
+  padding-left: var(--cc-space-3);
+  border-left: var(--cc-line-w) solid var(--cc-border-strong);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+}
+
+.facts__box {
+  padding: var(--cc-space-3);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+}
+
+.facts__box .facts__title {
+  font-size: var(--cc-fs-xs);
 }
 
 .facts-none {

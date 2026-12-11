@@ -18,6 +18,9 @@ dependencies = [
     "uvicorn",
     "itsdangerous",
     "python-multipart",
+    "anthropic>=1.0,<2",
+    # The HTTP library under the SDK: its errors can escape an open answer stream.
+    "httpx2",
 ]
 
 [project.optional-dependencies]
@@ -35,9 +38,10 @@ chess_coach = [
     "web/templates/**/*",
     "web/static/**/*",
     "locales/*.json",
+    "ai_models.json",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["live: talks to the real chess.com and Lichess; run with CHESS_COACH_LIVE=1 and -m live"]
+markers = ["live: talks to the real chess.com, Lichess and the Claude API (the Claude test costs money); run with CHESS_COACH_LIVE=1 and -m live"]
 addopts = "-m 'not live'"

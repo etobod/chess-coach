@@ -6,6 +6,7 @@ No web code here: the pages turn these rows into HTML. Win% values are on
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sqlite3
 from typing import Any
@@ -13,7 +14,9 @@ from typing import Any
 import chess
 
 from chess_coach import winpct
+from chess_coach.ai import explain, spend
 from chess_coach.engine import tablebase
+from chess_coach.lenses.facts import build_facts
 from chess_coach.settings import Settings
 
 QUALITIES = ("inaccuracy", "mistake", "blunder")
@@ -249,7 +252,7 @@ def game_view(conn: sqlite3.Connection, game_id: int, settings: Settings) -> dic
             "fen_after": board.fen(), "capture": "x" in san, "time_spent": spent,
             "fast": spent is not None and spent < fast_seconds,
             "quality": None, "win_drop": None, "win_after": None, "eval": None,
-            "best_san": None, "best_uci": None, "lines": [], "depth": None,
+            "best_san": None, "best_uci": None, "lines": [], "depth": None, "explanation": None,
         }
         if analysed:
             entry.update({
@@ -274,7 +277,42 @@ def game_view(conn: sqlite3.Connection, game_id: int, settings: Settings) -> dic
             if entry["color"] == game["color"] and entry["quality"] in errors:
                 errors[entry["quality"]] += 1
     game["errors"] = errors
+    if analysed:
+        _explanations(conn, game_id, settings, engine_key, plies, game["color"])
     return {"game": game, "plies": plies}
+
+
+def _explanations(conn: sqlite3.Connection, game_id: int, settings: Settings, engine_key: str,
+                  plies: list[dict[str, Any]], player_color: str) -> None:
+    """Add `explanation` to each badged player ply with a mistakes row: its category and the stored text or a status.
+
+    The status is the stored row's (`ok`, `failed_check`, `refused`), or, with none stored for the current
+    hash, why not yet: `no_key`, `budget` or `pending`.
+    """
+    flagged = {entry["ply"]: entry for entry in plies
+               if entry["color"] == player_color and entry["quality"] in QUALITIES}
+    rows = {}
+    for row in conn.execute(
+        "SELECT id, game_id, ply, lens, category, severity, details_json FROM mistakes"
+        " WHERE game_id = ? AND category IS NOT NULL ORDER BY ply, id", (game_id,)
+    ).fetchall():
+        if row[2] in flagged:
+            rows.setdefault(row[2], row)
+    if not rows:
+        return
+    facts = build_facts(conn, game_id, settings, engine_key)
+    model, language = settings.get("ai.model"), explain.language(settings)
+    waiting = ("no_key" if not settings.get("ai.api_key")
+               else "budget" if spend.budget_left(conn, settings, dt.datetime.now(dt.timezone.utc)) <= 0
+               else "pending")
+    for ply, row in rows.items():
+        mistake = explain.mistake(row)
+        key = explain.input_hash(explain.dossier(facts, ply, mistake), explain.PROMPT_VERSION, model, language)
+        stored = conn.execute("SELECT status, text FROM explanations WHERE input_hash = ?", (key,)).fetchone()
+        status, text = (stored[0], stored[1]) if stored is not None else (waiting, None)
+        flagged[ply]["explanation"] = {
+            "category": mistake["category"], "status": status, "text": text if status == "ok" else None,
+        }
 
 
 def _edge(eval_text: str | None) -> float | None:

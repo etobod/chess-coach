@@ -1,4 +1,4 @@
-"""Game page (plan 017 M3, K1-K3; M4, K2-K3; M5, K3-K4; M6, K2, K4)."""
+"""Game page (plan 017 M3, K1-K3; M4, K2-K3; M5, K3-K4; M6, K2, K4; plan 025 M5, K1-K3)."""
 
 import json
 import re
@@ -766,3 +766,259 @@ def test_sound_licence():
     assert "Impact Sounds" in section and "CC0" in section, section
     for name in shipped:
         assert name in section, (name, "is not listed under the Kenney pack")
+
+
+# ------------------------- plan 025 M5 (K1-K3): the explanation card
+
+# Markup assumptions for plan 025 M5 (the milestone names the card's parts
+# after the mockup, not their markup), kept in one place:
+# - the card of a flagged player move that has a mistakes row is the element
+#   carrying `data-move-card="<n>"`, n being `moves.ply`; one per such ply;
+# - the category chip, inside the card, carries `data-category="<key>"` (the
+#   rule category of the mistakes row) and its text is the category's name,
+#   `i18n.t("category.<key>", <ui.language>)`;
+# - the "Explained by Claude" mark, inside the card, carries `data-claude-mark`;
+# - the explanation text, inside the card, is the element carrying
+#   `data-explanation-text`;
+# - the status line, inside the card, carries `data-explanation-status="<s>"`,
+#   s being `no_key`, `budget`, `pending`, `failed_check` or `refused`, and has
+#   some text (the wording is not checked);
+# - the engine facts box is the element carrying `data-engine-facts="<n>"`
+#   (plan 017 M4), inside the card or the card itself.
+# The seeded profile (`tools/seed_ui_data.py`, plan 025 M5) holds an `ok`
+# explanation under the current hash for a flagged move of the first seeded
+# game. These tests never change the settings that enter the hash (`ai.model`,
+# `ai.explanation_language`, `ui.language`); a `failed_check` or `refused` row
+# is made by changing that row's status, so it keeps the current hash.
+
+HIDDEN_TEXT = "Hidden explanation text 7f3a must never reach the page"
+
+
+class _Node:
+    def __init__(self, tag, attrs):
+        self.tag = tag
+        self.attrs = attrs
+        self.children = []
+        self.parts = []  # text of the element and its descendants, scripts excluded
+
+    def walk(self):
+        yield self
+        for child in self.children:
+            yield from child.walk()
+
+
+class _Tree(HTMLParser):
+    """The page as a tree of elements, each with its text."""
+
+    def __init__(self):
+        super().__init__()
+        self.root = _Node("#root", {})
+        self.stack = [self.root]
+
+    def handle_starttag(self, tag, attrs):
+        attrs = {k: (v if v is not None else "") for k, v in attrs}
+        node = _Node(tag, attrs)
+        self.stack[-1].children.append(node)
+        if tag not in VOID_TAGS:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID_TAGS:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if any(node.tag == tag for node in self.stack[1:]):
+            while len(self.stack) > 1:
+                if self.stack.pop().tag == tag:
+                    break
+
+    def handle_data(self, data):
+        if any(node.tag in ("script", "style") for node in self.stack):
+            return
+        for node in self.stack[1:]:
+            node.parts.append(data)
+
+
+def _tree(html):
+    tree = _Tree()
+    tree.feed(html)
+    tree.close()
+    return tree.root
+
+
+def _within(node, name, value=None):
+    """The node itself and its descendants that carry attribute `name` (with `value`, if given)."""
+    return [n for n in node.walk() if name in n.attrs and (value is None or n.attrs[name] == value)]
+
+
+def _move_card(html, ply):
+    cards = _within(_tree(html), "data-move-card", str(ply))
+    assert len(cards) == 1, (ply, len(cards), "cards for this ply")
+    return cards[0]
+
+
+def _texts(nodes):
+    return [_norm(node.parts) for node in nodes]
+
+
+def _ok_explanation(data_dir):
+    """The seeded `ok` explanation: its id, game, ply, text and the ply's rule category."""
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        row = conn.execute(
+            "SELECT e.id, e.game_id, e.ply, e.text, mk.category FROM explanations e"
+            " JOIN mistakes mk ON mk.game_id = e.game_id AND mk.ply = e.ply"
+            " WHERE e.status = 'ok' ORDER BY e.id LIMIT 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None, "the seed holds no ok explanation with a mistakes row"
+    explanation_id, game_id, ply, text, category = row
+    assert text, "the seeded ok explanation has no text"
+    return {"id": explanation_id, "game_id": game_id, "ply": ply, "text": text, "category": category}
+
+
+def _unexplained_ply(data_dir):
+    """(game id, ply) of a flagged player move with a mistakes row and no explanation."""
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        row = conn.execute(
+            "SELECT mk.game_id, mk.ply FROM mistakes mk"
+            " JOIN moves m ON m.game_id = mk.game_id AND m.ply = mk.ply"
+            " JOIN games g ON g.id = mk.game_id"
+            " WHERE m.quality IN ('inaccuracy', 'mistake', 'blunder') AND m.color = g.color"
+            " AND NOT EXISTS (SELECT 1 FROM explanations e WHERE e.game_id = mk.game_id AND e.ply = mk.ply)"
+            " ORDER BY mk.game_id, mk.ply LIMIT 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None, "the seed holds no flagged player move without an explanation"
+    return row
+
+
+def _set_explanation(data_dir, explanation_id, status, text):
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        conn.execute("UPDATE explanations SET status = ?, text = ? WHERE id = ?", (status, text, explanation_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _use_up_budget():
+    """Sets the monthly budget to 1 USD and records 1 USD of spend this month."""
+    from datetime import datetime
+
+    from chess_coach import db
+    from chess_coach.ai import spend
+    from chess_coach.ai.client import Usage
+
+    _set(ai__monthly_budget_usd=1.0)
+    conn = db.connect()
+    try:
+        usage = Usage(input_tokens=100, output_tokens=100, cache_read_tokens=0, cache_write_tokens=0)
+        spend.record(conn, usage, 1.0, Settings.load().get("ai.model"), 0, 0, at=datetime.now().astimezone())
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _status_card(html, ply):
+    """Checks a card without a usable explanation; returns (status values, status text)."""
+    card = _move_card(html, ply)
+    facts = _within(card, "data-engine-facts", str(ply))
+    assert facts, (ply, "no engine facts in the card")
+    assert all(_texts(facts)), (ply, "empty engine facts")
+    assert _within(card, "data-claude-mark") == [], (ply, "a Claude mark without an ok text")
+    assert [t for t in _texts(_within(card, "data-explanation-text")) if t] == [], (ply, "an explanation text shown")
+    statuses = _within(card, "data-explanation-status")
+    texts = _texts(statuses)
+    assert all(texts), (ply, "an empty status line")
+    return [node.attrs["data-explanation-status"] for node in statuses], " ".join(texts)
+
+
+def test_explanation_card(data_dir):
+    from chess_coach import i18n
+
+    _seed(data_dir)
+    _set(ai__api_key="sk-test", ai__monthly_budget_usd=100.0)
+    ok = _ok_explanation(data_dir)
+    language = Settings.load().get("ui.language")
+
+    response = _client(data_dir).get(f"/games/{ok['game_id']}")
+
+    assert response.status_code == 200, response.status_code
+    card = _move_card(response.text, ok["ply"])
+    # The stored text, whole.
+    assert _texts(_within(card, "data-explanation-text")) == [_norm([ok["text"]])], _norm(card.parts)
+    # The category chip: the rule category and its name.
+    chips = _within(card, "data-category")
+    assert [chip.attrs["data-category"] for chip in chips] == [ok["category"]], [c.attrs for c in chips]
+    assert _texts(chips) == [i18n.t(f"category.{ok['category']}", language)], _texts(chips)
+    # The "Explained by Claude" mark.
+    marks = _within(card, "data-claude-mark")
+    assert marks, "no Claude mark on the card of the explained move"
+    assert any(_texts(marks)), "the Claude mark has no text"
+
+
+def test_explanation_status(data_dir):
+    _seed(data_dir)
+    # The seed explains its only flagged player move with a mistakes row: drop that, so one waits.
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        conn.execute("DELETE FROM explanations")
+        conn.commit()
+    finally:
+        conn.close()
+    game_id, ply = _unexplained_ply(data_dir)
+    url = f"/games/{game_id}"
+    seen = {}
+
+    # No API key.
+    _set(ai__api_key="", ai__monthly_budget_usd=100.0)
+    response = _client(data_dir).get(url)
+
+    assert response.status_code == 200, response.status_code
+    statuses, seen["no_key"] = _status_card(response.text, ply)
+    assert statuses == ["no_key"], statuses
+
+    # A key and budget left, but no explanation yet.
+    _set(ai__api_key="sk-test")
+    response = _client(data_dir).get(url)
+
+    assert response.status_code == 200, response.status_code
+    statuses, seen["pending"] = _status_card(response.text, ply)
+    assert statuses == ["pending"], statuses
+
+    # A key, and this month's budget used up.
+    _use_up_budget()
+    response = _client(data_dir).get(url)
+
+    assert response.status_code == 200, response.status_code
+    statuses, seen["budget"] = _status_card(response.text, ply)
+    assert statuses == ["budget"], statuses
+
+    # Each status reads differently.
+    assert len(set(seen.values())) == 3, seen
+
+
+def test_failed_check_hidden(data_dir):
+    _seed(data_dir)
+    _set(ai__api_key="sk-test", ai__monthly_budget_usd=100.0)
+    ok = _ok_explanation(data_dir)
+    url = f"/games/{ok['game_id']}"
+    seen = {}
+
+    for status in ("failed_check", "refused"):
+        _set_explanation(data_dir, ok["id"], status, HIDDEN_TEXT)
+        response = _client(data_dir).get(url)
+
+        assert response.status_code == 200, (status, response.status_code)
+        # The stored text appears nowhere in the page, embedded data included.
+        assert HIDDEN_TEXT not in response.text, status
+        statuses, seen[status] = _status_card(response.text, ok["ply"])
+        assert statuses == [status], (status, statuses)
+
+    # The fact-check status and the declined status read differently.
+    assert seen["failed_check"] != seen["refused"], seen

@@ -498,3 +498,48 @@ def test_recompute_categories_button(data_dir, monkeypatch):
 
     queued = [row for row in _jobs_rows() if row[1] == "lenses" and row[0] != failed]
     assert [(row[2], row[3]) for row in queued] == [({}, "queued")]
+
+
+def _set_stats(job_id, stats):
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE jobs SET stats_json = ? WHERE id = ?", (json.dumps(stats), job_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _unescaped(html):
+    return html.replace("&#34;", '"').replace("&quot;", '"').replace("&#39;", "'").replace("&amp;", "&")
+
+
+def test_explain_result_line(data_dir, monkeypatch):
+    """Plan 025 M4 K6: the explain job's result line, title and next step."""
+    _no_network(monkeypatch)
+    _settings(app__auto_sync_on_start=False)
+    _add_profile("lichess", "alice")
+    _settings(app__auto_sync_on_start=False, profiles__current="lichess:alice")
+    stats = {"written": 3, "failed_check": 1, "refused": 0, "errors": 0, "cost_usd": 0.0712, "stopped": None}
+    done = _insert_job("explain", {}, "done", finished=True)
+    _set_stats(done, stats)
+    budget = _insert_job("explain", {}, "done", finished=True)
+    _set_stats(budget, {**stats, "written": 2, "stopped": "budget"})
+    failed = _insert_job("explain", {}, "failed", finished=True)
+    _set_stats(failed, {"cause": "ai_auth"})
+
+    page = _client(data_dir).get("/jobs")
+    assert page.status_code == 200, page.status_code
+    html = _unescaped(page.text)
+    t = i18n.translator(Settings.load().get("ui.language"))
+
+    written = t("jobs.result.explain", written=3, cost="0.07")
+    assert written in html
+    assert "3" in written and "0.07" in written
+    stopped = t("jobs.result.explain_budget", written=2, cost="0.07")
+    assert stopped in html and stopped != t("jobs.result.explain", written=2, cost="0.07")
+    assert t("jobs.kind.explain") in html
+    assert t("jobs.account_gone") not in html
+
+    advice = t("jobs.next.ai_auth", settings=t("nav.settings"), ai_group=t("settings.group.ai"))
+    assert advice in html
+    assert t("jobs.engine.download") not in advice and t("settings.group.ai") in advice

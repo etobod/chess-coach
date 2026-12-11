@@ -161,12 +161,15 @@ def settings_set(key: str, value: str) -> None:
     settings = _load()
     try:
         before = jobs.lenses_values(settings)
+        explain_before = jobs.explain_values(settings)
         settings.set_text(key, value)
         settings.save()
     except SettingsError as error:
         _fail(error)
     # A changed threshold or lenses setting recomputes the mistake categories (no engine).
     jobs.queue_lenses_if_changed(before, settings)
+    # A new key, budget, model or language explains the analysed games' mistakes again.
+    jobs.queue_explain_if_changed(explain_before, settings)
 
 
 def _missing(fields: Any) -> str:

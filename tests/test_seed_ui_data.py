@@ -25,7 +25,7 @@ def _state(folder):
     return games, blunders, lines
 
 
-def test_seed(tmp_path):
+def test_seed(tmp_path, monkeypatch):
     folder = tmp_path / "ui-game"
     folder.mkdir()
     (folder / "leftover.txt").write_text("old", encoding="utf-8")
@@ -70,3 +70,63 @@ def test_seed(tmp_path):
     second = _run(folder)
     assert second.returncode == 0, second.stderr
     assert _state(folder)[0] == games
+
+    # Plan 025 M5 K4: exactly one `ok` explanation, under the real hash of its move's dossier, shown on its page.
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    from fastapi.testclient import TestClient
+
+    from chess_coach import db, i18n
+    from chess_coach.ai import explain
+    from chess_coach.lenses.facts import build_facts
+    from chess_coach.settings import Settings
+    from chess_coach.web.app import create_app
+
+    settings = Settings.load()
+    conn = db.connect()
+    try:
+        stored = conn.execute("SELECT input_hash, game_id, ply, status, text, model, language FROM explanations"
+                              ).fetchall()
+        assert len(stored) == 1, stored
+        key, game_id, ply, status, text, model, language = stored[0]
+        assert status == "ok" and text
+        assert model == settings.field("ai.model").default
+        assert language == explain.language(settings)
+        engine_key = conn.execute("SELECT analysis_engine_key FROM games WHERE id = ?", (game_id,)).fetchone()[0]
+        row = conn.execute("SELECT id, game_id, ply, lens, category, severity, details_json FROM mistakes"
+                           " WHERE game_id = ? AND ply = ? ORDER BY id", (game_id, ply)).fetchone()
+        assert row is not None
+        facts = build_facts(conn, game_id, settings, engine_key)
+        assert key == explain.input_hash(explain.dossier(facts, ply, row), explain.PROMPT_VERSION, model, language)
+    finally:
+        conn.close()
+
+    page = TestClient(create_app(folder), base_url="http://127.0.0.1:8765").get(f"/games/{game_id}")
+    assert page.status_code == 200, page.status_code
+    html = page.text.replace("&#39;", "'").replace("&#34;", '"').replace("&quot;", '"').replace("&amp;", "&")
+    t = i18n.translator(settings.get("ui.language"))
+    assert text in html
+    assert t("game.explain.mark") in html
+
+
+def test_seed_spend(tmp_path, monkeypatch):
+    """Plan 025 M6 K3: one `ai_usage` row of the current month, next to the one `ok` explanation."""
+    folder = tmp_path / "ui-game"
+    result = _run(folder)
+    assert result.returncode == 0, result.stderr
+
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    from datetime import datetime, timezone
+
+    from chess_coach import db
+    from chess_coach.ai import spend
+
+    conn = db.connect()
+    try:
+        rows = conn.execute("SELECT cost_usd FROM ai_usage").fetchall()
+        assert len(rows) == 1, rows
+        assert rows[0][0] > 0, rows
+        # The one row falls in this calendar month, so the spend line shows it.
+        assert spend.month_spend(conn, datetime.now(timezone.utc)) == rows[0][0]
+        assert conn.execute("SELECT status FROM explanations").fetchall() == [("ok",)]
+    finally:
+        conn.close()

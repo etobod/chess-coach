@@ -275,3 +275,84 @@ def test_openings_settings(data_dir):
     settings.set_text("openings.exits_shown", "7")
     settings.save()
     assert _values(_load())["openings.exits_shown"] == 7
+
+
+def test_ai_model_choice(data_dir):
+    """Plan 025 M1 K2: a model id not in the list reads as the default, a listed id as is."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    path = data_dir / "settings.json"
+
+    # The stale default of older versions, no longer in the model list.
+    path.write_text(json.dumps({"ai.model": "claude-sonnet-4-5"}), encoding="utf-8")
+    stale = _load()
+
+    assert _values(stale)["ai.model"] == "claude-opus-5-5"
+    warnings = _warnings(stale)
+    assert len(warnings) == 1
+    assert "ai.model" in str(warnings[0])
+
+    # A model id from the list is kept, with no warning.
+    path.write_text(json.dumps({"ai.model": "claude-haiku-5-5"}), encoding="utf-8")
+    listed = _load()
+
+    assert _values(listed)["ai.model"] == "claude-haiku-5-5"
+    assert _warnings(listed) == []
+
+
+def test_ai_max_tokens(data_dir):
+    """Plan 025 M1 K3: the answer length limit of one Claude call, its default and range."""
+    settings = _load()
+    assert _values(settings)["ai.max_tokens"] == 16000
+    assert settings.field("ai.max_tokens").group == "ai"
+
+    for bad in (999, 64001, 0, "16000", 1.5, True):
+        with pytest.raises(SettingsError):
+            settings.set("ai.max_tokens", bad)
+    with pytest.raises(SettingsError):
+        settings.set_text("ai.max_tokens", "plenty")
+    assert _values(settings)["ai.max_tokens"] == 16000
+
+    settings.set_text("ai.max_tokens", "1000")
+    settings.set("ai.max_tokens", 64000)
+    settings.save()
+    assert _values(_load())["ai.max_tokens"] == 64000
+
+
+def test_ai_reask_count(data_dir):
+    """Plan 025 M3 K7: how often an ungrounded explanation is asked for again, its default and range."""
+    settings = _load()
+    assert _values(settings)["ai.reask_count"] == 1
+    assert settings.field("ai.reask_count").group == "ai"
+
+    for bad in (-1, 6, "1", 1.5, True):
+        with pytest.raises(SettingsError):
+            settings.set("ai.reask_count", bad)
+    with pytest.raises(SettingsError):
+        settings.set_text("ai.reask_count", "twice")
+    assert _values(settings)["ai.reask_count"] == 1
+
+    settings.set_text("ai.reask_count", "0")
+    assert _values(settings)["ai.reask_count"] == 0
+    settings.set("ai.reask_count", 5)
+    settings.save()
+    assert _values(_load())["ai.reask_count"] == 5
+
+
+def test_ai_explain_per_run(data_dir):
+    """Plan 025 M4 K7: how many mistakes one explain run explains at most, its default and range."""
+    settings = _load()
+    assert _values(settings)["ai.explain_per_run"] == 20
+    assert settings.field("ai.explain_per_run").group == "ai"
+
+    for bad in (0, 501, -1, "20", 2.5, True):
+        with pytest.raises(SettingsError):
+            settings.set("ai.explain_per_run", bad)
+    with pytest.raises(SettingsError):
+        settings.set_text("ai.explain_per_run", "many")
+    assert _values(settings)["ai.explain_per_run"] == 20
+
+    settings.set_text("ai.explain_per_run", "1")
+    assert _values(settings)["ai.explain_per_run"] == 1
+    settings.set("ai.explain_per_run", 500)
+    settings.save()
+    assert _values(_load())["ai.explain_per_run"] == 500
