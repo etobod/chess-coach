@@ -1,0 +1,274 @@
+/* =====================================================================
+   Chess Coach — design tokens
+   Dark is the default theme (:root). Light overrides via [data-theme="light"].
+   Every colour, font, size, space and radius used by the UI lives here.
+   ===================================================================== */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --cc-bg: #161512;            /* page background */
+  --cc-bg-header: #1d1c19;     /* top bar */
+  --cc-surface: #262421;       /* panels, cards */
+  --cc-surface-2: #2f2c29;     /* raised rows, inputs */
+  --cc-surface-3: #3a3733;     /* hover, selected row */
+  --cc-border: #3e3b37;
+  --cc-border-strong: #57534d;
+
+  /* Text */
+  --cc-text: #dedad4;
+  --cc-text-muted: #a6a29c;
+  --cc-text-faint: #96928c;
+  --cc-text-inverse: #161512;
+
+  /* Brand + interactive */
+  --cc-accent: #e0a443;        /* brass — brand, primary buttons */
+  --cc-accent-ink: #1c1509;    /* text on accent */
+  --cc-accent-soft: rgba(224, 164, 67, 0.14);
+  --cc-link: #74b0ec;
+  --cc-focus: #74b0ec;
+
+  /* Move quality (blue / orange / red differ in lightness too) */
+  --cc-good: #85b94f;
+  --cc-inaccuracy: #62b8ea;
+  --cc-mistake: #e9a21a;
+  --cc-blunder: #ec6a6a;
+  --cc-good-soft: rgba(133, 185, 79, 0.16);
+  --cc-inaccuracy-soft: rgba(98, 184, 234, 0.16);
+  --cc-mistake-soft: rgba(233, 162, 26, 0.16);
+  --cc-blunder-soft: rgba(236, 106, 106, 0.16);
+
+  /* Error categories (charts, chips) */
+  --cc-cat-tactics: #ec8c5c;
+  --cc-cat-openings: #5d9fdb;
+  --cc-cat-plans: #ddc56c;
+  --cc-cat-endgames: #8a7fd0;
+
+  /* Results */
+  --cc-win: #85b94f;
+  --cc-loss: #ec6a6a;
+  --cc-draw: #a6a29c;
+
+  /* Board */
+  --cc-board-light: #ecdab9;
+  --cc-board-dark: #ae8a68;
+  --cc-board-coord-on-light: #8a6a4d;
+  --cc-board-coord-on-dark: #f3e6cf;
+  --cc-board-last-move: rgba(155, 199, 0, 0.36);
+  --cc-board-selected: rgba(20, 85, 30, 0.45);
+  --cc-arrow-best: rgba(21, 120, 27, 0.82);
+  --cc-arrow-preview: rgba(0, 48, 136, 0.72);
+  --cc-piece-white: #faf8f3;
+  --cc-piece-white-line: #1e1d1b;
+  --cc-piece-black: #2a2826;
+  --cc-piece-black-line: #e9e4da;
+
+  /* Evaluation bar + chart */
+  --cc-eval-white: #ece9e3;
+  --cc-eval-black: #403d39;
+  --cc-chart-white: #d8d4cc;
+  --cc-chart-black: #4a4641;
+  --cc-chart-axis: #6c6862;
+  --cc-chart-cursor: #e0a443;
+
+  /* Type */
+  --cc-font-sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --cc-font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  --cc-fs-2xs: 11px;
+  --cc-fs-xs: 12px;
+  --cc-fs-sm: 13px;
+  --cc-fs-md: 14px;
+  --cc-fs-lg: 16px;
+  --cc-fs-xl: 20px;
+  --cc-fs-2xl: 26px;
+  --cc-fs-3xl: 34px;
+  --cc-lh-tight: 1.2;
+  --cc-lh: 1.5;
+  --cc-fw-regular: 400;
+  --cc-fw-medium: 500;
+  --cc-fw-bold: 600;
+
+  /* Space (4px base) */
+  --cc-space-1: 4px;
+  --cc-space-2: 8px;
+  --cc-space-3: 12px;
+  --cc-space-4: 16px;
+  --cc-space-5: 20px;
+  --cc-space-6: 24px;
+  --cc-space-8: 32px;
+  --cc-space-10: 40px;
+  --cc-space-12: 48px;
+
+  /* Radius */
+  --cc-radius-xs: 2px;
+  --cc-radius-sm: 4px;
+  --cc-radius-md: 6px;
+  --cc-radius-lg: 10px;
+  --cc-radius-pill: 999px;
+
+  /* Layout */
+  --cc-header-h: 52px;
+  --cc-content-max: 1440px;
+  --cc-side-w: 240px;
+  --cc-panel-w: 400px;
+  --cc-hit: 44px;               /* minimum touch target */
+
+  /* Elevation */
+  --cc-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --cc-shadow-2: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --cc-overlay: rgba(0, 0, 0, 0.6);
+}
+
+/* App shell additions (theme-independent sizes used by app.css) */
+:root {
+  --cc-border-w: 1px;
+  --cc-line-w: 2px;             /* current nav item underline */
+  --cc-focus-w: 2px;
+  --cc-focus-offset: 2px;
+  --cc-space-16: 64px;
+  --cc-empty-max: 560px;        /* empty-state column */
+  --cc-measure: 460px;          /* empty-state paragraph */
+  --cc-empty-square: 36px;      /* mini board square */
+  --cc-empty-piece: 26px;       /* pawn on the mini board */
+  --cc-step-min: 170px;         /* one column at 375 px, three at 560 px */
+}
+
+/* Settings page additions (theme-independent) */
+:root {
+  --cc-control-h: 40px;         /* inputs and selects */
+  --cc-seg-h: 36px;             /* one segment inside its track */
+  --cc-track-pad: 2px;          /* segmented track padding */
+  --cc-toggle-w: 48px;
+  --cc-toggle-h: 28px;
+  --cc-toggle-knob: 22px;
+  --cc-toggle-inset: 3px;
+  --cc-knob: #ffffff;           /* toggle knob when on */
+  --cc-swatch-inset: 3px;       /* gap between ring and board swatch */
+  --cc-dot: 8px;                /* status dot */
+  --cc-input-number-w: 96px;
+  --cc-input-text-w: 280px;
+  --cc-select-min: 200px;
+  --cc-settings-label-min: 240px;
+  --cc-settings-main-min: 520px;
+  --cc-settings-main-max: 860px;
+  --cc-settings-nav-item: 128px; /* one per line in the side column, several when stacked */
+  --cc-duration: 120ms;
+
+  /* Board themes for the swatches (and the board later) */
+  --cc-board-brown-light: #ecdab9;
+  --cc-board-brown-dark: #ae8a68;
+  --cc-board-blue-light: #dee3e6;
+  --cc-board-blue-dark: #8ca2ad;
+  --cc-board-green-light: #e6e9d0;
+  --cc-board-green-dark: #7f9a62;
+  --cc-board-grey-light: #d9d6d1;
+  --cc-board-grey-dark: #8b8782;
+}
+
+/* Welcome screen and accounts additions (theme-independent) */
+:root {
+  --cc-welcome-max: 520px;      /* welcome column */
+  --cc-welcome-lead: 440px;     /* welcome paragraph */
+  --cc-fs-welcome: clamp(26px, 8vw, 34px); /* welcome title: fits 375 px on one or two lines */
+  --cc-tracking-tight: -0.01em;
+  --cc-radius-logo: 16px;
+  --cc-rank-h: 8px;             /* the board-rank band on top of the welcome card */
+  --cc-rank-cell: 12.5%;        /* one square of an eight-square rank */
+  --cc-step-mark: 20px;         /* numbered disc of a setup step */
+  --cc-step-check: 12px;        /* tick inside a finished step's disc */
+  --cc-step-bar: 6px;           /* setup step progress bar */
+  --cc-step-stroke: 3px;        /* tick stroke */
+}
+
+/* Jobs page and the top-bar progress line (theme-independent) */
+:root {
+  --cc-jobs-max: 1080px;        /* jobs column */
+  --cc-jobs-intro-min: 300px;   /* title block before the actions wrap below it */
+  --cc-jobs-queue-min: 220px;   /* queued job title before its note wraps */
+  --cc-jobs-table-min: 640px;   /* history table; narrower screens scroll it sideways */
+  --cc-run-edge: 4px;           /* coloured left edge of the current-job card */
+  --cc-jobs-bar: 10px;          /* progress bar of the current job */
+  --cc-jobline-row: 28px;       /* text row of the top-bar progress line */
+  --cc-jobline-h: 3px;          /* the line itself, laid over the top bar's bottom edge */
+  --cc-sweep-size: 40%;         /* moving segment of a bar with no known total */
+  --cc-sweep-from: -70%;
+  --cc-sweep-to: 170%;
+  --cc-sweep-duration: 1.4s;
+}
+
+/* Shared page column, settings nav marker, jobs history rows (theme-independent) */
+:root {
+  --cc-column-max: calc(var(--cc-side-w) + var(--cc-space-4) + var(--cc-settings-main-max)); /* settings and jobs share one centred column */
+  --cc-nav-line: 3px;           /* brass line on the current settings section */
+  --cc-settings-nav-col: 176px; /* one settings nav cell: fits "Endgame tablebases" on one line */
+  --cc-jobs-col-job: 180px;     /* history row: each cell's base width; rows wrap into cards when they no longer fit */
+  --cc-jobs-col-started: 136px;
+  --cc-jobs-col-duration: 64px;
+  --cc-jobs-col-result: 140px;
+  --cc-jobs-col-status: 96px;
+  --cc-jobs-row-min: calc(
+    var(--cc-jobs-col-job) + var(--cc-jobs-col-started) + var(--cc-jobs-col-duration) +
+    var(--cc-jobs-col-result) + var(--cc-jobs-col-status) + var(--cc-space-3) * 4 + var(--cc-space-5) * 2
+  );                            /* below this width the column headings hide */
+  --cc-none: 0px;
+  --cc-switch: 999;             /* multiplier that turns a width difference into on/off */
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --cc-bg: #edebe8;
+  --cc-bg-header: #f7f6f4;
+  --cc-surface: #ffffff;
+  --cc-surface-2: #f5f3f0;
+  --cc-surface-3: #e9e6e1;
+  --cc-border: #dcd8d2;
+  --cc-border-strong: #bdb7ae;
+
+  --cc-text: #24221f;
+  --cc-text-muted: #5b5752;
+  --cc-text-faint: #6b6761;
+  --cc-text-inverse: #ffffff;
+
+  --cc-accent: #8f5c0e;
+  --cc-accent-ink: #ffffff;
+  --cc-accent-soft: rgba(143, 92, 14, 0.1);
+  --cc-link: #1f64ad;
+  --cc-focus: #1f64ad;
+
+  --cc-good: #457119;
+  --cc-inaccuracy: #1a6ea8;
+  --cc-mistake: #9c5d00;
+  --cc-blunder: #bb3434;
+  --cc-good-soft: rgba(69, 113, 25, 0.1);
+  --cc-inaccuracy-soft: rgba(26, 110, 168, 0.1);
+  --cc-mistake-soft: rgba(156, 93, 0, 0.1);
+  --cc-blunder-soft: rgba(187, 52, 52, 0.1);
+
+  --cc-cat-tactics: #c9632f;
+  --cc-cat-openings: #2f72b3;
+  --cc-cat-plans: #a88a1f;
+  --cc-cat-endgames: #5d51a8;
+
+  --cc-win: #457119;
+  --cc-loss: #bb3434;
+  --cc-draw: #5b5752;
+
+  --cc-board-light: #f0dfc0;
+  --cc-board-dark: #b48f6c;
+  --cc-board-coord-on-light: #8a6a4d;
+  --cc-board-coord-on-dark: #fbf2e2;
+
+  --cc-eval-white: #ffffff;
+  --cc-eval-black: #57534d;
+  --cc-chart-white: #ffffff;
+  --cc-chart-black: #6e6962;
+  --cc-chart-axis: #9a948b;
+  --cc-chart-cursor: #8f5c0e;
+
+  --cc-shadow-1: 0 1px 2px rgba(40, 30, 20, 0.12);
+  --cc-shadow-2: 0 8px 24px rgba(40, 30, 20, 0.16);
+  --cc-overlay: rgba(30, 25, 20, 0.45);
+}

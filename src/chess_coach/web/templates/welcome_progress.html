@@ -1,0 +1,16 @@
+<section class="welcome__card welcome__progress" id="welcome-progress" aria-live="polite"{% if working %} hx-get="/welcome/progress" hx-trigger="every {{ poll_seconds }}s" hx-swap="outerHTML"{% endif %}>
+  <h2 class="welcome__question">{% if outcome == 'title' %}{{ t('welcome.progress.title') }}{% elif outcome == 'ready' %}{{ t('welcome.progress.ready') }}{% elif outcome == 'problems' %}{{ t('welcome.progress.problems') }}{% else %}{{ t('welcome.progress.empty') }}{% endif %}</h2>
+  {% for error in errors %}<p class="field__error" role="alert">{{ error }}</p>{% endfor %}
+  {% for s in steps %}
+  <div class="step step--{{ s.state }}">
+    <div class="step__head">
+      <span class="step__mark" aria-hidden="true">{% if s.state == 'done' %}<svg viewBox="0 0 24 24" focusable="false"><path d="M5 12l5 5 9-10"/></svg>{% else %}{{ loop.index }}{% endif %}</span>
+      <span class="step__label" id="step-{{ loop.index }}-label">{% if s.kind == 'setup_engine' %}{{ t('welcome.progress.engine') }}{% elif s.kind == 'sync' %}{{ t('welcome.progress.sync', account=s.account) }}{% else %}{{ t('welcome.progress.analyze', account=s.account) }}{% endif %}</span>
+      <span class="step__detail">{% if s.total and s.state == 'running' %}{{ s.done }} / {{ s.total }}{% else %}{% if s.state == 'queued' %}{{ t('job.state.queued') }}{% elif s.state == 'running' %}{{ t('job.state.running') }}{% elif s.state == 'done' %}{{ t('job.state.done') }}{% elif s.state == 'failed' %}{{ t('job.state.failed') }}{% else %}{{ t('job.state.cancelled') }}{% endif %}{% endif %}</span>
+    </div>
+    <progress class="step__bar" max="100" value="{{ s.percent }}" aria-labelledby="step-{{ loop.index }}-label"></progress>
+  </div>
+  {% endfor %}
+  <p class="welcome__note">{{ t('welcome.progress.note') }}</p>
+  <a class="button {% if working %}button--outline{% else %}button--primary{% endif %} button--large welcome__start" href="/">{{ t('welcome.progress.open') }}</a>
+</section>

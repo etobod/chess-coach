@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}{{ t('jobs.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+<div class="jobs">
+  <div class="jobs__head">
+    <div class="jobs__intro">
+      <h1 class="jobs__title">{{ t('jobs.title') }}</h1>
+      <p class="jobs__lead">{{ t('jobs.lead') }}</p>
+    </div>
+    <div class="jobs__actions" role="group" aria-label="{{ t('jobs.actions') }}">
+      {% if jobs.profile %}
+      <form method="post" action="/jobs/sync">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button button--primary">{{ t('jobs.sync_now') }}</button>
+      </form>
+      <form method="post" action="/jobs/analyze">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button button--outline">{{ t('jobs.analyze_now') }}</button>
+      </form>
+      {% endif %}
+      <form method="post" action="/jobs/engine">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button {% if jobs.engine_found %}button--ghost{% else %}button--primary{% endif %}">{{ t('jobs.engine.reinstall') if jobs.engine_found else t('jobs.engine.download') }}</button>
+      </form>
+    </div>
+  </div>
+  {% if not jobs.profile %}
+  <p class="jobs__note">{{ t('jobs.no_account') }} <a href="/settings#group-accounts">{{ t('empty.action') }}</a></p>
+  {% endif %}
+  {% include "jobs_live.html" %}
+</div>
+{% endblock %}

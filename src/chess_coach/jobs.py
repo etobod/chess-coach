@@ -21,11 +21,14 @@ from typing import Any, Callable
 
 from chess_coach import db as db_module
 from chess_coach.analysis import analyze_pending
-from chess_coach.engine.evaluate import Evaluator
-from chess_coach.engine.setup import install_stockfish
+import httpx
+
+from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
+from chess_coach.engine.setup import EngineAssetMissing, EngineDownloadError, install_stockfish
 from chess_coach.settings import Settings
-from chess_coach.sources.http import PoliteClient
-from chess_coach.sync import sync_profile
+from chess_coach.sources.common import ContactMissing
+from chess_coach.sources.http import HttpError, PoliteClient, RateLimited, SourceBusy
+from chess_coach.sync import AccountNotFound, sync_profile
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +36,7 @@ KINDS = ("sync", "analyze", "setup_engine")
 FINISHED = ("done", "failed", "cancelled")
 COLUMNS = (
     "id", "kind", "params_json", "state", "done", "total", "message", "stats_json",
-    "owner_pid", "heartbeat_at", "created_at", "started_at", "finished_at",
+    "owner_pid", "heartbeat_at", "created_at", "started_at", "finished_at", "cancel_requested",
 )
 
 Progress = Callable[..., None]
@@ -69,6 +72,18 @@ def _job_dict(row: tuple) -> dict[str, Any]:
 def _get(conn: sqlite3.Connection, job_id: int) -> dict[str, Any] | None:
     row = conn.execute(f"SELECT {', '.join(COLUMNS)} FROM jobs WHERE id = ?", (job_id,)).fetchone()
     return None if row is None else _job_dict(row)
+
+
+def get_many(job_ids: list[int], conn: sqlite3.Connection | None = None) -> list[dict[str, Any]]:
+    """The jobs of `job_ids`, in that order; ids that are not in the table are left out."""
+    own = conn is None
+    conn = conn if conn is not None else db_module.connect()
+    try:
+        found = (_get(conn, int(job_id)) for job_id in job_ids)
+        return [job for job in found if job is not None]
+    finally:
+        if own:
+            conn.close()
 
 
 def _parse_time(text: str | None) -> dt.datetime | None:
@@ -223,6 +238,57 @@ def cancel(job_id: int, conn: sqlite3.Connection | None = None) -> None:
             conn.close()
 
 
+def _profile_jobs(profile_id: int, states: tuple[str, ...], conn: sqlite3.Connection) -> list[int]:
+    marks = ", ".join("?" for _ in states)
+    rows = conn.execute(f"SELECT id, params_json FROM jobs WHERE state IN ({marks})", states).fetchall()
+    return [job_id for job_id, params_json in rows
+            if json.loads(params_json or "{}").get("profile_id") == profile_id]
+
+
+def running_for_profile(profile_id: int, conn: sqlite3.Connection | None = None) -> bool:
+    """Whether a job of the profile is running now."""
+    own = conn is None
+    conn = conn if conn is not None else db_module.connect()
+    try:
+        return bool(_profile_jobs(profile_id, ("running",), conn))
+    finally:
+        if own:
+            conn.close()
+
+
+def withdraw_for_profile(profile_id: int, conn: sqlite3.Connection | None = None,
+                         then: Callable[[], None] | None = None) -> bool:
+    """Cancel the profile's queued jobs unless one of its jobs runs; False (nothing done) when one runs.
+
+    One write transaction with `then` (the removal of the profile): a worker's claim or a
+    new job, which need the write lock too, come before it or after it, never between the
+    check, the cancel and the removal. When `then` raises, nothing is cancelled.
+    """
+    own = conn is None
+    conn = conn if conn is not None else db_module.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if _profile_jobs(profile_id, ("running",), conn):
+                conn.rollback()
+                return False
+            for job_id in _profile_jobs(profile_id, ("queued",), conn):
+                conn.execute(
+                    "UPDATE jobs SET state = 'cancelled', finished_at = datetime('now') WHERE id = ? AND state = 'queued'",
+                    (job_id,),
+                )
+            if then is not None:
+                then()
+            conn.commit()
+            return True
+        except BaseException:
+            conn.rollback()
+            raise
+    finally:
+        if own:
+            conn.close()
+
+
 def snapshot(conn: sqlite3.Connection | None = None, settings: Settings | None = None) -> dict[str, Any]:
     """The active job (or None), the queued ones and the last `jobs.history_size` finished ones."""
     own = conn is None
@@ -312,6 +378,24 @@ RUNNERS: dict[str, Callable[[dict, sqlite3.Connection, Settings, Progress], dict
 }
 
 
+FAILURE_CAUSES = ("contact", "not_found", "engine", "engine_build", "network", "other")
+
+
+def failure_cause(error: BaseException) -> str:
+    """What made a job fail, for the advice the Jobs page gives: one of FAILURE_CAUSES."""
+    if isinstance(error, ContactMissing):
+        return "contact"
+    if isinstance(error, AccountNotFound) or (isinstance(error, HttpError) and error.status == 404):
+        return "not_found"
+    if isinstance(error, (EngineMissing, EngineFailed)):
+        return "engine"
+    if isinstance(error, EngineAssetMissing):
+        return "engine_build"
+    if isinstance(error, (HttpError, RateLimited, SourceBusy, httpx.HTTPError, EngineDownloadError)):
+        return "network"
+    return "other"
+
+
 def _finish(conn: sqlite3.Connection, job_id: int, state: str, message: str | None, stats: dict | None) -> None:
     conn.execute(
         "UPDATE jobs SET state = ?, message = COALESCE(?, message), stats_json = ?,"
@@ -364,7 +448,8 @@ def _execute(
         conn.execute("UPDATE jobs SET state = 'queued', owner_pid = NULL WHERE id = ?", (job_id,))
         conn.commit()
     except Exception as error:
-        _finish(conn, job_id, "failed", str(error) or type(error).__name__, None)
+        # The cause goes in the stats, so the Jobs page can say what to do about it.
+        _finish(conn, job_id, "failed", str(error) or type(error).__name__, {"cause": failure_cause(error)})
     except BaseException:
         # Interrupted (Ctrl+C): back to the queue, so the next start resumes it.
         conn.execute("UPDATE jobs SET state = 'queued', owner_pid = NULL WHERE id = ?", (job_id,))

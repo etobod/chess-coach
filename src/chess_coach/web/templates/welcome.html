@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}{{ t('welcome.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+<div class="welcome">
+  <header class="welcome__head">
+    <img class="welcome__logo" src="/static/img/logo.svg" alt="" width="72" height="72">
+    <h1 class="welcome__title">{{ t('welcome.title') }}</h1>
+    <p class="welcome__lead">{{ t('welcome.lead') }}</p>
+  </header>
+  {% if progress %}
+  {% with steps=progress.steps, poll_seconds=progress.poll_seconds, working=progress.working, outcome=progress.outcome, errors=progress.errors %}{% include "welcome_progress.html" %}{% endwith %}
+  {% else %}
+  <section class="welcome__card" aria-labelledby="welcome-question">
+    <h2 class="welcome__question" id="welcome-question">{{ t('welcome.question') }}</h2>
+    <form class="welcome__form" method="post" action="/welcome" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% for name, label_key, optional in [('chesscom', 'welcome.chesscom', false), ('lichess', 'welcome.lichess', true)] %}
+      {% set error = errors.get(name) %}
+      <div class="welcome__field">
+        <label class="field__label" for="welcome-{{ name }}">{{ t(label_key) }}{% if optional %} <span class="welcome__optional">{{ t('welcome.optional') }}</span>{% endif %}</label>
+        <input class="input" id="welcome-{{ name }}" type="text" name="{{ name }}" value="{{ values.get(name, '') }}" autocomplete="off" spellcheck="false"{% if error %} aria-invalid="true" aria-describedby="welcome-{{ name }}-error"{% endif %}>
+        {% if error %}<p class="field__error" id="welcome-{{ name }}-error" role="alert">{{ error }}</p>{% endif %}
+      </div>
+      {% endfor %}
+      {% set error = errors.get('import.contact') %}
+      <div class="welcome__field">
+        <label class="field__label" for="welcome-contact">{{ t('welcome.contact') }}</label>
+        <input class="input" id="welcome-contact" type="text" name="import.contact" value="{{ values.get('import.contact', '') }}" autocomplete="email" spellcheck="false" aria-describedby="welcome-contact-help{% if error %} welcome-contact-error{% endif %}"{% if error %} aria-invalid="true"{% endif %}>
+        <p class="field__help" id="welcome-contact-help">{{ t('welcome.contact_help') }}</p>
+        {% if error %}<p class="field__error" id="welcome-contact-error" role="alert">{{ error }}</p>{% endif %}
+      </div>
+      <p class="welcome__note">{{ t('welcome.note') }}</p>
+      <button type="submit" class="button button--primary button--large welcome__start">{{ t('welcome.start') }}</button>
+      <button type="submit" class="button button--link welcome__skip" formaction="/welcome/skip" data-action="skip">{{ t('welcome.skip') }}</button>
+    </form>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

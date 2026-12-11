@@ -1,13 +1,15 @@
-"""The `coach` command line. A later plan adds `serve`."""
+"""The `coach` command line."""
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import httpx
 import typer
 
-from chess_coach import __version__, db, jobs, profiles
+from chess_coach import __version__, db, jobs, paths, profiles
 from chess_coach import sync as sync_module
 from chess_coach.engine.evaluate import EngineMissing
 from chess_coach.engine.setup import find_engine
@@ -260,3 +262,19 @@ def analyze(
             failed = True
     if failed:
         raise typer.Exit(1)
+
+
+@app.command("serve")
+def serve(
+    port: Optional[int] = typer.Option(None, "--port", min=1024, max=65535, help="Port on 127.0.0.1 (default: ui.port)."),
+    no_browser: bool = typer.Option(False, "--no-browser", help="Do not open the browser."),
+    data: Optional[Path] = typer.Option(None, "--data", help="Use this data folder instead of the user's."),
+) -> None:
+    """Start the local website on 127.0.0.1 and open it in the browser."""
+    from chess_coach.web import server
+
+    if data is not None:
+        os.environ[paths.ENV_VAR] = str(data.resolve())
+    settings = _load()
+    wanted = port if port is not None else int(settings.get("ui.port"))
+    server.run(wanted, open_browser=not no_browser, echo=typer.echo)

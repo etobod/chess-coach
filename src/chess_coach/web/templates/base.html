@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="{{ language }}" data-theme="{{ theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}{{ t('app.name') }}{% endblock %}</title>
+  <link rel="icon" href="/static/img/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script src="/static/vendor/htmx.min.js" defer></script>
+</head>
+<body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+  <a class="skip-link" href="#main">{{ t('layout.skip_to_content') }}</a>
+  {% if not bare %}
+  <header class="topbar">
+    <div class="topbar__inner">
+      <a class="brand" href="/" aria-label="{{ t('layout.home') }}">
+        <img src="/static/img/logo.svg" alt="" width="28" height="28">
+        <span class="brand__name">{{ t('app.name') }}</span>
+      </a>
+      <nav class="mainnav" aria-label="{{ t('layout.main_nav') }}">
+        {% for item in nav %}
+        <a class="mainnav__item" href="{{ item.href }}"{% if item.current %} aria-current="page"{% endif %}>{{ t(item.label) }}</a>
+        {% endfor %}
+      </nav>
+      <div class="topbar__tools">
+        {% if profiles %}
+        <form class="switcher" method="post" action="/profile">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="next" value="{{ path }}">
+          <select id="profile-switch" class="switcher__select" aria-label="{{ t('layout.profile') }}" name="profiles.current" onchange="this.form.requestSubmit()">
+            {% for p in profiles %}
+            <option value="{{ p.key }}"{% if p.current %} selected{% endif %}>{{ p.username }} · {{ t('source.chesscom') if p.source == 'chesscom' else t('source.lichess') }}</option>
+            {% endfor %}
+          </select>
+          <noscript><button type="submit" class="button button--small">{{ t('layout.switch_profile') }}</button></noscript>
+        </form>
+        {% endif %}
+        <form class="quit" method="post" action="/quit">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="button button--ghost button--small">{{ t('layout.quit') }}</button>
+        </form>
+      </div>
+    </div>
+    {% if jobline %}{% include "jobline.html" %}{% endif %}
+  </header>
+  {% endif %}
+  <main id="main" class="page{% if bare %} page--bare{% endif %}">
+    {% block content %}{% endblock %}
+  </main>
+  <script>
+    (function () {
+      /* a narrow top bar scrolls sideways: bring the current page's tab into view */
+      var nav = document.querySelector(".mainnav");
+      var here = nav && nav.querySelector('[aria-current="page"]');
+      if (here && nav.scrollWidth > nav.clientWidth) {
+        nav.scrollLeft = here.offsetLeft - nav.offsetLeft - (nav.clientWidth - here.offsetWidth) / 2;
+      }
+      /* settings: mark the section being read in the side nav */
+      var links = Array.prototype.slice.call(document.querySelectorAll(".settings__nav-item"));
+      if (!links.length) return;
+      var queued = false;
+      function mark() {
+        queued = false;
+        var line = window.innerHeight / 3;
+        var atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 1;
+        var current = links[0];
+        links.forEach(function (a) {
+          var section = document.getElementById(a.hash.slice(1));
+          if (section && (atEnd || section.getBoundingClientRect().top <= line)) current = a;
+        });
+        if (atEnd && location.hash) {
+          links.forEach(function (a) { if (a.hash === location.hash) current = a; });
+        }
+        links.forEach(function (a) {
+          if (a === current) a.setAttribute("aria-current", "location");
+          else a.removeAttribute("aria-current");
+        });
+      }
+      function queue() {
+        if (!queued) { queued = true; window.requestAnimationFrame(mark); }
+      }
+      window.addEventListener("scroll", queue, { passive: true });
+      window.addEventListener("resize", queue);
+      window.addEventListener("hashchange", queue);
+      mark();
+    })();
+  </script>
+</body>
+</html>

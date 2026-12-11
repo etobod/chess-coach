@@ -26,6 +26,14 @@ Polish
 
 ## Frontend
 <!-- Only for a project with a user interface; empty: none. The UI check command (masterskills scripts/ui_check.py, which fails on a defect and takes the screenshot), Screenshots: on or declined, References: on or off, the tokens file, the pages and the widths, e.g. 375, 768, 1440; Scene views: the project's own screenshot command for states an address cannot reach, or none; an optional design plugin and its review command. Plans prove UI milestones with them, loc-review runs the design review. -->
+UI check: sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" scripts/ui_check.py
+Screenshots: on
+References: on
+Tokens: src/chess_coach/web/static/css/tokens.css
+Widths: 375, 768, 1440
+Pages: http://127.0.0.1:8765/ started with .venv\Scripts\coach serve --port 8765 --no-browser --data loc/tmp/ui-data
+Scene views: none
+Design plugin: none
 
 ## Project-specific workflow
 <!-- Deviations from the plugin's workflow, e.g. which documents a plan must update after a change. -->

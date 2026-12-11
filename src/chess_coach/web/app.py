@@ -1,0 +1,609 @@
+"""The local site: `create_app` builds the FastAPI app (D-01).
+
+Pages are Jinja2 templates; htmx does the partial updates. Two guards stand in
+front of every route: a request must be addressed to the local host on the
+app's port, and every `POST` must carry the CSRF token kept in the session.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import secrets
+import sqlite3
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.sessions import SessionMiddleware
+
+from chess_coach import db, i18n, jobs, paths, profiles
+from chess_coach.web import accounts, jobs_view, settings_view
+from chess_coach.settings import Settings, SettingsError
+
+logger = logging.getLogger(__name__)
+
+WEB_DIR = Path(__file__).parent
+SECRET_FILE = "web_session.key"
+SESSION_COOKIE = "coach_session"
+CSRF_FIELD = "csrf_token"
+CSRF_HEADER = "x-csrf-token"
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
+
+# The navigation: (key, path); its text is the catalogue key `nav.<key>`.
+# Pages of later plans show the empty state until then.
+NAV = (
+    ("dashboard", "/"),
+    ("games", "/games"),
+    ("mistakes", "/mistakes"),
+    ("openings", "/openings"),
+    ("endgames", "/endgames"),
+    ("train", "/train"),
+    ("report", "/report"),
+    ("jobs", "/jobs"),
+    ("settings", "/settings"),
+)
+
+
+def _session_secret(folder: Path) -> str:
+    """The key that signs the session cookie, kept in the data folder so pages survive a restart."""
+    path = folder / SECRET_FILE
+    try:
+        secret = path.read_text(encoding="ascii").strip()
+        if secret:
+            return secret
+    except OSError:
+        pass
+    secret = secrets.token_hex(32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(secret, encoding="ascii")
+    return secret
+
+
+def profile_key(profile: profiles.Profile) -> str:
+    """The value of `profiles.current` for a profile."""
+    return f"{profile.source}:{profile.username}"
+
+
+def csrf_token(request: Request) -> str:
+    token = request.session.get(CSRF_FIELD)
+    if not token:
+        token = secrets.token_urlsafe(32)
+        request.session[CSRF_FIELD] = token
+    return token
+
+
+async def _csrf_guard(request: Request) -> None:
+    """Every POST carries the session's token, in the form or the `X-CSRF-Token` header."""
+    if request.method != "POST":
+        return
+    expected = request.session.get(CSRF_FIELD)
+    sent = request.headers.get(CSRF_HEADER)
+    if not sent:
+        form = await request.form()
+        value = form.get(CSRF_FIELD)
+        sent = value if isinstance(value, str) else None
+    if not expected or not sent or not secrets.compare_digest(str(expected), sent):
+        raise _Refused()
+
+
+class _Refused(Exception):
+    """A request the guards refuse."""
+
+
+def _safe_next(target: str | None) -> str:
+    """A local path to go back to; anything else (another site) becomes `/`."""
+    if not target:
+        return "/"
+    parts = urlsplit(target)
+    if parts.scheme or parts.netloc or not target.startswith("/") or target.startswith("//"):
+        return "/"
+    return target
+
+
+def _look(settings: Settings) -> dict[str, Any]:
+    """What every page needs from the settings: theme, language and its `t`."""
+    language = settings.get("ui.language")
+    return {"theme": settings.get("ui.theme"), "language": language, "t": i18n.translator(language)}
+
+
+def _known_profiles() -> list[profiles.Profile]:
+    conn = db.connect()
+    try:
+        return profiles.list_profiles(conn)
+    finally:
+        conn.close()
+
+
+def _current_profile(settings: Settings, known: list[profiles.Profile]) -> profiles.Profile | None:
+    """The account the pages show: `profiles.current`, else the first one, else None."""
+    chosen = settings.get("profiles.current")
+    for profile in known:
+        if profile_key(profile) == chosen:
+            return profile
+    return known[0] if known else None
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(app: FastAPI):
+    # Each account's new games are fetched and analysed when the site starts.
+    # A busy database (another process holds the write lock) skips this; the
+    # site still starts and the user can sync from the Jobs page.
+    if Settings.load().get("app.auto_sync_on_start"):
+        try:
+            for profile in _known_profiles():
+                accounts.queue_profile_jobs(profile.id)
+        except sqlite3.Error as error:
+            logger.warning("Sync on start skipped: %s", error)
+    yield
+
+
+def create_app(
+    data_dir: Path | str | None = None,
+    port: int | None = None,
+    shutdown: Callable[[], None] | None = None,
+) -> FastAPI:
+    """The site for one data folder (default: the user's), answering on 127.0.0.1:`port`."""
+    if data_dir is not None:
+        # Every module (profiles, jobs, the engine finder) reads the data folder from here.
+        os.environ[paths.ENV_VAR] = str(data_dir)
+    folder = paths.data_dir()
+    if port is None:
+        port = int(Settings.load().get("ui.port"))
+
+    app = FastAPI(dependencies=[Depends(_csrf_guard)], docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=_lifespan)
+    app.state.port = port
+    app.state.shutdown = shutdown
+    allowed = {f"{host}:{port}" for host in LOCAL_HOSTS}
+
+    @app.exception_handler(_Refused)
+    async def _refused(request: Request, exc: _Refused) -> Response:
+        return PlainTextResponse("Forbidden", status_code=403)
+
+    @app.middleware("http")
+    async def _host_guard(request: Request, call_next):
+        # Only requests addressed to this local site: a page of another site that points
+        # the browser at 127.0.0.1 (DNS rebinding) sends its own host name.
+        if request.headers.get("host", "").lower() not in allowed:
+            return PlainTextResponse("Forbidden", status_code=403)
+        return await call_next(request)
+
+    # Added last, so it runs first: the guards above read the session.
+    app.add_middleware(SessionMiddleware, secret_key=_session_secret(folder), session_cookie=SESSION_COOKIE,
+                       same_site="strict", https_only=False)
+    app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+    templates = Jinja2Templates(directory=WEB_DIR / "templates")
+
+    def page(request: Request, template: str, current: str | None, **context: Any) -> HTMLResponse:
+        settings = Settings.load()
+        known = _known_profiles()
+        current_profile = _current_profile(settings, known)
+        chosen = "" if current_profile is None else profile_key(current_profile)
+        base = {
+            **_look(settings),
+            "nav": [{"key": key, "href": href, "label": f"nav.{key}", "current": key == current}
+                    for key, href in NAV],
+            "profiles": [{"key": profile_key(p), "username": p.username, "source": p.source,
+                          "current": profile_key(p) == chosen} for p in known],
+            "current_profile": chosen,
+            "csrf_token": csrf_token(request),
+            "path": request.url.path,
+        }
+        if not context.get("bare"):
+            # The top-bar progress line of the running job, on every page.
+            base["jobline"] = jobs_view.view(settings, base["t"])
+        base.update(context)
+        return templates.TemplateResponse(request, template, base)
+
+    def placeholder(key: str) -> Callable[[Request], HTMLResponse]:
+        def show(request: Request) -> HTMLResponse:
+            return page(request, "empty.html", key)
+
+        show.__name__ = f"page_{key}"
+        return show
+
+    @app.get("/", response_class=HTMLResponse)
+    def dashboard(request: Request) -> Response:
+        # The first visit, with no account yet, starts on the welcome screen.
+        if not Settings.load().get("app.first_run_done") and not _known_profiles():
+            return RedirectResponse("/welcome", status_code=303)
+        return page(request, "empty.html", "dashboard")
+
+    for key, href in NAV:
+        if key not in ("settings", "dashboard", "jobs"):
+            app.add_api_route(href, placeholder(key), methods=["GET"], response_class=HTMLResponse)
+
+    def profile_choices() -> list[tuple[str, str]]:
+        return [(profile_key(p), f"{p.username} · {p.source}") for p in _known_profiles()]
+
+    def accounts_view(t: settings_view.Translate, message: str | None = None, error: str | None = None,
+                      submitted: dict[str, str] | None = None) -> dict[str, Any]:
+        """The Accounts section of the settings page."""
+        conn = db.connect()
+        try:
+            counts = accounts.game_counts(conn)
+            known = profiles.list_profiles(conn)
+        finally:
+            conn.close()
+        current = Settings.load().get("profiles.current")
+        return {
+            "kind": "accounts",
+            "id": "group-accounts",
+            "title": t("settings.group.accounts"),
+            "accounts": [{"id": p.id, "key": profile_key(p), "username": p.username, "source": p.source,
+                          "source_label": t(f"source.{p.source}"),
+                          "games": counts.get(p.id, 0), "current": profile_key(p) == current}
+                         for p in known],
+            "sources": [(source, t(f"source.{source}")) for source in profiles.SOURCES],
+            "submitted": submitted or {"source": profiles.SOURCES[0], "nick": ""},
+            "message": message,
+            "error": error,
+        }
+
+    def settings_sections(settings: Settings, t: settings_view.Translate,
+                          accounts_section: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Every group of the settings page, with Accounts after the interface group (mockup order)."""
+        choices = profile_choices()
+        sections = [settings_view.group_view(settings, group, t, profile_keys=choices)
+                    for group in settings_view.groups(settings)]
+        place = next((i + 1 for i, s in enumerate(sections) if s["name"] == "ui"), 0)
+        sections.insert(place, accounts_section or accounts_view(t))
+        return sections
+
+    @app.get("/settings", response_class=HTMLResponse)
+    def settings_page(request: Request) -> HTMLResponse:
+        settings = Settings.load()
+        t = i18n.translator(settings.get("ui.language"))
+        return page(request, "settings.html", "settings", sections=settings_sections(settings, t))
+
+    def group_response(request: Request, settings: Settings, section: dict[str, Any],
+                       refresh: bool = False) -> Response:
+        """The saved or refused group: the section alone for htmx, else the whole page."""
+        if request.headers.get("hx-request") == "true":
+            response = templates.TemplateResponse(
+                request, "settings_group.html",
+                {**_look(settings), "section": section, "csrf_token": csrf_token(request)})
+            if refresh:
+                response.headers["HX-Refresh"] = "true"
+            return response
+        if section["failed"]:
+            t = i18n.translator(settings.get("ui.language"))
+            sections = [section if s.get("name") == section["name"] else s
+                        for s in settings_sections(Settings.load(), t)]
+            return page(request, "settings.html", "settings", sections=sections)
+        return RedirectResponse(f"/settings#{section['id']}", status_code=303)
+
+    @app.post("/settings/{group}")
+    async def save_settings_group(request: Request, group: str) -> Response:
+        settings = Settings.load()
+        if group not in settings_view.groups(settings):
+            return PlainTextResponse("Not Found", status_code=404)
+        before = (settings.get("ui.theme"), settings.get("ui.language"))
+        t = i18n.translator(settings.get("ui.language"))
+        form = await request.form()
+        choices = profile_choices()
+        submitted, errors = settings_view.save_group(settings, group, form, t, {key for key, _ in choices})
+        if errors:
+            section = settings_view.group_view(Settings.load(), group, t, submitted=submitted, errors=errors,
+                                               profile_keys=choices)
+            return group_response(request, settings, section)
+        settings.save()
+        t = i18n.translator(settings.get("ui.language"))
+        section = settings_view.group_view(settings, group, t, profile_keys=choices, saved=True)
+        changed_look = before != (settings.get("ui.theme"), settings.get("ui.language"))
+        return group_response(request, settings, section, refresh=changed_look)
+
+    @app.post("/settings/clear/{key}")
+    def clear_secret(request: Request, key: str) -> Response:
+        settings = Settings.load()
+        try:
+            field = settings.field(key)
+        except SettingsError:
+            return PlainTextResponse("Not Found", status_code=404)
+        if field.type != "secret":
+            return PlainTextResponse("Not Found", status_code=404)
+        settings.set(key, "")
+        settings.save()
+        t = i18n.translator(settings.get("ui.language"))
+        section = settings_view.group_view(settings, field.group, t, profile_keys=profile_choices(), saved=True)
+        return group_response(request, settings, section)
+
+    def accounts_response(request: Request, section: dict[str, Any]) -> Response:
+        """The Accounts section after a change: the section alone for htmx, else the whole page."""
+        settings = Settings.load()
+        if request.headers.get("hx-request") == "true":
+            # The top-bar switcher lists the accounts too, so the page reloads after a change.
+            response = templates.TemplateResponse(
+                request, "settings_accounts.html",
+                {**_look(settings), "section": section, "csrf_token": csrf_token(request)})
+            if section["message"]:
+                response.headers["HX-Refresh"] = "true"
+            return response
+        if section["error"]:
+            t = i18n.translator(settings.get("ui.language"))
+            return page(request, "settings.html", "settings", sections=settings_sections(settings, t, section))
+        return RedirectResponse(f"/settings#{section['id']}", status_code=303)
+
+    def save_choice(changes: dict[str, Any], only_if_empty: tuple[str, ...] = ()) -> None:
+        """Write a few keys over the settings as they are now on disk, not as they were read.
+
+        The account checks are slow; a form saved meanwhile must not be reverted.
+        A key in `only_if_empty` is written only when it has no value yet.
+        """
+        fresh = Settings.load()
+        for key, value in changes.items():
+            if key not in only_if_empty or not fresh.get(key):
+                fresh.set(key, value)
+        fresh.save()
+
+    def add_account_sync(request: Request, form: dict[str, str]) -> Response:
+        settings = Settings.load()
+        t = i18n.translator(settings.get("ui.language"))
+        source = form.get("source", "").strip().lower()
+        nick = form.get("nick", "").strip()
+        conn = db.connect()
+        try:
+            name = accounts.check(settings, source, nick, conn)
+            profile, _ = accounts.add(source, name, conn)
+        except accounts.AccountError as error:
+            message = t(error.key, source=t(f"source.{source}") if source in profiles.SOURCES else source,
+                        nick=nick)
+            return accounts_response(request, accounts_view(t, error=message,
+                                                            submitted={"source": source, "nick": nick}))
+        finally:
+            conn.close()
+        try:
+            save_choice({"profiles.current": profile_key(profile)}, only_if_empty=("profiles.current",))
+        except SettingsError:
+            pass  # The switcher falls back to the first account.
+        return accounts_response(request, accounts_view(t, message=t("accounts.added")))
+
+    @app.post("/accounts/add")
+    async def add_account(request: Request) -> Response:
+        form = await request.form()
+        # The account check waits on the network: off the event loop.
+        return await run_in_threadpool(add_account_sync, request, {k: str(v) for k, v in form.items()})
+
+    def remove_account_sync(request: Request, profile_id: int, delete_games: bool) -> Response:
+        settings = Settings.load()
+        t = i18n.translator(settings.get("ui.language"))
+        conn = db.connect()
+        try:
+            gone = profiles.get_profile(profile_id, conn)
+            if gone is None:
+                return accounts_response(request, accounts_view(t, error=t("accounts.error.missing")))
+            games = accounts.game_counts(conn).get(profile_id, 0)
+            if games and not delete_games:
+                return accounts_response(request, accounts_view(t, error=t("accounts.error.has_games", count=games)))
+            # A running job would keep writing under this id, which a new account can reuse.
+            # The check, the cancel and the removal are one write transaction, so the worker
+            # cannot claim a job of the account between them; a refused removal cancels nothing.
+            try:
+                removed = jobs.withdraw_for_profile(
+                    profile_id, conn,
+                    then=lambda: profiles.remove_profile(profile_id, delete_games=delete_games, conn=conn))
+            except profiles.ProfileError:
+                # Removed by a second click meanwhile, or a game arrived since the count.
+                games = accounts.game_counts(conn).get(profile_id, 0)
+                key = "accounts.error.missing" if profiles.get_profile(profile_id, conn) is None else "accounts.error.has_games"
+                return accounts_response(request, accounts_view(t, error=t(key, count=games)))
+            if not removed:
+                return accounts_response(request, accounts_view(t, error=t("accounts.error.busy")))
+        finally:
+            conn.close()
+        try:
+            fresh = Settings.load()
+            if fresh.get("profiles.current") == profile_key(gone):
+                fresh.set("profiles.current", "")
+                fresh.save()
+        except SettingsError:
+            pass  # A current value naming a removed account is ignored by every page.
+        return accounts_response(request, accounts_view(t, message=t("accounts.removed")))
+
+    @app.post("/accounts/{profile_id}/remove")
+    async def remove_account(request: Request, profile_id: int) -> Response:
+        form = await request.form()
+        return await run_in_threadpool(remove_account_sync, request, profile_id, bool(form.get("delete_games")))
+
+    def welcome_page(request: Request, values: dict[str, str] | None = None,
+                     errors: dict[str, str] | None = None) -> HTMLResponse:
+        settings = Settings.load()
+        values = values or {"chesscom": "", "lichess": "", "import.contact": settings.get("import.contact")}
+        return page(request, "welcome.html", None, bare=True, values=values, errors=errors or {})
+
+    @app.get("/welcome", response_class=HTMLResponse)
+    def welcome(request: Request) -> HTMLResponse:
+        return welcome_page(request)
+
+    def welcome_start_sync(request: Request, form: dict[str, str]) -> Response:
+        settings = Settings.load()
+        t = i18n.translator(settings.get("ui.language"))
+        values = {name: form.get(name, "").strip() for name in ("chesscom", "lichess", "import.contact")}
+        nicks = [(source, values[source]) for source in profiles.SOURCES if values[source]]
+        errors: dict[str, str] = {}
+        if not nicks:
+            errors["chesscom"] = t("welcome.error.none")
+        if values["import.contact"]:
+            # In memory only until every nick is accepted: the check sends it to chess.com.
+            settings.set("import.contact", values["import.contact"])
+        conn = db.connect()
+        try:
+            names = {}
+            # One source after another, never in parallel (CLAUDE.md Limits).
+            for source, nick in nicks:
+                try:
+                    names[source] = accounts.check(settings, source, nick, conn)
+                except accounts.AccountError as error:
+                    field = "import.contact" if error.key == "accounts.error.contact" else source
+                    errors[field] = t(error.key, source=t(f"source.{source}"), nick=nick)
+            if errors:
+                return welcome_page(request, values, errors)
+            try:
+                # The contact first: the sync jobs queued below send it.
+                save_choice({"import.contact": settings.get("import.contact")})
+            except SettingsError:
+                return welcome_page(request, values, {"chesscom": t("accounts.error.not_saved")})
+            job_ids = [] if (engine := accounts.queue_engine(settings)) is None else [engine]
+            added = []
+            for source, name in names.items():
+                try:
+                    profile, ids = accounts.add(source, name, conn)
+                except accounts.AccountError as error:
+                    errors[source] = t(error.key, source=t(f"source.{source}"), nick=values[source])
+                    continue
+                added.append(profile)
+                job_ids += ids
+            if errors and not added:
+                return welcome_page(request, values, errors)
+        finally:
+            conn.close()
+        changes: dict[str, Any] = {"app.first_run_done": True}
+        if added:
+            changes["profiles.current"] = profile_key(added[0])
+        try:
+            save_choice(changes, only_if_empty=("profiles.current",))
+        except SettingsError:
+            return welcome_page(request, values, {"chesscom": t("accounts.error.not_saved")})
+        request.session["welcome_jobs"] = job_ids
+        # An account that was not added beside one that was: the progress page says so.
+        request.session["welcome_errors"] = list(errors.values())
+        return RedirectResponse("/welcome/progress", status_code=303)
+
+    @app.post("/welcome")
+    async def welcome_start(request: Request) -> Response:
+        form = await request.form()
+        # The account checks wait on the network: off the event loop.
+        return await run_in_threadpool(welcome_start_sync, request, {k: str(v) for k, v in form.items()})
+
+    @app.post("/welcome/skip")
+    def welcome_skip(request: Request) -> Response:
+        settings = Settings.load()
+        settings.set("app.first_run_done", True)
+        try:
+            settings.save()
+        except SettingsError:
+            t = i18n.translator(settings.get("ui.language"))
+            return welcome_page(request, errors={"chesscom": t("accounts.error.not_saved")})
+        engine = accounts.queue_engine(settings)
+        request.session["welcome_jobs"] = [] if engine is None else [engine]
+        request.session["welcome_errors"] = []
+        return RedirectResponse("/", status_code=303)
+
+    def progress_steps(job_ids: list[int]) -> list[dict[str, Any]]:
+        by_id = {p.id: p for p in _known_profiles()}
+        steps = []
+        for job in jobs.get_many(job_ids):
+            profile = by_id.get(job["params"].get("profile_id"))
+            account = f"{profile.username} · {profile.source}" if profile else ""
+            total, done = job["total"] or 0, job["done"] or 0
+            finished = job["state"] == "done"
+            steps.append({
+                "kind": job["kind"], "account": account, "state": job["state"],
+                "done": done, "total": total,
+                "percent": 100 if finished else (round(100 * done / total) if total else 0),
+            })
+        return steps
+
+    @app.get("/welcome/progress", response_class=HTMLResponse)
+    def welcome_progress(request: Request) -> HTMLResponse:
+        settings = Settings.load()
+        steps = progress_steps(list(request.session.get("welcome_jobs", [])))
+        working = any(s["state"] in ("queued", "running") for s in steps)
+        # The heading: still working, all done, done with failed or cancelled steps, or nothing to do.
+        if working:
+            outcome = "title"
+        elif not steps:
+            outcome = "empty"
+        elif all(s["state"] == "done" for s in steps):
+            outcome = "ready"
+        else:
+            outcome = "problems"
+        context = {"steps": steps, "poll_seconds": settings.get("ui.poll_seconds"), "working": working,
+                   "outcome": outcome, "errors": list(request.session.get("welcome_errors", []))}
+        if request.headers.get("hx-request") == "true":
+            return templates.TemplateResponse(
+                request, "welcome_progress.html", {**_look(settings), **context})
+        return page(request, "welcome.html", None, bare=True, progress=context)
+
+    @app.post("/profile")
+    async def switch_profile(request: Request) -> Response:
+        form = await request.form()
+        wanted = str(form.get("profiles.current", ""))
+        keys = {profile_key(p) for p in _known_profiles()}
+        if wanted not in keys:
+            return PlainTextResponse("Unknown profile", status_code=400)
+        settings = Settings.load()
+        try:
+            settings.set("profiles.current", wanted)
+            settings.save()
+        except SettingsError as error:
+            return PlainTextResponse(str(error), status_code=400)
+        return RedirectResponse(_safe_next(str(form.get("next", "")) or None), status_code=303)
+
+    def jobs_context(settings: Settings) -> dict[str, Any]:
+        t = i18n.translator(settings.get("ui.language"))
+        known = _known_profiles()
+        return {
+            **jobs_view.view(settings, t),
+            "profile": _current_profile(settings, known),
+            "engine_found": accounts.engine_found(settings),
+        }
+
+    @app.get("/jobs", response_class=HTMLResponse)
+    def jobs_page(request: Request) -> HTMLResponse:
+        return page(request, "jobs.html", "jobs", jobs=jobs_context(Settings.load()))
+
+    @app.get("/jobs/fragment", response_class=HTMLResponse)
+    def jobs_fragment(request: Request) -> HTMLResponse:
+        settings = Settings.load()
+        return templates.TemplateResponse(request, "jobs_live.html", {
+            **_look(settings), "jobs": jobs_context(settings), "csrf_token": csrf_token(request)})
+
+    @app.get("/jobs/line", response_class=HTMLResponse)
+    def jobs_line(request: Request) -> HTMLResponse:
+        settings = Settings.load()
+        return templates.TemplateResponse(request, "jobline.html", {
+            **_look(settings), "jobline": jobs_view.view(settings, i18n.translator(settings.get("ui.language")))})
+
+    def queue_for_profile(kind: str) -> Response:
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return PlainTextResponse("No account", status_code=400)
+        jobs.queue(kind, {"profile_id": profile.id})
+        return RedirectResponse("/jobs", status_code=303)
+
+    @app.post("/jobs/sync")
+    def sync_now(request: Request) -> Response:
+        return queue_for_profile("sync")
+
+    @app.post("/jobs/analyze")
+    def analyze_now(request: Request) -> Response:
+        return queue_for_profile("analyze")
+
+    @app.post("/jobs/engine")
+    def setup_engine(request: Request) -> Response:
+        # Also when an engine is found: the button then reinstalls it.
+        jobs.queue("setup_engine", {})
+        return RedirectResponse("/jobs", status_code=303)
+
+    @app.post("/jobs/{job_id}/cancel")
+    def cancel_job(request: Request, job_id: int) -> Response:
+        jobs.cancel(job_id)
+        return RedirectResponse("/jobs", status_code=303)
+
+    @app.post("/quit")
+    def quit_app(request: Request) -> HTMLResponse:
+        hook = app.state.shutdown
+        if hook is not None:
+            hook()
+        return templates.TemplateResponse(request, "quit.html", _look(Settings.load()))
+
+    return app

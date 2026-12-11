@@ -1,7 +1,8 @@
 """One polite HTTP client for every game source.
 
-Requests go one at a time (a lock, even across threads), with a minimum gap
-between them; `429 Too Many Requests` is waited out and retried; every request
+Requests go one at a time (a lock per host, shared by every client of the process),
+with a minimum gap between them; `429 Too Many Requests` is waited out and retried, and
+no other client of the process sends to that host before the wait is over; every request
 carries a User-Agent with the contact from the settings (D-04). Conditional GET
 sends the validators stored in `http_cache`, which are written only when the
 caller calls `remember` after it saved what it read.
@@ -37,9 +38,30 @@ class NotModified:
 
 NOT_MODIFIED = NotModified()
 
+# One lock per host for the whole process: two clients (the job worker's and a web
+# request's account check) never send requests to the same source at once.
+_HOST_LOCKS: dict[str, threading.Lock] = {}
+_HOST_LOCKS_GUARD = threading.Lock()
+# After a `429`: per host, the `time.monotonic()` moment before which no other client of the
+# process sends to it, and the token of the client that got the answer (it waits on its own).
+_HOST_NOT_BEFORE: dict[str, tuple[float, object]] = {}
+
+
+def _host(url: str) -> str:
+    return httpx.URL(url).host.lower()
+
+
+def _host_lock(url: str) -> threading.Lock:
+    with _HOST_LOCKS_GUARD:
+        return _HOST_LOCKS.setdefault(_host(url), threading.Lock())
+
 
 class RateLimited(RuntimeError):
     """The source kept answering `429` after every allowed retry."""
+
+
+class SourceBusy(RuntimeError):
+    """The source's host is busy or rate-limited for longer than this client waits (`host_wait`)."""
 
 
 class HttpError(RuntimeError):
@@ -89,12 +111,16 @@ class PoliteClient:
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        host_wait: float | None = None,
     ):
         self.settings = settings
         self.conn = conn
+        # Longest wait for a host another client is using; None waits as long as it takes.
+        self.host_wait = host_wait
         self._sleep = sleep
         self._clock = clock
         self._lock = threading.Lock()
+        self._token = object()
         self._last_request: float | None = None
         # Called before each request attempt and, every `checkpoint_seconds`, during a wait;
         # it may raise to interrupt the caller's work (a cancelled or stopping job).
@@ -115,6 +141,48 @@ class PoliteClient:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+    @contextlib.contextmanager
+    def _hold_host(self, url: str) -> Iterator[None]:
+        """The host's lock for one request; `SourceBusy` when `host_wait` runs out first."""
+        lock = _host_lock(url)
+        timeout = -1 if self.host_wait is None else max(0.0, float(self.host_wait))
+        if not lock.acquire(timeout=timeout):
+            raise SourceBusy(f"{httpx.URL(url).host} is busy with another request")
+        try:
+            self._wait_host_window(url)
+            yield
+        finally:
+            lock.release()
+
+    def _wait_host_window(self, url: str) -> None:
+        """Wait out a `429` another client of the process got from the host; `SourceBusy` past `host_wait`."""
+        with _HOST_LOCKS_GUARD:
+            entry = _HOST_NOT_BEFORE.get(_host(url))
+        if entry is None or entry[1] is self._token:
+            return
+        remaining = entry[0] - time.monotonic()
+        if remaining <= 0:
+            return
+        if self.host_wait is not None and remaining > float(self.host_wait):
+            raise SourceBusy(f"{_host(url)} asked to wait {remaining:.0f} s (Too Many Requests)")
+        self._pause(remaining)
+
+    def _rate_limited(self, url: str, wait: float) -> float:
+        """Record the host's `429` wait for the other clients; `SourceBusy` when it is over `host_wait`."""
+        with _HOST_LOCKS_GUARD:
+            _HOST_NOT_BEFORE[_host(url)] = (time.monotonic() + wait, self._token)
+        if self.host_wait is not None and wait > float(self.host_wait):
+            raise SourceBusy(f"{_host(url)} asked to wait {wait:.0f} s (Too Many Requests)")
+        return wait
+
+    def _answered(self, url: str) -> None:
+        """The host answered without `429`: drop the wait this client recorded."""
+        host = _host(url)
+        with _HOST_LOCKS_GUARD:
+            entry = _HOST_NOT_BEFORE.get(host)
+            if entry is not None and entry[1] is self._token:
+                del _HOST_NOT_BEFORE[host]
 
     def _validators(self, url: str) -> dict[str, str]:
         if self.conn is None:
@@ -183,17 +251,20 @@ class PoliteClient:
         with self._lock:
             attempt = 0
             while True:
-                self._wait_gap()
-                try:
-                    response = self._http.get(url, params=params, headers=request_headers)
-                finally:
-                    self._last_request = self._clock()
+                with self._hold_host(url):
+                    self._wait_gap()
+                    try:
+                        response = self._http.get(url, params=params, headers=request_headers)
+                    finally:
+                        self._last_request = self._clock()
                 if response.status_code == 429:
                     if attempt >= retries:
                         raise RateLimited(f"{url} answered 429 Too Many Requests {attempt + 1} times")
                     attempt += 1
-                    self._pause(self._retry_wait(url, response))
+                    # Waited out without the host lock; the other clients wait for the same moment.
+                    self._pause(self._rate_limited(url, self._retry_wait(url, response)))
                     continue
+                self._answered(url)
                 if response.status_code == 304 and conditional:
                     return NOT_MODIFIED
                 if response.status_code >= 400:
@@ -204,28 +275,30 @@ class PoliteClient:
     def stream(self, url: str) -> Iterator[httpx.Response]:
         """A streaming GET: `with client.stream(url) as response: for chunk in response.iter_bytes(): ...`.
 
-        The lock is held until the block ends, so no other request runs during
-        a download. `429` is waited out as in `get`; any other error status
+        The host lock is held until the block ends, so no other request to the
+        source runs during a download. `429` is waited out as in `get`; any other error status
         raises `HttpError` before the block runs.
         """
         retries = int(self.settings.get("import.max_retries"))
         with self._lock:
             attempt = 0
             while True:
-                self._wait_gap()
-                try:
-                    with self._http.stream("GET", url) as response:
-                        if response.status_code == 429:
-                            if attempt >= retries:
-                                raise RateLimited(f"{url} answered 429 Too Many Requests {attempt + 1} times")
-                            wait = self._retry_wait(url, response)
-                        else:
-                            if response.status_code >= 400:
-                                raise HttpError(url, response.status_code, response.headers)
-                            yield response
-                            return
-                finally:
-                    self._last_request = self._clock()
+                with self._hold_host(url):
+                    self._wait_gap()
+                    try:
+                        with self._http.stream("GET", url) as response:
+                            if response.status_code == 429:
+                                if attempt >= retries:
+                                    raise RateLimited(f"{url} answered 429 Too Many Requests {attempt + 1} times")
+                                wait = self._rate_limited(url, self._retry_wait(url, response))
+                            else:
+                                self._answered(url)
+                                if response.status_code >= 400:
+                                    raise HttpError(url, response.status_code, response.headers)
+                                yield response
+                                return
+                    finally:
+                        self._last_request = self._clock()
                 attempt += 1
                 self._pause(wait)
 

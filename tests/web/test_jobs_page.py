@@ -1,0 +1,477 @@
+"""Plan 007 M6: the Jobs page, its live fragment, its buttons and the auto sync on start."""
+
+import json
+import os
+import re
+import sys
+import threading
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+from chess_coach import db, i18n
+from chess_coach import jobs
+from chess_coach.engine import evaluate as evaluate_module
+from chess_coach.engine import setup as engine_setup
+from chess_coach.settings import Settings
+from chess_coach.sources import http
+from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from test_analysis import _blunder_setup  # noqa: E402
+
+# API assumptions kept in one place (plan 007 M6 fixes the routes `/jobs` and
+# `/jobs/fragment`, the job kinds and the settings, not the markup):
+# - the app answers the host `127.0.0.1:<ui.port>`, default port 8765, and the
+#   CSRF token is on the page in an element whose name contains "csrf"; a POST
+#   carries it as that field, as `csrf_token` and in `X-CSRF-Token` (as in
+#   test_layout.py);
+# - jobs live in the `jobs` table of migration 0005 (columns as in
+#   tests/test_jobs.py); a `sync` or `analyze` job's `params_json` holds
+#   `profile_id`; `jobs.run_job(job_id)` runs one job (as in tests/test_jobs.py);
+# - the current profile is `profiles.current` = `<source>:<nick>` (settings.py);
+# - htmx polling is an element whose `hx-trigger` contains `every <n>s`
+#   (or `every <n>000ms`);
+# - the job buttons are forms or htmx controls that POST (`action`/`hx-post`,
+#   `formaction`/`hx-post` on a submit button, `hx-vals` on a standalone
+#   control); "Sync now" is the one whose URL or submitted names/values mention
+#   `sync`, Cancel `cancel`, "Download engine" `engine`;
+# - "starting the app" is creating it and entering `TestClient` as a context
+#   manager, so the app's startup (lifespan) runs;
+# - `engine_setup.find_engine(settings)` (tests/test_engine_setup.py) decides
+#   whether an engine exists.
+# Profiles are inserted straight into the `profiles` table and
+# `app.first_run_done` is set, so the app is past its first run.
+
+BASE_URL = "http://127.0.0.1:8765"
+REDIRECTS = (301, 302, 303, 307, 308)
+WAIT_SECONDS = 60
+VOID_TAGS = {"input", "meta", "br", "img", "hr", "link", "source", "area", "base", "col", "wbr"}
+POLL = re.compile(r"\bevery\s+(\d+(?:\.\d+)?)(s|ms)\b", re.IGNORECASE)
+
+
+# ------------------------------------------------------------------ helpers
+
+
+def _now_text():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _settings(**values):
+    settings = Settings.load()
+    settings.set("app.first_run_done", True)
+    for key, value in values.items():
+        settings.set(key.replace("__", "."), value)
+    settings.save()
+
+
+def _add_profile(source, username):
+    """Insert one profile row, filling every other required column."""
+    conn = db.connect()
+    try:
+        columns = {"source": source, "username": username}
+        for _cid, name, col_type, notnull, default, pk in conn.execute(
+            "PRAGMA table_info(profiles)"
+        ).fetchall():
+            if name in columns or pk or not notnull or default is not None:
+                continue
+            kind = (col_type or "").upper()
+            if "INT" in kind:
+                columns[name] = 0
+            elif "REAL" in kind or "FLOA" in kind or "DOUB" in kind:
+                columns[name] = 0.0
+            else:
+                columns[name] = "x"
+        names = ", ".join(columns)
+        marks = ", ".join("?" for _ in columns)
+        cursor = conn.execute(
+            f"INSERT INTO profiles ({names}) VALUES ({marks})", list(columns.values())
+        )
+        conn.commit()
+        return cursor.lastrowid
+    finally:
+        conn.close()
+
+
+def _insert_job(kind, params, state, done=0, total=0, owner_pid=None, finished=False):
+    conn = db.connect()
+    try:
+        now = _now_text()
+        cursor = conn.execute(
+            "INSERT INTO jobs (kind, params_json, state, done, total, owner_pid,"
+            " heartbeat_at, created_at, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (kind, json.dumps(params), state, done, total, owner_pid, now, now, now),
+        )
+        if finished:
+            conn.execute(
+                "UPDATE jobs SET finished_at = ? WHERE id = ?", (now, cursor.lastrowid)
+            )
+        conn.commit()
+        return cursor.lastrowid
+    finally:
+        conn.close()
+
+
+def _jobs_rows():
+    """Every job as (id, kind, params dict, state), in id order."""
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, kind, params_json, state FROM jobs ORDER BY id"
+        ).fetchall()
+    finally:
+        conn.close()
+    return [(r[0], r[1], json.loads(r[2]) if r[2] else {}, r[3]) for r in rows]
+
+
+def _job_state(job_id):
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    finally:
+        conn.close()
+    assert row is not None, f"job {job_id} is gone"
+    return row[0]
+
+
+def _no_network(monkeypatch):
+    """Every `PoliteClient` gets 404 from a mock; any other request fails."""
+    original_init = http.PoliteClient.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(lambda request: httpx.Response(404))
+        kwargs["sleep"] = lambda seconds: None
+        original_init(self, *args, **kwargs)
+
+    def refuse(self, request):
+        raise AssertionError(f"real network request: {request.url}")
+
+    monkeypatch.setattr(http.PoliteClient, "__init__", init)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse)
+
+
+def _client(data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return TestClient(create_app(data_dir), base_url=BASE_URL)
+
+
+class _Tree(HTMLParser):
+    """Every element with its attributes, parent and text."""
+
+    def __init__(self):
+        super().__init__()
+        self.elements = []  # {"tag", "attrs", "parent", "text": []}
+        self._stack = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = {k: (v if v is not None else "") for k, v in attrs}
+        parent = self._stack[-1] if self._stack else None
+        self.elements.append({"tag": tag, "attrs": attrs, "parent": parent, "text": []})
+        if tag not in VOID_TAGS:
+            self._stack.append(len(self.elements) - 1)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID_TAGS and self._stack:
+            self._stack.pop()
+
+    def handle_data(self, data):
+        for open_index in self._stack:
+            self.elements[open_index]["text"].append(data)
+
+    def handle_endtag(self, tag):
+        for depth in range(len(self._stack) - 1, -1, -1):
+            if self.elements[self._stack[depth]]["tag"] == tag:
+                del self._stack[depth:]
+                return
+
+
+def _tree(html):
+    parser = _Tree()
+    parser.feed(html)
+    parser.close()
+    return parser.elements
+
+
+def _form_of(elements, index):
+    parent = elements[index]["parent"]
+    while parent is not None:
+        if elements[parent]["tag"] == "form":
+            return parent
+        parent = elements[parent]["parent"]
+    return None
+
+
+def _hx_vals(attrs):
+    raw = attrs.get("hx-vals", "")
+    if raw.startswith("js:"):
+        return {}
+    try:
+        values = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return {str(k): str(v) for k, v in values.items()} if isinstance(values, dict) else {}
+
+
+def _is_submit(element):
+    kind = element["attrs"].get("type", "").lower()
+    if element["tag"] == "button":
+        return kind in ("", "submit")
+    return element["tag"] == "input" and kind in ("submit", "image")
+
+
+def _actions(html):
+    """Every POST the page can send: a list of (url, data dict)."""
+    elements = _tree(html)
+    actions = []
+    for form_index, form in enumerate(elements):
+        if form["tag"] != "form":
+            continue
+        base = dict(_hx_vals(form["attrs"]))
+        url = form["attrs"].get("hx-post") or form["attrs"].get("action") or ""
+        submits = []
+        for index, element in enumerate(elements):
+            if _form_of(elements, index) != form_index:
+                continue
+            attrs = element["attrs"]
+            name = attrs.get("name")
+            if _is_submit(element):
+                submits.append(element)
+                continue
+            if element["tag"] == "input" and name and "disabled" not in attrs:
+                kind = attrs.get("type", "text").lower()
+                if kind in ("checkbox", "radio") and "checked" not in attrs:
+                    continue
+                if kind not in ("reset", "file", "button"):
+                    base[name] = attrs.get("value", "")
+        if not submits:
+            actions.append((url, base))
+        for button in submits:
+            attrs = button["attrs"]
+            data = dict(base)
+            data.update(_hx_vals(attrs))
+            if attrs.get("name"):
+                data[attrs["name"]] = attrs.get("value", "")
+            actions.append((attrs.get("hx-post") or attrs.get("formaction") or url, data))
+    for index, element in enumerate(elements):
+        attrs = element["attrs"]
+        if element["tag"] != "form" and attrs.get("hx-post") and _form_of(elements, index) is None:
+            data = _hx_vals(attrs)
+            if attrs.get("name"):
+                data[attrs["name"]] = attrs.get("value", "")
+            actions.append((attrs["hx-post"], data))
+    return actions
+
+
+def _action(html, keyword):
+    """The POST whose URL or submitted names/values mention `keyword`."""
+    for url, data in _actions(html):
+        if "profiles.current" in data:
+            continue
+        words = [url] + [k for k in data if "csrf" not in k.lower()]
+        words += [v for k, v in data.items() if "csrf" not in k.lower()]
+        if any(keyword in word.lower() for word in words):
+            return url, data
+    raise AssertionError(f"no control posting a '{keyword}' action on the page")
+
+
+def _csrf_token(html):
+    for element in _tree(html):
+        name = element["attrs"].get("name", "")
+        if "csrf" in name.lower():
+            token = element["attrs"].get("value") or element["attrs"].get("content")
+            if token:
+                return name, token
+    raise AssertionError("no CSRF token found on the page")
+
+
+def _press(client, html, keyword):
+    url, data = _action(html, keyword)
+    field, token = _csrf_token(html)
+    form = dict(data)
+    form[field] = token
+    form["csrf_token"] = token
+    response = client.post(
+        url or "/jobs", data=form, headers={"X-CSRF-Token": token}, follow_redirects=False
+    )
+    assert response.status_code in (200, 204) + REDIRECTS, response.status_code
+    return response
+
+
+def _form_text(html, action):
+    """The visible text of the form posting to `action` (its submit button's label)."""
+    match = re.search(r'<form[^>]*action="' + re.escape(action) + r'"[^>]*>(.*?)</form>', html, re.S)
+    assert match, f"no form posting to {action}"
+    return " ".join(re.sub(r"<[^>]+>", " ", match.group(1)).split())
+
+
+def _poll_intervals(html):
+    """Seconds of every `every <n>` htmx trigger on the page."""
+    seconds = []
+    for element in _tree(html):
+        for match in POLL.finditer(element["attrs"].get("hx-trigger", "")):
+            value = float(match.group(1))
+            seconds.append(value / 1000 if match.group(2).lower() == "ms" else value)
+    return seconds
+
+
+def _numbers_shown(html):
+    """Numbers in the visible text and in progress attributes."""
+    found = set()
+    for element in _tree(html):
+        attrs = element["attrs"]
+        for key in ("value", "max", "aria-valuenow", "aria-valuemax", "data-done", "data-total"):
+            if key in attrs:
+                found.update(re.findall(r"\d+", attrs[key]))
+    text = re.sub(r"<[^>]*>", " ", html)
+    found.update(re.findall(r"\d+", text))
+    return found
+
+
+# -------------------------------------------------------------------- tests
+
+
+def test_fragment_polls_only_while_running(data_dir, monkeypatch):
+    _no_network(monkeypatch)
+    _settings(app__auto_sync_on_start=False)
+    profile_id = _add_profile("chesscom", "alice")
+    _settings(app__auto_sync_on_start=False, profiles__current="chesscom:alice")
+
+    # No running job: one finished in the history only.
+    _insert_job("sync", {"profile_id": profile_id}, "done", 5, 5, finished=True)
+    client = _client(data_dir)
+    idle = client.get("/jobs/fragment")
+    assert idle.status_code == 200, idle.status_code
+    assert _poll_intervals(idle.text) == []
+
+    # A running job, held by this live process so nothing takes it over.
+    _insert_job("analyze", {"profile_id": profile_id, "last": None}, "running", 37, 91, os.getpid())
+    busy = client.get("/jobs/fragment")
+    assert busy.status_code == 200, busy.status_code
+    shown = _numbers_shown(busy.text)
+    assert "37" in shown and "91" in shown, shown
+    assert _poll_intervals(busy.text), "no htmx poll trigger while a job runs"
+    assert all(seconds == 2 for seconds in _poll_intervals(busy.text))
+
+
+def test_sync_now(data_dir, monkeypatch):
+    _no_network(monkeypatch)
+    _settings(app__auto_sync_on_start=False)
+    _add_profile("chesscom", "alice")
+    current = _add_profile("lichess", "bob")
+    _settings(app__auto_sync_on_start=False, profiles__current="lichess:bob")
+    client = _client(data_dir)
+    page = client.get("/jobs")
+    assert page.status_code == 200, page.status_code
+
+    _press(client, page.text, "sync")
+
+    syncs = [row for row in _jobs_rows() if row[1] == "sync"]
+    assert len(syncs) == 1, syncs
+    assert syncs[0][2].get("profile_id") == current
+    assert [row for row in _jobs_rows() if row[1] != "sync"] == []
+
+
+def test_cancel_button(data_dir, tmp_path, fixtures_dir, monkeypatch):
+    _settings(app__auto_sync_on_start=False)
+    _, _count_file, profile_id = _blunder_setup(tmp_path, fixtures_dir)
+    _settings(app__auto_sync_on_start=False, profiles__current="lichess:alice")
+    _no_network(monkeypatch)
+    job_id = _insert_job("analyze", {"profile_id": profile_id, "last": None}, "queued")
+
+    original_evaluate = evaluate_module.Evaluator.evaluate
+    reached = threading.Event()
+    release = threading.Event()
+    calls = {"n": 0}
+
+    def gated_evaluate(self, board):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            reached.set()
+            release.wait(WAIT_SECONDS)
+        return original_evaluate(self, board)
+
+    monkeypatch.setattr(evaluate_module.Evaluator, "evaluate", gated_evaluate)
+
+    errors = []
+
+    def run():
+        try:
+            jobs.run_job(job_id)
+        except jobs.Cancelled:
+            pass
+        except BaseException as error:  # reported in the test thread
+            errors.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        assert reached.wait(WAIT_SECONDS), "the job never started evaluating"
+        assert _job_state(job_id) == "running"
+        client = _client(data_dir)
+        page = client.get("/jobs")
+        assert page.status_code == 200, page.status_code
+        _press(client, page.text, "cancel")
+    finally:
+        release.set()
+        thread.join(WAIT_SECONDS)
+    assert not thread.is_alive()
+    if errors:
+        raise errors[0]
+
+    assert _job_state(job_id) == "cancelled"
+
+
+def test_setup_engine_button(data_dir, tmp_path, monkeypatch):
+    _no_network(monkeypatch)
+    empty = tmp_path / "empty_path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setattr(engine_setup, "find_engine", lambda *args, **kwargs: None)
+    _settings(app__auto_sync_on_start=False)
+    _add_profile("chesscom", "alice")
+    _settings(app__auto_sync_on_start=False, profiles__current="chesscom:alice")
+    client = _client(data_dir)
+    page = client.get("/jobs")
+    assert page.status_code == 200, page.status_code
+    # With no engine found the page offers the download, in the catalogue's words.
+    t = i18n.translator(Settings.load().get("ui.language"))
+    assert _form_text(page.text, "/jobs/engine") == t("jobs.engine.download")
+
+    _press(client, page.text, "engine")
+
+    rows = _jobs_rows()
+    assert [row[1] for row in rows] == ["setup_engine"], rows
+
+
+def test_auto_sync_on_start(data_dir, tmp_path, monkeypatch):
+    _no_network(monkeypatch)
+
+    # On, with one profile: sync, then analyze, for that profile.
+    _settings(app__auto_sync_on_start=True)
+    profile_id = _add_profile("chesscom", "alice")
+    _settings(app__auto_sync_on_start=True, profiles__current="chesscom:alice")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with TestClient(create_app(data_dir), base_url=BASE_URL):
+        rows = _jobs_rows()
+    syncs = [row for row in rows if row[1] == "sync"]
+    analyses = [row for row in rows if row[1] == "analyze"]
+    assert len(syncs) == 1, rows
+    assert len(analyses) == 1, rows
+    assert syncs[0][2].get("profile_id") == profile_id
+    assert analyses[0][2].get("profile_id") == profile_id
+    assert syncs[0][0] < analyses[0][0], "analyze was queued before sync"
+
+    # Off, in a fresh data folder with one profile: nothing is queued.
+    other = tmp_path / "data_off"
+    monkeypatch.setenv("CHESS_COACH_DATA", str(other))
+    other.mkdir(parents=True, exist_ok=True)
+    _settings(app__auto_sync_on_start=False)
+    _add_profile("chesscom", "alice")
+    _settings(app__auto_sync_on_start=False, profiles__current="chesscom:alice")
+    with TestClient(create_app(other), base_url=BASE_URL):
+        rows = _jobs_rows()
+    assert rows == []

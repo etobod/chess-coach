@@ -1,0 +1,25 @@
+{% from "_fields.html" import settings_field with context %}
+<section class="settings-group" id="{{ section.id }}" aria-labelledby="{{ section.id }}-title">
+  <h2 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h2>
+  <form class="settings-group__form" method="post" action="/settings/{{ section.name }}" hx-post="/settings/{{ section.name }}" hx-target="closest section" hx-swap="outerHTML" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% for f in section.fields %}
+    {{ settings_field(f) }}
+    {% endfor %}
+    {% if section.win_formula %}
+    <div class="field field--readonly">
+      <div class="field__text">
+        <span class="field__label">{{ t('settings.win_formula.label') }}</span>
+        <span class="field__help">{{ t('settings.win_formula.help') }}</span>
+      </div>
+      {% set formula_parts = section.win_formula.formula.split(' = ', 1) %}
+      <div class="field__control"><code class="formula"><span class="formula__line">{% if formula_parts|length == 2 %}<span class="formula__part">{{ formula_parts[0] }} =</span> <span class="formula__part">{{ formula_parts[1] }}</span>{% else %}<span class="formula__part">{{ section.win_formula.formula }}</span>{% endif %}</span><span class="formula__line"><span class="formula__part">{{ section.win_formula.constant }}</span></span></code></div>
+    </div>
+    {% endif %}
+    <div class="settings-group__actions">
+      {% if section.saved %}<span class="settings-group__status settings-group__status--ok" role="status"><svg class="settings-group__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12l5 5 9-10"/></svg>{{ t('settings.saved') }}</span>{% endif %}
+      {% if section.failed %}<span class="settings-group__status settings-group__status--error" role="status">{{ t('settings.not_saved') }}</span>{% endif %}
+      <button type="submit" class="button button--outline">{{ t('settings.save') }}</button>
+    </div>
+  </form>
+</section>

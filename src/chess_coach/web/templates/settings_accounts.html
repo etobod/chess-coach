@@ -1,0 +1,56 @@
+<section class="settings-group accounts" id="{{ section.id }}" aria-labelledby="{{ section.id }}-title">
+  <h2 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h2>
+  <p class="accounts__help">{{ t('accounts.help') }}</p>
+  {% if section.message %}<p class="settings-group__status settings-group__status--ok" role="status">{{ section.message }}</p>{% endif %}
+  {% if section.error %}<p class="field__error" id="accounts-error" role="alert">{{ section.error }}</p>{% endif %}
+  {% if section.accounts %}
+  <ul class="accounts__list">
+    {% for a in section.accounts %}
+    <li class="account">
+      <div class="account__text">
+        <span class="account__name">{{ a.username }} · {{ a.source_label }}</span>
+        <span class="account__meta">{{ t('accounts.games', count=a.games) }}{% if a.current %} · <strong>{{ t('accounts.current') }}</strong>{% endif %}</span>
+      </div>
+      <div class="account__actions">
+        {% if not a.current %}
+        <form method="post" action="/profile">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="next" value="/settings#{{ section.id }}">
+          <button type="submit" class="button button--small button--outline" name="profiles.current" value="{{ a.key }}">{{ t('accounts.use') }}</button>
+        </form>
+        {% endif %}
+        <form class="account__remove" method="post" action="/accounts/{{ a.id }}/remove" hx-post="/accounts/{{ a.id }}/remove" hx-target="closest section" hx-swap="outerHTML">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          {% if a.games %}
+          <label class="checks__option"><input type="checkbox" name="delete_games" value="true"><span>{{ t('accounts.delete_games') }}</span></label>
+          {% endif %}
+          <button type="submit" class="button button--small button--danger">{{ t('accounts.remove') }}</button>
+        </form>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="accounts__none">{{ t('accounts.none') }}</p>
+  {% endif %}
+  <form class="accounts__add" method="post" action="/accounts/add" hx-post="/accounts/add" hx-target="closest section" hx-swap="outerHTML" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h3 class="accounts__add-title">{{ t('accounts.add.title') }}</h3>
+    <div class="accounts__add-row">
+      <div class="field__stack">
+        <label class="field__label" for="account-source">{{ t('accounts.add.source') }}</label>
+        <select class="input input--select" id="account-source" name="source">
+          {% for s, label in section.sources %}
+          <option value="{{ s }}"{% if s == section.submitted.source %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field__stack field__stack--grow">
+        <label class="field__label" for="account-nick">{{ t('accounts.add.nick') }}</label>
+        <input class="input" id="account-nick" type="text" name="nick" value="{{ section.submitted.nick }}" autocomplete="off"{% if section.error %} aria-invalid="true" aria-describedby="accounts-error"{% endif %}>
+      </div>
+      <button type="submit" class="button button--primary">{{ t('accounts.add.submit') }}</button>
+    </div>
+    <p class="field__help">{{ t('accounts.add.contact_note') }}</p>
+  </form>
+</section>

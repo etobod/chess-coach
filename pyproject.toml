@@ -13,6 +13,11 @@ dependencies = [
     "typer",
     "platformdirs",
     "py-cpuinfo",
+    "fastapi",
+    "jinja2",
+    "uvicorn",
+    "itsdangerous",
+    "python-multipart",
 ]
 
 [project.optional-dependencies]
@@ -25,7 +30,12 @@ coach = "chess_coach.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-chess_coach = ["migrations/*.sql"]
+chess_coach = [
+    "migrations/*.sql",
+    "web/templates/**/*",
+    "web/static/**/*",
+    "locales/*.json",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

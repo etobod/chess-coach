@@ -1,0 +1,185 @@
+"""The settings page: every field of the field list, grouped, through one widget per type (B-18).
+
+A group is saved as a whole: every value is checked first and nothing is stored
+when one is refused. A secret input left empty keeps the stored value.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Callable, Mapping
+
+from chess_coach import winpct
+from chess_coach.settings import Field, Settings, SettingsError
+
+# Sections of the page, in the order of `Settings.dc.html`; a field group the list
+# does not name yet goes at the end, so a later plan's group shows without work here.
+GROUP_ORDER = ("ui", "profiles", "import", "engine", "tablebase", "thresholds", "ai", "jobs", "app")
+# Choices up to this many show as a segmented control, more as a select.
+SEGMENTED_MAX = 4
+# Choices whose labels are proper names, the same in every language.
+NAMED_CHOICES = {"ui.language": {"en": "English", "pl": "Polski"}}
+
+Translate = Callable[..., str]
+
+
+def groups(settings: Settings) -> list[str]:
+    present = []
+    for field in settings.fields.values():
+        if field.group not in present:
+            present.append(field.group)
+    known = [group for group in GROUP_ORDER if group in present]
+    return known + [group for group in present if group not in known]
+
+
+def _text(field: Field, value: Any) -> str:
+    if field.type == "float":
+        # str() keeps every digit, so saving another field never rounds this one;
+        # a whole number is shown without ".0" (a browser would show "1,0" in some locales).
+        number = float(value)
+        if number.is_integer():
+            return str(int(number))
+        return str(value)
+    return str(value)
+
+
+def _choice_label(field: Field, value: Any, t: Translate) -> str:
+    named = NAMED_CHOICES.get(field.key)
+    if named:
+        return named[str(value)]
+    return t(f"choice.{field.key}.{value}")
+
+
+def _widget(field: Field) -> str:
+    if field.key == "profiles.current":
+        return "profile"
+    return {
+        "int": "number",
+        "float": "number",
+        "bool": "toggle",
+        "str": "text",
+        "secret": "secret",
+        "multichoice": "checks",
+        "choice": "segmented" if len(field.choices) <= SEGMENTED_MAX else "select",
+    }[field.type]
+
+
+def field_view(field: Field, value: Any, t: Translate, *, error: str | None = None,
+               profile_keys: list[tuple[str, str]] = (), is_set: bool = False) -> dict[str, Any]:
+    """What the `settings_field` macro needs for one field; `value` is stored or as submitted."""
+    view: dict[str, Any] = {
+        "key": field.key,
+        "id": "set-" + field.key.replace(".", "-"),
+        "label": t(field.label),
+        "widget": _widget(field),
+        "error": error,
+    }
+    widget = view["widget"]
+    if widget == "number":
+        view.update(value=_text(field, value) if not isinstance(value, str) else value,
+                    min=None if field.minimum is None else _text(field, field.minimum),
+                    max=None if field.maximum is None else _text(field, field.maximum),
+                    step="1" if field.type == "int" else "any")
+    elif widget == "toggle":
+        view["checked"] = bool(value)
+    elif widget in ("segmented", "select"):
+        view["options"] = [{"value": str(c), "label": _choice_label(field, c, t), "selected": str(c) == str(value)}
+                           for c in field.choices]
+    elif widget == "checks":
+        chosen = {str(v) for v in value}
+        view["options"] = [{"value": str(c), "label": _choice_label(field, c, t), "selected": str(c) in chosen}
+                           for c in field.choices]
+    elif widget == "profile":
+        view["options"] = [{"value": "", "label": t("settings.profile.first"), "selected": value == ""}] + [
+            {"value": key, "label": label, "selected": key == value} for key, label in profile_keys]
+    elif widget == "secret":
+        view["is_set"] = is_set
+    else:
+        view["value"] = value
+    return view
+
+
+def win_formula() -> dict[str, str]:
+    """The fixed win% formula of D-03, shown read-only with its constant."""
+    return {"formula": "win% = 50 + 50 · (2 / (1 + e^(−k · cp)) − 1)", "constant": f"k = {winpct._K}"}
+
+
+def group_view(settings: Settings, group: str, t: Translate, *, submitted: Mapping[str, Any] | None = None,
+               errors: Mapping[str, str] | None = None, profile_keys: list[tuple[str, str]] = (),
+               saved: bool = False) -> dict[str, Any]:
+    errors = errors or {}
+    fields = []
+    for field in settings.fields.values():
+        if field.group != group:
+            continue
+        stored = settings.get(field.key)
+        value = submitted[field.key] if submitted is not None and field.key in submitted else stored
+        if field.type == "secret":
+            value = ""
+        fields.append(field_view(field, value, t, error=errors.get(field.key), profile_keys=profile_keys,
+                                 is_set=field.type == "secret" and bool(stored)))
+    view = {"name": group, "id": f"group-{group}", "title": t(f"settings.group.{group}"),
+            "fields": fields, "saved": saved, "failed": bool(errors)}
+    if group == "thresholds":
+        view["win_formula"] = win_formula()
+    return view
+
+
+def _error(field: Field, raw: Any, t: Translate) -> str:
+    """The field's error in the page's language."""
+    if field.type in ("int", "float"):
+        try:
+            number = int(str(raw).strip()) if field.type == "int" else float(str(raw).strip())
+        except ValueError:
+            return t("settings.error.whole_number" if field.type == "int" else "settings.error.number")
+        if field.type == "float" and not math.isfinite(number):
+            return t("settings.error.number")
+        return t("settings.error.range", minimum=_text(field, field.minimum), maximum=_text(field, field.maximum))
+    if field.type == "multichoice":
+        return t("settings.error.pick_one")
+    return t("settings.error.choice")
+
+
+def save_group(settings: Settings, group: str, form: Any, t: Translate,
+               valid_profiles: set[str]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Apply the posted group to `settings` (not saved): (submitted values, errors by key).
+
+    `form` is the posted form (`getlist` for multichoice). A checkbox not sent is off;
+    an empty secret is left as it is.
+    """
+    submitted: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    for field in settings.fields.values():
+        if field.group != group:
+            continue
+        key = field.key
+        if field.type == "bool":
+            value: Any = form.get(key) in ("true", "on", "1")
+            submitted[key] = value
+            settings.set(key, value)
+            continue
+        if field.type == "multichoice":
+            chosen = [str(v) for v in form.getlist(key)]
+            submitted[key] = chosen
+            try:
+                settings.set(key, chosen)
+            except SettingsError:
+                errors[key] = _error(field, chosen, t)
+            continue
+        raw = form.get(key)
+        if raw is None:
+            continue  # not on the form: left as it is
+        raw = str(raw)
+        if field.type == "secret":
+            if raw:
+                settings.set(key, raw)
+            continue
+        submitted[key] = raw
+        if key == "profiles.current" and raw and raw not in valid_profiles:
+            errors[key] = t("settings.error.choice")
+            continue
+        try:
+            settings.set_text(key, raw)
+        except SettingsError:
+            errors[key] = _error(field, raw, t)
+    return submitted, errors

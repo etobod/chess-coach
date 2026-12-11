@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ t('nav.settings') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+<div class="settings">
+  <h1 class="settings__title">{{ t('nav.settings') }}</h1>
+  <div class="settings__layout">
+    <nav class="settings__nav" aria-label="{{ t('settings.sections') }}">
+      {% for section in sections %}
+      <a class="settings__nav-item" href="#{{ section.id }}">{{ section.title }}</a>
+      {% endfor %}
+    </nav>
+    <div class="settings__groups">
+      {% for section in sections %}
+      {% if section.kind == "accounts" %}{% include "settings_accounts.html" %}{% else %}{% include "settings_group.html" %}{% endif %}
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,77 @@
+<div class="jobs__live" id="jobs-live"{% if jobs.working %} hx-get="/jobs/fragment" hx-trigger="every {{ jobs.poll_seconds }}s" hx-swap="outerHTML"{% endif %}>
+  <section class="jobs__card jobs__current{% if jobs.active %} jobs__current--running{% if jobs.active.cancelling %} jobs__current--cancelling{% endif %}{% endif %}" aria-live="polite">
+    {% if jobs.active %}
+    {% set a = jobs.active %}
+    <div class="jobs__current-head">
+      <span class="badge badge--running"><span class="badge__dot" aria-hidden="true"></span>{{ a.state_label }}</span>
+      <strong class="jobs__current-title" id="job-current-title">{{ a.title }}</strong>
+      {% if a.cancelling %}
+      <span class="jobs__cancelling">{{ t('jobs.cancelling') }}</span>
+      {% else %}
+      <form class="jobs__cancel" method="post" action="/jobs/{{ a.id }}/cancel">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button button--danger button--small">{{ t('jobs.cancel') }}</button>
+      </form>
+      {% endif %}
+    </div>
+    <div class="jobs__bar-row">
+      <progress class="jobs__bar"{% if a.total %} max="{{ a.total }}" value="{{ a.done }}"{% endif %} aria-labelledby="job-current-title"></progress>
+      {% if a.total %}<span class="jobs__count">{{ t('jobs.progress', done=a.done, total=a.total) }}</span>{% endif %}
+    </div>
+    <p class="jobs__message">{{ a.message }}</p>
+    {% else %}
+    <p class="jobs__idle">{{ t('jobs.idle') }}</p>
+    {% endif %}
+  </section>
+
+  <section class="jobs__card" aria-labelledby="jobs-queued-title">
+    <h2 class="jobs__card-title" id="jobs-queued-title">{{ t('jobs.queued') }}</h2>
+    {% if jobs.queued %}
+    <ul class="jobs__queue">
+      {% for q in jobs.queued %}
+      <li class="jobs__queue-item">
+        <span class="jobs__queue-dot" aria-hidden="true"></span>
+        <span class="jobs__queue-title">{{ q.title }}</span>
+        <span class="jobs__queue-note">{{ t('jobs.queue_next') }}</span>
+        <form method="post" action="/jobs/{{ q.id }}/cancel">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="button button--ghost button--small">{{ t('jobs.cancel') }}</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="jobs__empty">{{ t('jobs.queue_empty') }}</p>
+    {% endif %}
+  </section>
+
+  <section class="jobs__card" aria-labelledby="jobs-history-title">
+    <h2 class="jobs__card-title" id="jobs-history-title">{{ t('jobs.history') }}</h2>
+    {% if jobs.history %}
+    <table class="jobs__table" role="table" aria-labelledby="jobs-history-title">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader">{{ t('jobs.col.job') }}</th>
+          <th scope="col" role="columnheader">{{ t('jobs.col.started') }}</th>
+          <th scope="col" role="columnheader">{{ t('jobs.col.duration') }}</th>
+          <th scope="col" role="columnheader">{{ t('jobs.col.result') }}</th>
+          <th scope="col" role="columnheader">{{ t('jobs.col.status') }}</th>
+        </tr>
+      </thead>
+      <tbody role="rowgroup">
+        {% for h in jobs.history %}
+        <tr role="row">
+          <td role="cell">{{ h.title }}</td>
+          <td role="cell" class="jobs__muted">{{ h.started }}</td>
+          <td role="cell" class="jobs__mono">{{ h.duration }}</td>
+          <td role="cell" class="jobs__muted">{{ h.result }}{% if h.detail %} <span class="jobs__detail">{{ h.detail }}</span>{% endif %}{% if h.next_step %} <span class="jobs__next">{{ h.next_step }}</span>{% endif %}{% if h.detail_full %}<details class="jobs__full" id="job-{{ h.id }}-full" hx-preserve="true"><summary>{{ t('jobs.result.full') }}</summary><span class="jobs__detail">{{ h.detail_full }}</span></details>{% endif %}</td>
+          <td role="cell"><span class="status status--{{ h.state }}"><span class="status__dot" aria-hidden="true"></span>{{ h.state_label }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="jobs__empty">{{ t('jobs.history_empty') }}</p>
+    {% endif %}
+  </section>
+</div>

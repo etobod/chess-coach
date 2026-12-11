@@ -1,0 +1,56 @@
+{# One macro per field: the widget follows the field's type (settings_view._widget). #}
+{% macro settings_field(f) %}
+{% set err_id = f.id ~ '-error' %}
+{% set swatches = f.key == 'ui.board_theme' %}
+<div class="field field--{{ f.widget }}{% if f.error %} field--invalid{% endif %}" data-field="{{ f.key }}">
+  <div class="field__text">
+    {% if f.widget in ('segmented', 'checks') %}
+    <span class="field__label" id="{{ f.id }}-label">{{ f.label }}</span>
+    {% else %}
+    <label class="field__label" for="{{ f.id }}">{{ f.label }}</label>
+    {% endif %}
+    {% if f.widget == 'secret' %}
+    <span class="field__help field__state{% if f.is_set %} field__state--set{% endif %}">{{ t('settings.secret.set') if f.is_set else t('settings.secret.not_set') }}</span>
+    {% endif %}
+  </div>
+  <div class="field__control">
+    {% if f.widget == 'number' %}
+    <input class="input input--number" id="{{ f.id }}" type="number" name="{{ f.key }}" value="{{ f.value }}"{% if f.min is not none %} min="{{ f.min }}"{% endif %}{% if f.max is not none %} max="{{ f.max }}"{% endif %} step="{{ f.step }}" inputmode="decimal"{% if f.error %} aria-invalid="true" aria-describedby="{{ err_id }}"{% endif %}>
+    {% elif f.widget == 'toggle' %}
+    <input class="toggle" id="{{ f.id }}" type="checkbox" role="switch" name="{{ f.key }}" value="true"{% if f.checked %} checked{% endif %}>
+    {% elif f.widget == 'segmented' %}
+    <div class="segmented{% if swatches %} segmented--swatches{% endif %}" role="radiogroup" aria-labelledby="{{ f.id }}-label"{% if f.error %} aria-invalid="true" aria-describedby="{{ err_id }}"{% endif %}>
+      {% for o in f.options %}
+      {% if swatches %}
+      <label class="segmented__option" title="{{ o.label }}"><input type="radio" name="{{ f.key }}" value="{{ o.value }}" aria-label="{{ o.label }}"{% if o.selected %} checked{% endif %}><span class="swatch swatch--{{ o.value }}" aria-hidden="true"></span></label>
+      {% else %}
+      <label class="segmented__option"><input type="radio" name="{{ f.key }}" value="{{ o.value }}"{% if o.selected %} checked{% endif %}><span>{{ o.label }}</span></label>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% elif f.widget in ('select', 'profile') %}
+    <select class="input input--select" id="{{ f.id }}" name="{{ f.key }}"{% if f.error %} aria-invalid="true" aria-describedby="{{ err_id }}"{% endif %}>
+      {% for o in f.options %}
+      <option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>
+      {% endfor %}
+    </select>
+    {% elif f.widget == 'checks' %}
+    <div class="checks" role="group" aria-labelledby="{{ f.id }}-label"{% if f.error %} aria-describedby="{{ err_id }}"{% endif %}>
+      {% for o in f.options %}
+      <label class="checks__option"><input type="checkbox" name="{{ f.key }}" value="{{ o.value }}"{% if o.selected %} checked{% endif %}{% if f.error %} aria-invalid="true"{% endif %}><span>{{ o.label }}</span></label>
+      {% endfor %}
+    </div>
+    {% elif f.widget == 'secret' %}
+    <input class="input input--mono input--text" id="{{ f.id }}" type="password" name="{{ f.key }}" value="" autocomplete="off" placeholder="{{ t('settings.secret.placeholder') }}"{% if f.error %} aria-invalid="true" aria-describedby="{{ err_id }}"{% endif %}>
+    {% if f.is_set %}
+    <button type="button" class="button button--danger button--small" name="clear" value="{{ f.key }}" hx-post="/settings/clear/{{ f.key }}" data-action="clear-secret">{{ t('settings.secret.clear') }}</button>
+    {% endif %}
+    {% else %}
+    <input class="input input--text" id="{{ f.id }}" type="text" name="{{ f.key }}" value="{{ f.value }}"{% if f.error %} aria-invalid="true" aria-describedby="{{ err_id }}"{% endif %}>
+    {% endif %}
+  </div>
+  {% if f.error %}
+  <p class="field__error" id="{{ err_id }}" role="alert">{{ f.error }}</p>
+  {% endif %}
+</div>
+{% endmacro %}

@@ -26,9 +26,10 @@ class AccountNotFound(LookupError):
 
 
 def make_client(settings: Settings, conn: sqlite3.Connection | None,
-                transport: httpx.BaseTransport | None = None) -> PoliteClient:
+                transport: httpx.BaseTransport | None = None,
+                host_wait: float | None = None) -> PoliteClient:
     """The client every import uses; tests replace `transport`."""
-    return PoliteClient(settings, conn, transport=transport)
+    return PoliteClient(settings, conn, transport=transport, host_wait=host_wait)
 
 
 def confirm_account(source: str, username: str, client: PoliteClient) -> str:

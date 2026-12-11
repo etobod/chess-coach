@@ -203,6 +203,16 @@ FIELDS: list[Field] = [
         minimum=1,
         maximum=86400,
     ),
+    # How long an account check waits for a source a running import is using.
+    Field(
+        key="import.check_wait_seconds",
+        type="int",
+        default=15,
+        group="import",
+        label="settings.import.check_wait_seconds",
+        minimum=1,
+        maximum=600,
+    ),
     # How long one request may take before it fails.
     Field(
         key="import.request_timeout_seconds",
@@ -250,6 +260,33 @@ FIELDS: list[Field] = [
     Field(key="jobs.history_size", type="int", default=20, group="jobs", label="settings.jobs.history_size", minimum=1, maximum=500),
     # How often the idle worker looks for jobs another process queued.
     Field(key="jobs.poll_seconds", type="int", default=2, group="jobs", label="settings.jobs.poll_seconds", minimum=1, maximum=60),
+    # The look of the site; dark is the default (D-09).
+    Field(key="ui.theme", type="choice", default="dark", group="ui", label="settings.ui.theme", choices=("dark", "light")),
+    # Port of the local site on 127.0.0.1; `coach serve` takes the next free one when it is in use.
+    Field(key="ui.port", type="int", default=8765, group="ui", label="settings.ui.port", minimum=1024, maximum=65535),
+    Field(key="ui.language", type="choice", default="en", group="ui", label="settings.ui.language", choices=("en", "pl")),
+    # Board colours are CSS-variable themes of the tokens file.
+    Field(key="ui.board_theme", type="choice", default="brown", group="ui", label="settings.ui.board_theme",
+          choices=("brown", "blue", "green", "grey")),
+    Field(key="ui.piece_set", type="choice", default="cburnett", group="ui", label="settings.ui.piece_set",
+          choices=("cburnett",)),
+    Field(key="ui.coordinates", type="choice", default="inside", group="ui", label="settings.ui.coordinates",
+          choices=("inside", "outside", "off")),
+    Field(key="ui.sounds", type="bool", default=True, group="ui", label="settings.ui.sounds"),
+    # How often an open page asks for job progress while a job runs.
+    Field(key="ui.poll_seconds", type="int", default=2, group="ui", label="settings.ui.poll_seconds",
+          minimum=1, maximum=30),
+    # The Claude API key stays in the data folder (CLAUDE.md), never in the repository.
+    Field(key="ai.api_key", type="secret", default="", group="ai", label="settings.ai.api_key"),
+    Field(key="ai.model", type="str", default="claude-sonnet-4-5", group="ai", label="settings.ai.model"),
+    Field(key="ai.monthly_budget_usd", type="float", default=5.0, group="ai", label="settings.ai.monthly_budget_usd",
+          minimum=0.0, maximum=1000.0),
+    Field(key="ai.explanation_language", type="choice", default="ui", group="ai",
+          label="settings.ai.explanation_language", choices=("ui", "en", "pl")),
+    Field(key="app.first_run_done", type="bool", default=False, group="app", label="settings.app.first_run_done"),
+    Field(key="app.auto_sync_on_start", type="bool", default=True, group="app", label="settings.app.auto_sync_on_start"),
+    Field(key="app.start_with_windows", type="bool", default=False, group="app", label="settings.app.start_with_windows"),
+    Field(key="app.check_updates", type="bool", default=True, group="app", label="settings.app.check_updates"),
 ]
 
 

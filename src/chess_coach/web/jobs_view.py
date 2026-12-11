@@ -1,0 +1,132 @@
+"""What the Jobs page and the top-bar progress line show, built from the jobs table."""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from typing import Any, Callable
+
+import httpx
+
+from chess_coach import jobs, profiles
+from chess_coach.settings import Settings
+
+Translate = Callable[..., str]
+
+_URL = re.compile(r"https?://\S+")
+
+
+def _short(message: str) -> str:
+    """The worker's error text with each URL cut to its host (the full text stays in `detail_full`)."""
+
+    def host(match: re.Match) -> str:
+        try:
+            return httpx.URL(match.group(0)).host or match.group(0)
+        except httpx.InvalidURL:
+            return match.group(0)
+
+    return _URL.sub(host, message)
+
+
+def _local(text: str | None) -> dt.datetime | None:
+    """A UTC time of the jobs table (`datetime('now')`) in local time."""
+    if not text:
+        return None
+    try:
+        moment = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.timezone.utc)
+    return moment.astimezone()
+
+
+def _duration(start: str | None, end: str | None) -> str:
+    begun, ended = _local(start), _local(end)
+    if begun is None or ended is None:
+        return ""
+    seconds = max(0, int((ended - begun).total_seconds()))
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+
+def _title(job: dict[str, Any], by_id: dict[int, profiles.Profile], t: Translate) -> str:
+    if job["kind"] == "setup_engine":
+        return t("jobs.kind.setup_engine")
+    profile = by_id.get(job["params"].get("profile_id"))
+    account = (f"{profile.username} · {t(f'source.{profile.source}')}" if profile is not None
+               else t("jobs.account_gone"))
+    return t(f"jobs.kind.{job['kind']}", account=account)
+
+
+def _result(job: dict[str, Any], t: Translate) -> str:
+    if job["state"] == "failed":
+        # The worker's own error text is English and technical: it follows in `detail`.
+        return t("jobs.result.failed") if job["message"] else t("jobs.result.failed_unknown")
+    stats = job["stats"] or {}
+    if job["state"] != "done":
+        return ""
+    if job["kind"] == "sync":
+        return t("jobs.result.sync", new=stats.get("new", 0))
+    if job["kind"] == "analyze":
+        speed = stats.get("seconds_per_position")
+        if speed is None:
+            return t("jobs.result.analyze", games=stats.get("games", 0))
+        return t("jobs.result.analyze_speed", games=stats.get("games", 0), seconds=f"{speed:.2f}")
+    return t("jobs.result.setup_engine")
+
+
+def _next_step(job: dict[str, Any], t: Translate) -> str:
+    """The advice for a failed job, by its cause (`jobs.failure_cause`); older jobs without one get the general line."""
+    cause = (job["stats"] or {}).get("cause")
+    if cause not in jobs.FAILURE_CAUSES:
+        cause = "other"
+    retry = {"sync": "jobs.sync_now", "analyze": "jobs.analyze_now"}.get(job["kind"], "jobs.engine.download")
+    return t(f"jobs.next.{cause}", retry=t(retry), engine=t("jobs.engine.download"),
+             analyze=t("jobs.analyze_now"), settings=t("nav.settings"),
+             import_group=t("settings.group.import"), accounts=t("settings.group.accounts"),
+             engine_group=t("settings.group.engine"), engine_path=t("settings.engine.path"))
+
+
+def _item(job: dict[str, Any], by_id: dict[int, profiles.Profile], t: Translate) -> dict[str, Any]:
+    done, total = job["done"] or 0, job["total"] or 0
+    started = _local(job["started_at"])
+    failed_text = (job["message"] or "") if job["state"] == "failed" else ""
+    return {
+        "id": job["id"],
+        "kind": job["kind"],
+        "state": job["state"],
+        "state_label": t(f"job.state.{job['state']}"),
+        "title": _title(job, by_id, t),
+        "done": done,
+        "total": total,
+        "percent": round(100 * done / total) if total else 0,
+        # What the running job does, in the UI language (the worker's own message is English).
+        "message": t(f"jobs.running.{job['kind']}") if job["state"] == "running" else "",
+        # The worker's English error text of a failed job: short under its result, whole on request.
+        "detail": _short(failed_text),
+        "detail_full": failed_text if _short(failed_text) != failed_text else "",
+        # What the player can do about a failed job, in the UI language.
+        "next_step": _next_step(job, t) if job["state"] == "failed" else "",
+        "cancelling": bool(job.get("cancel_requested")),
+        "started": started.strftime("%Y-%m-%d %H:%M") if started else "",
+        "duration": _duration(job["started_at"], job["finished_at"]),
+        "result": _result(job, t),
+    }
+
+
+def view(settings: Settings, t: Translate) -> dict[str, Any]:
+    """The running job, the queue and the history, ready for the templates."""
+    snap = jobs.snapshot(settings=settings)
+    by_id = {p.id: p for p in profiles.list_profiles()}
+    active = None if snap["active"] is None else _item(snap["active"], by_id, t)
+    queued = [_item(job, by_id, t) for job in snap["queued"]]
+    return {
+        "active": active,
+        "queued": queued,
+        "history": [_item(job, by_id, t) for job in snap["history"]],
+        # Poll while there is work; a page with nothing to wait for stays still.
+        "working": active is not None or bool(queued),
+        "poll_seconds": settings.get("ui.poll_seconds"),
+    }
