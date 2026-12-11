@@ -424,3 +424,306 @@ def test_history_size(data_dir):
 
     assert snap["active"] is None
     assert [job["id"] for job in snap["history"]] == list(reversed(finished))[:3]
+
+
+# --------------------------------------------- plan 019 M4: the lenses job
+
+import re as _re
+from html.parser import HTMLParser as _HTMLParser
+from pathlib import Path as _Path
+
+import chess as _chess
+import chess.engine as _chess_engine
+from fastapi.testclient import TestClient as _TestClient
+
+import chess_coach as _chess_coach
+from chess_coach.settings import Settings as _Settings
+
+# API assumptions (plan 019 M4 fixes the kind `lenses`, its params `{}` and that
+# it recomputes every analysed game of every profile without the engine):
+# - games and moves are inserted by hand with the columns tests/test_lenses.py
+#   uses, plus `analyzed_at` and `analysis_engine_key`; a game's `color` is the
+#   player's colour; `mistakes` rows carry `ply`, `lens`, `category`, `severity`;
+# - with no lens matching (no clock, no tension, no captures, no engine lines,
+#   no opponent moves, no endgame, no eval) every qualifying move gets its
+#   "other" category, `other_middlegame` for a middlegame move (as in test_lenses.py);
+# - default thresholds make a 35 pp drop a blunder, 25 pp a mistake and
+#   12 pp an inaccuracy (tests/test_lenses.py);
+# - the Jobs page is `/jobs` of `create_app(data_dir)` at host 127.0.0.1:8765
+#   (tests/web/test_jobs_page.py) and lists finished jobs with their kind text
+#   `jobs.kind.lenses` and result text `jobs.result.lenses`; a placeholder in
+#   the result text is `{name}`, `%(name)s`, `%s` or `%d`.
+
+_LOCALES = _Path(_chess_coach.__file__).parent / "locales"
+_MIDDLE_W21 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 21"
+_MIDDLE_W22 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 22"
+_MIDDLE_W23 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 23"
+_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+
+def _hand_move(ply, fen, uci, win_before, win_drop, quality):
+    board = _chess.Board(fen)
+    return (ply, "white", board.san(_chess.Move.from_uci(uci)), uci, fen,
+            win_before, win_before - win_drop, win_drop, quality)
+
+
+# The player is White. Ply 1 an opening move without a drop; ply 41 a blunder
+# (35 pp), ply 43 an inaccuracy (12 pp), ply 45 a mistake (25 pp), all middlegame.
+LENSES_GAME_MOVES = [
+    _hand_move(1, _START, "e2e4", 50.0, 0.0, None),
+    _hand_move(41, _MIDDLE_W21, "g1f3", 60.0, 35.0, "blunder"),
+    _hand_move(43, _MIDDLE_W22, "b1c3", 55.0, 12.0, "inaccuracy"),
+    _hand_move(45, _MIDDLE_W23, "d2d4", 50.0, 25.0, "mistake"),
+]
+
+
+def _insert_analyzed_game(source, username, source_game_id, moves=LENSES_GAME_MOVES):
+    """A profile (made when missing) with one analysed game; returns the game id."""
+    conn = db_module.connect()
+    try:
+        row = conn.execute(
+            "SELECT id FROM profiles WHERE source = ? AND username = ?", (source, username)
+        ).fetchone()
+        if row is None:
+            profile_id = conn.execute(
+                "INSERT INTO profiles (source, username) VALUES (?, ?)", (source, username)
+            ).lastrowid
+        else:
+            profile_id = row[0]
+        game_id = conn.execute(
+            "INSERT INTO games (profile_id, source_game_id, color, result, player_rating,"
+            " opponent_rating, pgn, analyzed_at, analysis_engine_key)"
+            " VALUES (?, ?, 'white', 'loss', 1500, 1480, '', ?, 'test-engine')",
+            (profile_id, source_game_id, _now_text()),
+        ).lastrowid
+        for move in moves:
+            conn.execute(
+                "INSERT INTO moves (game_id, ply, color, san, uci, fen_before, win_before,"
+                " win_after, win_drop, quality) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (game_id, *move),
+            )
+        conn.commit()
+        return game_id
+    finally:
+        conn.close()
+
+
+def _mistake_rows(game_id):
+    conn = db_module.connect()
+    try:
+        return conn.execute(
+            "SELECT ply, lens, category, severity FROM mistakes WHERE game_id = ? ORDER BY ply",
+            (game_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def _forbid_engine(monkeypatch):
+    """Record every attempt to build an Evaluator or start a UCI engine."""
+    started = []
+
+    def no_evaluator(self, *args, **kwargs):
+        started.append("Evaluator")
+        raise AssertionError("the lenses job built an Evaluator")
+
+    def no_engine(*args, **kwargs):
+        started.append("engine")
+        raise AssertionError("the lenses job started an engine")
+
+    monkeypatch.setattr(evaluate_module.Evaluator, "__init__", no_evaluator)
+    monkeypatch.setattr(_chess_engine.SimpleEngine, "popen_uci", no_engine)
+    return started
+
+
+class _Text(_HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def _visible_text(html):
+    parser = _Text()
+    parser.feed(html)
+    parser.close()
+    return " ".join(" ".join(parser.parts).split())
+
+
+def _template_numbers(template, text):
+    """The numbers filling the template's placeholders where it occurs in `text`."""
+    placeholder = _re.compile(r"\{[^{}]*\}|%\([^)]*\)[sd]|%[sd]")
+    pieces = placeholder.split(" ".join(template.split()))
+    pattern = r"(\d+)".join(_re.escape(piece) for piece in pieces)
+    match = _re.search(pattern, text)
+    assert match is not None, f"the result text {template!r} is not on the page:\n{text}"
+    return [int(value) for value in match.groups()]
+
+
+def test_lenses_job(data_dir, monkeypatch):
+    alice_game = _insert_analyzed_game("lichess", "alice", "lens0001")
+    bob_game = _insert_analyzed_game("chesscom", "bob", "lens0002")
+    # Rows left by an earlier run with other settings: rewritten by the job.
+    conn = db_module.connect()
+    try:
+        for game_id in (alice_game, bob_game):
+            conn.execute(
+                "INSERT INTO mistakes (game_id, ply, lens, category, severity, details_json)"
+                " VALUES (?, 1, 'other', 'other_opening', 'game', '{}')",
+                (game_id,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    settings = _Settings.load()
+    settings.set("app.first_run_done", True)
+    settings.set("app.auto_sync_on_start", False)
+    settings.set("profiles.current", "lichess:alice")
+    settings.set("ui.language", "en")
+    settings.set("lenses.min_quality", "inaccuracy")
+    settings.set("thresholds.mistake_pp", 26)
+    settings.save()
+    started = _forbid_engine(monkeypatch)
+
+    job_id = jobs.queue("lenses", {})
+    jobs.run_job(job_id)
+
+    assert _job(job_id)["state"] == "done"
+    assert started == []
+    # Both profiles' games: the inaccuracy now has a row (min_quality), the 25 pp
+    # move is downgraded to an inaccuracy (mistake_pp 26), the stale row is gone.
+    expected = [
+        (41, "other", "other_middlegame", "blunder"),
+        (43, "other", "other_middlegame", "inaccuracy"),
+        (45, "other", "other_middlegame", "inaccuracy"),
+    ]
+    assert _mistake_rows(alice_game) == expected
+    assert _mistake_rows(bob_game) == expected
+    conn = db_module.connect()
+    try:
+        qualities = conn.execute(
+            "SELECT quality FROM moves WHERE ply = 45 ORDER BY game_id"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [row[0] for row in qualities] == ["inaccuracy", "inaccuracy"]
+
+    # Its texts exist in both languages.
+    for language in ("en", "pl"):
+        catalogue = json.loads((_LOCALES / f"{language}.json").read_text(encoding="utf-8"))
+        for key in ("jobs.kind.lenses", "jobs.result.lenses"):
+            assert catalogue.get(key, "").strip(), f"{key} missing in {language}.json"
+
+    # The Jobs page shows the finished job with its kind and result texts:
+    # 2 games done, 6 mistakes written.
+    from chess_coach.web.app import create_app
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    client = _TestClient(create_app(data_dir), base_url="http://127.0.0.1:8765")
+    page = client.get("/jobs")
+    assert page.status_code == 200, page.status_code
+    text = _visible_text(page.text)
+    assert "jobs.kind.lenses" not in text and "jobs.result.lenses" not in text
+    english = json.loads((_LOCALES / "en.json").read_text(encoding="utf-8"))
+    assert " ".join(english["jobs.kind.lenses"].split()) in text, text
+    numbers = _template_numbers(english["jobs.result.lenses"], text)
+    assert 6 in numbers, numbers
+    assert set(numbers) <= {2, 6}, numbers
+
+
+def test_lenses_job_skips_broken_game(data_dir, monkeypatch):
+    # Plan 019 final review: one game that cannot be read keeps its rows; the later ones are recomputed.
+    broken = _insert_analyzed_game("lichess", "alice", "lens0003")
+    good = _insert_analyzed_game("lichess", "alice", "lens0004")
+    conn = db_module.connect()
+    try:
+        conn.execute("UPDATE moves SET fen_before = 'not a fen' WHERE game_id = ?", (broken,))
+        conn.commit()
+    finally:
+        conn.close()
+    settings = _Settings.load()
+    settings.set("app.first_run_done", True)
+    settings.set("app.auto_sync_on_start", False)
+    settings.set("lenses.min_quality", "inaccuracy")
+    settings.save()
+    _forbid_engine(monkeypatch)
+
+    job_id = jobs.queue("lenses", {})
+    jobs.run_job(job_id)
+
+    job = jobs.get_many([job_id])[0]
+    assert job["state"] == "done", job
+    assert job["stats"]["failed_games"] == [broken]
+    assert job["stats"]["games"] == 1
+    assert _mistake_rows(broken) == []
+    assert len(_mistake_rows(good)) == 3
+
+
+def test_lenses_job_skips_game_with_any_error(data_dir, monkeypatch):
+    # Plan 019 final review round 2: any error of one game's stored data, not only a bad FEN,
+    # leaves the later games recomputed.
+    broken = _insert_analyzed_game("lichess", "alice", "lens0005")
+    good = _insert_analyzed_game("lichess", "alice", "lens0006")
+    settings = _Settings.load()
+    settings.set("app.first_run_done", True)
+    settings.set("app.auto_sync_on_start", False)
+    settings.set("lenses.min_quality", "inaccuracy")
+    settings.save()
+    _forbid_engine(monkeypatch)
+    real = jobs.run_lenses
+
+    def flaky(conn, game_id, settings, engine_key):
+        if game_id == broken:
+            raise KeyError("missing")
+        return real(conn, game_id, settings, engine_key)
+
+    monkeypatch.setattr(jobs, "run_lenses", flaky)
+
+    job_id = jobs.queue("lenses", {})
+    jobs.run_job(job_id)
+
+    job = jobs.get_many([job_id])[0]
+    assert job["state"] == "done", job
+    assert job["stats"]["failed_games"] == [broken]
+    assert len(_mistake_rows(good)) == 3
+
+
+def _lenses_job_with(monkeypatch, error_for):
+    settings = _Settings.load()
+    settings.set("app.first_run_done", True)
+    settings.set("app.auto_sync_on_start", False)
+    settings.save()
+    _forbid_engine(monkeypatch)
+    real = jobs.run_lenses
+
+    def flaky(conn, game_id, settings, engine_key):
+        error = error_for(game_id)
+        if error is not None:
+            raise error
+        return real(conn, game_id, settings, engine_key)
+
+    monkeypatch.setattr(jobs, "run_lenses", flaky)
+    job_id = jobs.queue("lenses", {})
+    jobs.run_job(job_id)
+    return jobs.get_many([job_id])[0]
+
+
+def test_lenses_job_fails_on_database_error(data_dir, monkeypatch):
+    # Plan 019 final review round 4: a database error is not one game's fault; the job fails.
+    first = _insert_analyzed_game("lichess", "alice", "lens0007")
+    _insert_analyzed_game("lichess", "alice", "lens0008")
+    job = _lenses_job_with(
+        monkeypatch, lambda game_id: sqlite3.OperationalError("database is locked") if game_id == first else None)
+    assert job["state"] == "failed", job
+    assert "database is locked" in job["message"]
+
+
+def test_lenses_job_fails_when_every_game_fails(data_dir, monkeypatch):
+    # Plan 019 final review round 4: every game failing is a broken recompute, not "done".
+    _insert_analyzed_game("lichess", "alice", "lens0009")
+    _insert_analyzed_game("lichess", "alice", "lens0010")
+    job = _lenses_job_with(monkeypatch, lambda game_id: TypeError("lens bug"))
+    assert job["state"] == "failed", job

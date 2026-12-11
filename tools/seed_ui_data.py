@@ -29,6 +29,8 @@ GAMES = (
      "player_rating": 1500, "opponent_rating": 1460, "termination": "resign"},
     {"file": "mate_game.pgn", "played_at": "2026-11-21T18:00:00Z", "eco": "C23", "opening": "Bishop's Opening",
      "player_rating": 1508, "opponent_rating": 1622, "termination": "mate"},
+    {"file": "black_blunder_game.pgn", "played_at": "2026-11-22T18:00:00Z", "eco": "C50", "opening": "Italian Game",
+     "player_rating": 1504, "opponent_rating": 1480, "termination": "resign"},
 )
 
 

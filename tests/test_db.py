@@ -90,3 +90,53 @@ def test_game_unique(data_dir):
         assert count == 1
     finally:
         conn.close()
+
+
+def _migrations_until(tmp_path, last):
+    """A migrations folder holding the project's migrations up to number `last`."""
+    folder = tmp_path / f"migrations_{last}"
+    folder.mkdir()
+    for path in sorted(DEFAULT_MIGRATIONS.glob("*.sql")):
+        if int(path.name.split("_", 1)[0]) <= last:
+            shutil.copy(path, folder / path.name)
+    return folder
+
+
+def _lenses_jobs(conn):
+    return conn.execute("SELECT state, params_json FROM jobs WHERE kind = 'lenses'").fetchall()
+
+
+def test_lenses_job_migration(tmp_path, data_dir):
+    # A database at 0006 with one analysed and one unanalysed game.
+    old = db.connect(migrations_dir=_migrations_until(tmp_path, 6))
+    try:
+        old.execute("INSERT INTO profiles (id, source, username, created_at) VALUES (1, 'lichess', 'alice', '2026-01-01')")
+        for number, analyzed in ((1, "2026-12-01T00:00:00Z"), (2, None)):
+            old.execute(
+                "INSERT INTO games (profile_id, source_game_id, played_at, color, result, pgn, analyzed_at)"
+                " VALUES (1, ?, '2026-11-01T00:00:00Z', 'white', 'win', '', ?)",
+                (f"g{number}", analyzed),
+            )
+        old.commit()
+    finally:
+        old.close()
+
+    upgraded = db.connect()
+    try:
+        assert [tuple(row) for row in _lenses_jobs(upgraded)] == [("queued", "{}")]
+        upgraded.execute("INSERT INTO jobs (kind) VALUES ('lenses')")
+        with pytest.raises(sqlite3.IntegrityError):
+            upgraded.execute("INSERT INTO jobs (kind) VALUES ('unknown_kind')")
+        # The other kinds still pass the rebuilt CHECK.
+        for kind in ("sync", "analyze", "setup_engine"):
+            upgraded.execute("INSERT INTO jobs (kind) VALUES (?)", (kind,))
+    finally:
+        upgraded.close()
+
+    fresh_dir = tmp_path / "fresh"
+    fresh_dir.mkdir()
+    fresh = db.connect(fresh_dir / "fresh.sqlite3")
+    try:
+        assert _lenses_jobs(fresh) == []
+    finally:
+        fresh.close()

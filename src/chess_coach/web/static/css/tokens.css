@@ -48,7 +48,7 @@
 
   /* Results */
   --cc-win: #85b94f;
-  --cc-loss: #ec6a6a;
+  --cc-loss: #f28080;            /* 4.5:1 on --cc-blunder-soft over --cc-surface */
   --cc-draw: #a6a29c;
 
   /* Board */

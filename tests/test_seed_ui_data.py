@@ -32,11 +32,21 @@ def test_seed(tmp_path):
 
     first = _run(folder)
     assert first.returncode == 0, first.stderr
-    assert first.stdout.strip().splitlines()[-1] == "seeded 2 games"
+    assert first.stdout.strip().splitlines()[-1] == "seeded 3 games"
     assert not (folder / "leftover.txt").exists()
 
     games, blunders, lines = _state(folder)
-    assert len(games) == 2
+    assert len(games) == 3
+    # The third game, the player as Black, has its own entry and a categorised mistake.
+    conn = sqlite3.connect(folder / "coach.sqlite3")
+    try:
+        third = conn.execute(
+            "SELECT id, played_at, eco, opening_name FROM games WHERE played_at LIKE '2026-11-22%'").fetchall()
+        assert len(third) == 1
+        assert third[0][2:] == ("C50", "Italian Game")
+        assert conn.execute("SELECT COUNT(*) FROM mistakes WHERE game_id = ?", (third[0][0],)).fetchone()[0] >= 1
+    finally:
+        conn.close()
     assert any(analysed for _, analysed in games)
     assert blunders >= 1
     assert lines >= 1

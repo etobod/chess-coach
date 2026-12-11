@@ -52,8 +52,9 @@ def _duration(start: str | None, end: str | None) -> str:
 
 
 def _title(job: dict[str, Any], by_id: dict[int, profiles.Profile], t: Translate) -> str:
-    if job["kind"] == "setup_engine":
-        return t("jobs.kind.setup_engine")
+    if job["kind"] in ("setup_engine", "lenses"):
+        # Not tied to one account.
+        return t(f"jobs.kind.{job['kind']}")
     profile = by_id.get(job["params"].get("profile_id"))
     account = (f"{profile.username} · {t(f'source.{profile.source}')}" if profile is not None
                else t("jobs.account_gone"))
@@ -74,6 +75,8 @@ def _result(job: dict[str, Any], t: Translate) -> str:
         if speed is None:
             return t("jobs.result.analyze", games=stats.get("games", 0))
         return t("jobs.result.analyze_speed", games=stats.get("games", 0), seconds=f"{speed:.2f}")
+    if job["kind"] == "lenses":
+        return t("jobs.result.lenses", games=stats.get("games", 0), mistakes=stats.get("mistakes", 0))
     return t("jobs.result.setup_engine")
 
 
@@ -82,7 +85,8 @@ def _next_step(job: dict[str, Any], t: Translate) -> str:
     cause = (job["stats"] or {}).get("cause")
     if cause not in jobs.FAILURE_CAUSES:
         cause = "other"
-    retry = {"sync": "jobs.sync_now", "analyze": "jobs.analyze_now"}.get(job["kind"], "jobs.engine.download")
+    retry = {"sync": "jobs.sync_now", "analyze": "jobs.analyze_now",
+             "lenses": "jobs.lenses_now"}.get(job["kind"], "jobs.engine.download")
     return t(f"jobs.next.{cause}", retry=t(retry), engine=t("jobs.engine.download"),
              analyze=t("jobs.analyze_now"), settings=t("nav.settings"),
              import_group=t("settings.group.import"), accounts=t("settings.group.accounts"),

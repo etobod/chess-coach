@@ -39,3 +39,21 @@ def test_settings_labels_translated():
     labels = {field.label for field in FIELDS}
     assert sorted(labels - set(english)) == []
     assert sorted(labels - set(polish)) == []
+
+
+def test_dictionary_texts():
+    from chess_coach.lenses import dictionary
+    from chess_coach.web.settings_view import NAMED_CHOICES
+
+    english, polish = _catalogue("en"), _catalogue("pl")
+    assert dictionary.CATEGORIES, "the mistake dictionary is empty"
+    needed = {f"category.{key}" for key in dictionary.CATEGORIES}
+    needed |= {f"lens.{lens}" for lens in set(dictionary.CATEGORIES.values())}
+    needed |= {f"settings.group.{field.group}" for field in FIELDS}
+    needed |= {f"choice.{field.key}.{value}" for field in FIELDS
+               if field.type in ("choice", "multichoice") and field.key not in NAMED_CHOICES
+               for value in field.choices}
+    assert "settings.group.lenses" in needed
+    assert "choice.lenses.min_quality.mistake" in needed
+    assert sorted(needed - set(english)) == []
+    assert sorted(needed - set(polish)) == []

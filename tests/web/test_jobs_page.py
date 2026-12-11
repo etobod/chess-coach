@@ -475,3 +475,26 @@ def test_auto_sync_on_start(data_dir, tmp_path, monkeypatch):
     with TestClient(create_app(other), base_url=BASE_URL):
         rows = _jobs_rows()
     assert rows == []
+
+
+def test_recompute_categories_button(data_dir, monkeypatch):
+    # Plan 019 final review: a failed `lenses` job is rerun from the page, not a terminal.
+    _no_network(monkeypatch)
+    _settings(app__auto_sync_on_start=False)
+    _add_profile("lichess", "alice")
+    _settings(app__auto_sync_on_start=False, profiles__current="lichess:alice")
+    failed = _insert_job("lenses", {}, "failed", finished=True)
+    client = _client(data_dir)
+    page = client.get("/jobs")
+    assert page.status_code == 200, page.status_code
+    t = i18n.translator(Settings.load().get("ui.language"))
+    assert _form_text(page.text, "/jobs/lenses") == t("jobs.lenses_now")
+    advice = t("jobs.next.other", retry=t("jobs.lenses_now"))
+    assert advice in page.text.replace("&#34;", '"').replace("&quot;", '"')
+    assert t("jobs.engine.download") not in advice
+
+    _press(client, page.text, "lenses")
+    _press(client, page.text, "lenses")
+
+    queued = [row for row in _jobs_rows() if row[1] == "lenses" and row[0] != failed]
+    assert [(row[2], row[3]) for row in queued] == [({}, "queued")]

@@ -9,10 +9,11 @@ from typing import Any, Callable, Optional
 import httpx
 import typer
 
-from chess_coach import __version__, db, jobs, paths, profiles
+from chess_coach import __version__, db, i18n, jobs, paths, profiles
 from chess_coach import sync as sync_module
 from chess_coach.engine.evaluate import EngineMissing
 from chess_coach.engine.setup import find_engine
+from chess_coach.lenses import report as lens_report
 from chess_coach.settings import Settings, SettingsError
 from chess_coach.sources.common import ContactMissing
 from chess_coach.sources.http import HttpError, RateLimited
@@ -86,10 +87,13 @@ def settings_set(key: str, value: str) -> None:
     """Change one setting and save it."""
     settings = _load()
     try:
+        before = jobs.lenses_values(settings)
         settings.set_text(key, value)
         settings.save()
     except SettingsError as error:
         _fail(error)
+    # A changed threshold or lenses setting recomputes the mistake categories (no engine).
+    jobs.queue_lenses_if_changed(before, settings)
 
 
 def _missing(fields: Any) -> str:
@@ -180,6 +184,70 @@ def _progress_line(label: str) -> Callable[[int, int, Optional[str]], None]:
 
 def _end_progress_line() -> None:
     typer.echo("", err=True)
+
+
+@app.command("lenses")
+def lenses() -> None:
+    """Recompute the mistake categories of every analysed game with the current settings; no engine."""
+    job_id, created = jobs.queue_new("lenses", {})
+    try:
+        job = jobs.run_job(job_id, on_progress=_progress_line("lenses"), withdraw_if_busy=created)
+    except jobs.JobBusy as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(1)
+    finally:
+        _end_progress_line()
+    if job["state"] != "done":
+        typer.echo(f"error: {job['message']}", err=True)
+        raise typer.Exit(1)
+    stats = job["stats"]
+    typer.echo(f"games {stats['games']}, mistakes {stats['mistakes']}")
+    if stats.get("failed_games"):
+        typer.echo(f"{len(stats['failed_games'])} game(s) could not be categorised and keep their old categories",
+                   err=True)
+
+
+@app.command("report")
+def report_command(
+    last: Optional[int] = typer.Option(None, "--last", min=1, help="The newest N analysed games (default: lenses.report_games)."),
+    out: Optional[Path] = typer.Option(None, "--out", help="Write the Markdown report to this file instead of printing it."),
+) -> None:
+    """A Markdown report of the current profile's last analysed games."""
+    settings = _load()
+    t = i18n.translator(settings.get("ui.language"))
+    count = last if last is not None else int(settings.get("lenses.report_games"))
+    # A settings change only queued a recompute (`coach settings set`); without the app's
+    # worker nothing runs it, so the report runs it first rather than show old categories.
+    for job_id in jobs.queued_ids("lenses"):
+        try:
+            job = jobs.run_job(job_id)
+        except jobs.JobBusy:
+            typer.echo("the mistake categories are being recomputed elsewhere; the report may show old ones",
+                       err=True)
+            break
+        if job["state"] != "done":
+            typer.echo(f"the mistake categories could not be recomputed ({job['message']}); "
+                       "the report shows old ones", err=True)
+        elif job["stats"].get("failed_games"):
+            typer.echo(f"{len(job['stats']['failed_games'])} game(s) could not be categorised "
+                       "and keep their old categories", err=True)
+        break
+    conn = db.connect()
+    try:
+        profile = profiles.current(settings.get("profiles.current"), profiles.list_profiles(conn))
+        if profile is None:
+            text = f"# {t('report.title')}\n\n{t('report.no_games')}\n"
+        else:
+            text = lens_report.render(conn, profile.id, settings, count, t)
+    finally:
+        conn.close()
+    if out is None:
+        # As UTF-8 bytes: a pipe or file on Windows has a code page without "−" (U+2212),
+        # and the console takes UTF-8 bytes too.
+        typer.echo(text.encode("utf-8"))
+    else:
+        out.write_text(text, encoding="utf-8")
+        typer.echo(str(out))
 
 
 @app.command("setup")

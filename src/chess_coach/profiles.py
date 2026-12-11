@@ -97,3 +97,16 @@ def remove_profile(profile_id: int, delete_games: bool, conn: sqlite3.Connection
     finally:
         if own:
             conn.close()
+
+
+def key(profile: Profile) -> str:
+    """The value of the `profiles.current` setting for a profile."""
+    return f"{profile.source}:{profile.username}"
+
+
+def current(chosen: str, known: list[Profile]) -> Profile | None:
+    """The account the user works with: the one named by `chosen` (`profiles.current`), else the first, else None."""
+    for profile in known:
+        if key(profile) == chosen:
+            return profile
+    return known[0] if known else None

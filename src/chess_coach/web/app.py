@@ -68,7 +68,7 @@ def _session_secret(folder: Path) -> str:
 
 def profile_key(profile: profiles.Profile) -> str:
     """The value of `profiles.current` for a profile."""
-    return f"{profile.source}:{profile.username}"
+    return profiles.key(profile)
 
 
 def csrf_token(request: Request) -> str:
@@ -123,11 +123,7 @@ def _known_profiles() -> list[profiles.Profile]:
 
 def _current_profile(settings: Settings, known: list[profiles.Profile]) -> profiles.Profile | None:
     """The account the pages show: `profiles.current`, else the first one, else None."""
-    chosen = settings.get("profiles.current")
-    for profile in known:
-        if profile_key(profile) == chosen:
-            return profile
-    return known[0] if known else None
+    return profiles.current(settings.get("profiles.current"), known)
 
 
 @contextlib.asynccontextmanager
@@ -331,6 +327,7 @@ def create_app(
         if group not in settings_view.groups(settings):
             return PlainTextResponse("Not Found", status_code=404)
         before = (settings.get("ui.theme"), settings.get("ui.language"))
+        lenses_before = jobs.lenses_values(settings)
         t = i18n.translator(settings.get("ui.language"))
         form = await request.form()
         choices = profile_choices()
@@ -340,6 +337,8 @@ def create_app(
                                                profile_keys=choices)
             return group_response(request, settings, section)
         settings.save()
+        # Changed thresholds or lenses settings recompute the mistake categories (no engine).
+        jobs.queue_lenses_if_changed(lenses_before, settings)
         t = i18n.translator(settings.get("ui.language"))
         section = settings_view.group_view(settings, group, t, profile_keys=choices, saved=True)
         changed_look = before != (settings.get("ui.theme"), settings.get("ui.language"))
@@ -632,6 +631,12 @@ def create_app(
     @app.post("/jobs/analyze")
     def analyze_now(request: Request) -> Response:
         return queue_for_profile("analyze")
+
+    @app.post("/jobs/lenses")
+    def recompute_lenses(request: Request) -> Response:
+        # Every analysed game of every account, without the engine; a queued one is reused.
+        jobs.queue_new("lenses", {})
+        return RedirectResponse("/jobs", status_code=303)
 
     @app.post("/jobs/engine")
     def setup_engine(request: Request) -> Response:

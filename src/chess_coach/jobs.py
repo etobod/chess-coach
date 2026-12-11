@@ -24,6 +24,7 @@ from chess_coach.analysis import analyze_pending
 import httpx
 
 from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
+from chess_coach.lenses.run import run_lenses
 from chess_coach.engine.setup import EngineAssetMissing, EngineDownloadError, install_stockfish
 from chess_coach.settings import Settings
 from chess_coach.sources.common import ContactMissing
@@ -32,7 +33,7 @@ from chess_coach.sync import AccountNotFound, sync_profile
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("sync", "analyze", "setup_engine")
+KINDS = ("sync", "analyze", "setup_engine", "lenses")
 FINISHED = ("done", "failed", "cancelled")
 COLUMNS = (
     "id", "kind", "params_json", "state", "done", "total", "message", "stats_json",
@@ -198,8 +199,11 @@ def queue_new(
     conn = conn if conn is not None else db_module.connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
+        # A running `lenses` job read the settings when it was claimed: a change during the run
+        # needs a second run, so only a queued one is the same work.
+        states = "('queued')" if kind == "lenses" else "('queued', 'running')"
         for job_id, params_json in conn.execute(
-            "SELECT id, params_json FROM jobs WHERE kind = ? AND state IN ('queued', 'running')"
+            f"SELECT id, params_json FROM jobs WHERE kind = ? AND state IN {states}"
             " AND cancel_requested = 0 ORDER BY id",
             (kind,),
         ).fetchall():
@@ -220,6 +224,35 @@ def queue_new(
     if wake is not None:
         wake.set()
     return job_id, True
+
+
+# Settings groups whose change alters the mistake categories without the engine.
+LENSES_GROUPS = ("thresholds", "lenses")
+
+
+def lenses_values(settings: Settings) -> dict[str, Any]:
+    """The values of the settings the lenses read: a change of any of them queues a `lenses` job."""
+    return {key: settings.get(key) for key, field in settings.fields.items() if field.group in LENSES_GROUPS}
+
+
+def queue_lenses_if_changed(before: dict[str, Any], settings: Settings,
+                            conn: sqlite3.Connection | None = None) -> int | None:
+    """Queue a `lenses` job when a lenses setting differs from `before`; the job id, or None."""
+    if lenses_values(settings) == before:
+        return None
+    return queue("lenses", {}, conn)
+
+
+def queued_ids(kind: str, conn: sqlite3.Connection | None = None) -> list[int]:
+    """The ids of the queued jobs of `kind`, oldest first."""
+    own = conn is None
+    conn = conn if conn is not None else db_module.connect()
+    try:
+        return [row[0] for row in conn.execute(
+            "SELECT id FROM jobs WHERE kind = ? AND state = 'queued' AND cancel_requested = 0 ORDER BY id", (kind,))]
+    finally:
+        if own:
+            conn.close()
 
 
 def cancel(job_id: int, conn: sqlite3.Connection | None = None) -> None:
@@ -371,7 +404,38 @@ def _run_setup_engine(params: dict, conn: sqlite3.Connection, settings: Settings
     return {"path": str(path)}
 
 
+def _run_lenses(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
+    """Recompute the categories of every analysed game of every profile; no engine."""
+    # The caller loaded `settings` before claiming the job, while it was still queued and so
+    # still absorbing new saves (`queue_new`): read them again now that it runs.
+    settings = Settings.load()
+    games = conn.execute(
+        "SELECT id, analysis_engine_key FROM games WHERE analyzed_at IS NOT NULL ORDER BY id"
+    ).fetchall()
+    progress(0, len(games), None)
+    written = 0
+    failed: list[int] = []
+    for index, (game_id, engine_key) in enumerate(games, start=1):
+        try:
+            written += run_lenses(conn, game_id, settings, engine_key)
+        except sqlite3.Error:
+            # Not about this game's data (a locked database, say): the whole job fails and
+            # keeps its cause, rather than end "done" having changed nothing.
+            raise
+        except Exception:
+            # A game whose stored data cannot be read (a bad FEN, a missing key) must not keep
+            # every later game on its old categories; it keeps its own.
+            logger.exception("lenses: game %s could not be categorised", game_id)
+            failed.append(game_id)
+        progress(index, len(games), None)
+    if games and len(failed) == len(games):
+        # Every game failing is a fault of the recompute (a lens bug), not of the games.
+        raise RuntimeError(f"no game could be categorised ({len(failed)} failed); see the log")
+    return {"games": len(games) - len(failed), "mistakes": written, "failed_games": failed}
+
+
 RUNNERS: dict[str, Callable[[dict, sqlite3.Connection, Settings, Progress], dict]] = {
+    "lenses": _run_lenses,
     "analyze": _run_analyze,
     "sync": _run_sync,
     "setup_engine": _run_setup_engine,

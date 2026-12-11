@@ -1,0 +1,11 @@
+[Event "Rated rapid game"]
+[Site "https://lichess.org/blund002"]
+[Date "2026.11.22"]
+[White "zed"]
+[Black "alice"]
+[Result "1-0"]
+[Variant "Standard"]
+[TimeControl "600+5"]
+[Termination "Normal"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bc4 Qg5 4. Nxg5 1-0

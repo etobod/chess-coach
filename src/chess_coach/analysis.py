@@ -18,6 +18,7 @@ import chess
 from chess_coach import db as db_module
 from chess_coach import winpct
 from chess_coach.engine.evaluate import EngineFailed, Evaluation, Evaluator
+from chess_coach.lenses.run import run_lenses
 from chess_coach.settings import Settings
 from chess_coach.sync import make_client
 
@@ -90,6 +91,8 @@ def analyze_game(
             if quality is not None:
                 counts[quality] += 1
             before = after
+    # Categories before `analyzed_at`, so a game is never marked analysed without them.
+    run_lenses(db, game_id, settings, evaluator.engine_key)
     db.execute(
         "UPDATE games SET analyzed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), analysis_engine_key = ?"
         " WHERE id = ?",

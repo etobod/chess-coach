@@ -17,6 +17,10 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="button button--outline">{{ t('jobs.analyze_now') }}</button>
       </form>
+      <form method="post" action="/jobs/lenses">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button button--ghost">{{ t('jobs.lenses_now') }}</button>
+      </form>
       {% endif %}
       <form method="post" action="/jobs/engine">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

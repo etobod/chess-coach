@@ -1,11 +1,15 @@
 """Plan 007 M4: the settings page (criteria K1, K2, K3, K5)."""
 
 import json
+import os
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 
 from fastapi.testclient import TestClient
+from typer.testing import CliRunner
 
 from chess_coach import db
+from chess_coach.cli import app as cli_app
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
 
@@ -397,3 +401,104 @@ def test_all_fields_rendered(data_dir):
         ):
             in_main.add(name)
     assert sorted(field.key for field in FIELDS if field.key not in in_main) == []
+
+
+# ------------------------------------------- plan 019 M4 K1: the lenses job
+
+# API assumptions (plan 019 M4 fixes the job kind `lenses` with params `{}`,
+# the `jobs` table of migration 0005 and the dedup rule, not the code that queues):
+# - a queued job is a `jobs` row of kind `lenses` whose `params_json` is `{}`;
+# - "while it runs" is the row in state `running`, held by this live process.
+
+
+def _lenses_jobs():
+    """Every `lenses` job as (id, params dict, state), in id order."""
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, params_json, state FROM jobs WHERE kind = 'lenses' ORDER BY id"
+        ).fetchall()
+    finally:
+        conn.close()
+    return [(row[0], json.loads(row[1]) if row[1] else {}, row[2]) for row in rows]
+
+
+def _set_job_state(job_id, state):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    conn = db.connect()
+    try:
+        if state == "running":
+            conn.execute(
+                "UPDATE jobs SET state = 'running', owner_pid = ?, started_at = ?,"
+                " heartbeat_at = ? WHERE id = ?",
+                (os.getpid(), now, now, job_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE jobs SET state = ?, finished_at = ? WHERE id = ?", (state, now, job_id)
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _value_on_page(html, key):
+    elements = _tree(html)
+    return elements[_control(elements, key)]["attrs"].get("value")
+
+
+def test_thresholds_save_queues_lenses(data_dir):
+    _add_profile("chesscom", "alice")
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+    assert page.status_code == 200
+    assert _lenses_jobs() == []
+
+    # Saved unchanged: no job.
+    unchanged = _save_group(
+        client, page.text, "thresholds.blunder_pp", _value_on_page(page.text, "thresholds.blunder_pp")
+    )
+    assert unchanged.status_code in (200, 303), unchanged.status_code
+    assert _lenses_jobs() == []
+
+    # Saved with a changed value: one job, with params {}.
+    page = client.get(SETTINGS_URL)
+    changed = _save_group(client, page.text, "thresholds.blunder_pp", "25")
+    assert changed.status_code in (200, 303), changed.status_code
+    assert Settings.load().get("thresholds.blunder_pp") == 25
+    queued = _lenses_jobs()
+    assert len(queued) == 1, queued
+    first_id, params, state = queued[0]
+    assert params == {}
+    assert state == "queued"
+
+    # Changed again while that job is still queued: no second job.
+    page = client.get(SETTINGS_URL)
+    again = _save_group(client, page.text, "thresholds.blunder_pp", "26")
+    assert again.status_code in (200, 303), again.status_code
+    assert Settings.load().get("thresholds.blunder_pp") == 26
+    assert [job[0] for job in _lenses_jobs()] == [first_id]
+
+    # Changed again while that job runs: a second job is queued.
+    _set_job_state(first_id, "running")
+    page = client.get(SETTINGS_URL)
+    during_run = _save_group(client, page.text, "thresholds.blunder_pp", "27")
+    assert during_run.status_code in (200, 303), during_run.status_code
+    assert Settings.load().get("thresholds.blunder_pp") == 27
+    jobs_now = _lenses_jobs()
+    assert len(jobs_now) == 2, jobs_now
+    assert jobs_now[0][0] == first_id
+    assert jobs_now[1][1] == {}
+    assert jobs_now[1][2] == "queued"
+
+    # `coach settings set` with a thresholds key queues one too.
+    for job_id, _params, _state in jobs_now:
+        _set_job_state(job_id, "done")
+    assert Settings.load().get("thresholds.fast_move_seconds") != 8
+    result = CliRunner().invoke(cli_app, ["settings", "set", "thresholds.fast_move_seconds", "8"])
+    assert result.exit_code == 0, result.output
+    assert Settings.load().get("thresholds.fast_move_seconds") == 8
+    after_cli = _lenses_jobs()
+    assert len(after_cli) == 3, after_cli
+    assert after_cli[2][1] == {}
+    assert after_cli[2][2] == "queued"

@@ -88,6 +88,9 @@ code {
   padding: 0;
   /* No overflow: hidden: clip-path already hides the text, and the UI check reads hidden overflow as cut-off text. */
   clip-path: inset(50%);
+  /* Paint containment keeps the nowrap text from widening the page's scroll area,
+     which clip-path alone does not. */
+  contain: paint;
   white-space: nowrap;
   border: 0;
 }

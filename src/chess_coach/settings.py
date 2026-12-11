@@ -150,6 +150,36 @@ FIELDS: list[Field] = [
         group="thresholds",
         label="settings.thresholds.endgame_no_queens",
     ),
+    # The lowest move quality of the player's that gets a mistake category.
+    Field(key="lenses.min_quality", type="choice", default="mistake", group="lenses",
+          label="settings.lenses.min_quality", choices=("inaccuracy", "mistake", "blunder")),
+    Field(key="lenses.threat_pv_plies", type="int", default=4, group="lenses",
+          label="settings.lenses.threat_pv_plies", minimum=1, maximum=20),
+    Field(key="lenses.threat_material_pawns", type="int", default=2, group="lenses",
+          label="settings.lenses.threat_material_pawns", minimum=1, maximum=39),
+    Field(key="lenses.opponent_min_quality", type="choice", default="mistake", group="lenses",
+          label="settings.lenses.opponent_min_quality", choices=("inaccuracy", "mistake", "blunder")),
+    Field(key="lenses.own_chance_share", type="float", default=0.5, group="lenses",
+          label="settings.lenses.own_chance_share", minimum=0, maximum=10),
+    Field(key="lenses.passive_king_moves", type="int", default=4, group="lenses",
+          label="settings.lenses.passive_king_moves", minimum=1, maximum=50),
+    # Rating cost of a category: the mistake's position is "winning" above band_win_pct and
+    # "losing" below band_loss_pct of win chance; cost_k is the Elo K of one decided game.
+    Field(key="lenses.band_win_pct", type="int", default=70, group="lenses",
+          label="settings.lenses.band_win_pct", minimum=0, maximum=100),
+    Field(key="lenses.band_loss_pct", type="int", default=30, group="lenses",
+          label="settings.lenses.band_loss_pct", minimum=0, maximum=100),
+    Field(key="lenses.cost_k", type="int", default=20, group="lenses",
+          label="settings.lenses.cost_k", minimum=1, maximum=100),
+    # `coach report`: how many of the newest analysed games it covers by default.
+    Field(key="lenses.report_games", type="int", default=20, group="lenses",
+          label="settings.lenses.report_games", minimum=1, maximum=10000),
+    # Time pressure: the clock is below time_pressure_pct % of the starting time plus
+    # time_pressure_increments increments.
+    Field(key="lenses.time_pressure_pct", type="int", default=10, group="lenses",
+          label="settings.lenses.time_pressure_pct", minimum=0, maximum=100),
+    Field(key="lenses.time_pressure_increments", type="int", default=10, group="lenses",
+          label="settings.lenses.time_pressure_increments", minimum=0, maximum=100),
     # The profile the UI shows, as `<source>:<nick>`; empty = the first profile.
     Field(key="profiles.current", type="str", default="", group="profiles", label="settings.profiles.current"),
     # Contact sent in the User-Agent of every request to chess.com and Lichess.

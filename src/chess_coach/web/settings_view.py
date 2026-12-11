@@ -14,7 +14,7 @@ from chess_coach.settings import Field, Settings, SettingsError
 
 # Sections of the page, in the order of `Settings.dc.html`; a field group the list
 # does not name yet goes at the end, so a later plan's group shows without work here.
-GROUP_ORDER = ("ui", "profiles", "import", "engine", "tablebase", "thresholds", "ai", "jobs", "app")
+GROUP_ORDER = ("ui", "profiles", "import", "engine", "tablebase", "thresholds", "lenses", "ai", "jobs", "app")
 # Choices up to this many show as a segmented control, more as a select.
 SEGMENTED_MAX = 4
 # Choices whose labels are proper names, the same in every language.
