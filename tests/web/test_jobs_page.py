@@ -543,3 +543,60 @@ def test_explain_result_line(data_dir, monkeypatch):
     advice = t("jobs.next.ai_auth", settings=t("nav.settings"), ai_group=t("settings.group.ai"))
     assert advice in html
     assert t("jobs.engine.download") not in advice and t("settings.group.ai") in advice
+
+
+# ------------------------------------------- plan 029 M6 (K5): notes reviewed
+
+# Assumptions for M6 K5 (kept in one place): an explain job's `stats_json`
+# carries `reviewed` (plan 029 M6); the "N notes reviewed" text is checked for
+# structure, never for its wording: the same job shown with `reviewed` 0 and
+# then with `reviewed` 5 differs only by visible text that holds the number 5,
+# while the plan 025 result line stays. The job's times are fixed, so nothing
+# else on the page changes between the two requests.
+
+
+def _visible_words(html):
+    """The words of the page's text, scripts, styles and templates removed."""
+    text = re.sub(r"<(script|style|template)\b.*?</\1>", " ", html, flags=re.S | re.I)
+    return _unescaped(re.sub(r"<[^>]*>", " ", text)).split()
+
+
+def test_explain_reviewed_line(data_dir, monkeypatch):
+    import difflib
+
+    _no_network(monkeypatch)
+    _settings(app__auto_sync_on_start=False)
+    _add_profile("lichess", "alice")
+    _settings(app__auto_sync_on_start=False, profiles__current="lichess:alice")
+    stats = {"written": 3, "reviewed": 0, "failed_check": 0, "refused": 0, "errors": 0,
+             "cost_usd": 0.0312, "stopped": None}
+    job_id = _insert_job("explain", {}, "done", finished=True)
+    conn = db.connect()
+    try:
+        conn.execute(
+            "UPDATE jobs SET created_at = ?, started_at = ?, heartbeat_at = ?, finished_at = ? WHERE id = ?",
+            ("2026-12-01 10:00:00", "2026-12-01 10:00:00", "2026-12-01 10:01:00", "2026-12-01 10:01:00", job_id))
+        conn.commit()
+    finally:
+        conn.close()
+    client = _client(data_dir)
+    t = i18n.translator(Settings.load().get("ui.language"))
+    result_line = t("jobs.result.explain", written=3, cost="0.03")
+
+    _set_stats(job_id, stats)
+    none_page = client.get("/jobs")
+    assert none_page.status_code == 200, none_page.status_code
+    assert result_line in _unescaped(none_page.text)
+
+    _set_stats(job_id, {**stats, "reviewed": 5})
+    some_page = client.get("/jobs")
+    assert some_page.status_code == 200, some_page.status_code
+    assert result_line in _unescaped(some_page.text)
+
+    before = _visible_words(none_page.text)
+    after = _visible_words(some_page.text)
+    matcher = difflib.SequenceMatcher(a=before, b=after, autojunk=False)
+    added = [word for tag, _i1, _i2, j1, j2 in matcher.get_opcodes() if tag in ("insert", "replace")
+             for word in after[j1:j2]]
+    assert added, "the page reads the same with 5 notes reviewed as with none"
+    assert any("5" in word for word in added), added

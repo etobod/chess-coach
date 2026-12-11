@@ -1,4 +1,4 @@
-"""Game page (plan 017 M3, K1-K3; M4, K2-K3; M5, K3-K4; M6, K2, K4; plan 025 M5, K1-K3)."""
+"""Game page (plan 017 M3, K1-K3; M4, K2-K3; M5, K3-K4; M6, K2, K4; plan 025 M5, K1-K3; plan 029 M4, K1-K3)."""
 
 import json
 import re
@@ -852,6 +852,17 @@ def _within(node, name, value=None):
     return [n for n in node.walk() if name in n.attrs and (value is None or n.attrs[name] == value)]
 
 
+def _outside_review(node, name):
+    """Like `_within`, but skipping each note's coach review (`data-note-review`), which has its own
+    category chip and Claude mark (plan 029 M6)."""
+    if "data-note-review" in node.attrs:
+        return []
+    found = [node] if name in node.attrs else []
+    for child in node.children:
+        found += _outside_review(child, name)
+    return found
+
+
 def _move_card(html, ply):
     cards = _within(_tree(html), "data-move-card", str(ply))
     assert len(cards) == 1, (ply, len(cards), "cards for this ply")
@@ -930,7 +941,7 @@ def _status_card(html, ply):
     facts = _within(card, "data-engine-facts", str(ply))
     assert facts, (ply, "no engine facts in the card")
     assert all(_texts(facts)), (ply, "empty engine facts")
-    assert _within(card, "data-claude-mark") == [], (ply, "a Claude mark without an ok text")
+    assert _outside_review(card, "data-claude-mark") == [], (ply, "a Claude mark without an ok text")
     assert [t for t in _texts(_within(card, "data-explanation-text")) if t] == [], (ply, "an explanation text shown")
     statuses = _within(card, "data-explanation-status")
     texts = _texts(statuses)
@@ -953,11 +964,11 @@ def test_explanation_card(data_dir):
     # The stored text, whole.
     assert _texts(_within(card, "data-explanation-text")) == [_norm([ok["text"]])], _norm(card.parts)
     # The category chip: the rule category and its name.
-    chips = _within(card, "data-category")
+    chips = _outside_review(card, "data-category")
     assert [chip.attrs["data-category"] for chip in chips] == [ok["category"]], [c.attrs for c in chips]
     assert _texts(chips) == [i18n.t(f"category.{ok['category']}", language)], _texts(chips)
     # The "Explained by Claude" mark.
-    marks = _within(card, "data-claude-mark")
+    marks = _outside_review(card, "data-claude-mark")
     assert marks, "no Claude mark on the card of the explained move"
     assert any(_texts(marks)), "the Claude mark has no text"
 
@@ -1022,3 +1033,298 @@ def test_failed_check_hidden(data_dir):
 
     # The fact-check status and the declined status read differently.
     assert seen["failed_check"] != seen["refused"], seen
+
+
+# ------------------------- plan 029 M4 (K1-K3): key moments and note boxes
+
+# Markup assumptions for plan 029 M4 (the milestone names the list and the
+# form after the mockup, not their markup), kept in one place:
+# - the "Key moments" list is the one element carrying `data-key-moments`;
+#   each of its entries is an <a> inside it, in the order shown, whose `href`
+#   has the query `ply=<n>` (n being `moves.ply`) and either no path or the
+#   path `/games/<id>`;
+# - a note form is a <form> whose `action` or `hx-post` has the path
+#   `/games/<id>/notes/<n>` (plan 029 M2's route), holding a <textarea
+#   name="text"> whose content is the stored note (empty when none);
+# - the key moments a page must show are those of
+#   `notes.game_key_moments(conn, game_id, settings)` (plan 029 M2), each a
+#   mapping with a `ply` key; a note is stored with
+#   `notes.save_note(conn, game_id, ply, text, settings)`.
+
+_NOTE_ACTION = re.compile(r"^/games/(\d+)/notes/(\d+)/?$")
+
+
+def _key_moment_plies(game_id):
+    from chess_coach import db, notes
+
+    conn = db.connect()
+    try:
+        moments = notes.game_key_moments(conn, game_id, Settings.load())
+    finally:
+        conn.close()
+    return sorted(moment["ply"] for moment in moments)
+
+
+def _save_note(game_id, ply, text):
+    from chess_coach import db, notes
+
+    conn = db.connect()
+    try:
+        notes.save_note(conn, game_id, ply, text, Settings.load())
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _key_moment_links(root):
+    """The hrefs of the links in the key moments list(s), in page order, and the number of lists."""
+    lists = _within(root, "data-key-moments")
+    hrefs = [node.attrs.get("href", "") for lst in lists for node in lst.walk() if node.tag == "a"]
+    return lists, hrefs
+
+
+def _note_forms(root, game_id):
+    """{ply: [form node, ...]} for every note form of this game."""
+    forms = {}
+    for node in root.walk():
+        if node.tag != "form":
+            continue
+        for attr in ("action", "hx-post"):
+            match = _NOTE_ACTION.match(urlsplit(node.attrs.get(attr, "")).path)
+            if match and int(match.group(1)) == game_id:
+                forms.setdefault(int(match.group(2)), []).append(node)
+                break
+    return forms
+
+
+def _boxes(form):
+    return [node for node in form.walk() if node.tag == "textarea" and node.attrs.get("name") == "text"]
+
+
+def _game_with_key_moments():
+    """The first seeded game with key moments (the seed's blunders of games 1 and 2 are the opponent's)."""
+    from chess_coach import db
+
+    conn = db.connect()
+    try:
+        ids = [row[0] for row in conn.execute("SELECT id FROM games WHERE analyzed_at IS NOT NULL ORDER BY id")]
+    finally:
+        conn.close()
+    return next((game_id for game_id in ids if _key_moment_plies(game_id)), ids[0] if ids else None)
+
+
+def test_key_moments_list(data_dir):
+    from urllib.parse import parse_qs
+
+    _seed(data_dir)
+    game_id = _game_with_key_moments()
+    plies = _key_moment_plies(game_id)
+    assert plies, "the seeded analysed game has no key moments"
+
+    response = _client(data_dir).get(f"/games/{game_id}")
+
+    assert response.status_code == 200, response.status_code
+    root = _tree(response.text)
+
+    # One list, one link per key moment, in ply order, each to `?ply=` of its move.
+    lists, hrefs = _key_moment_links(root)
+    assert len(lists) == 1, (len(lists), "key moments lists")
+    linked = []
+    for href in hrefs:
+        parts = urlsplit(href)
+        assert parts.path in ("", f"/games/{game_id}"), href
+        ply = parse_qs(parts.query).get("ply")
+        assert ply is not None and len(ply) == 1, href
+        linked.append(int(ply[0]))
+    assert linked == plies, (linked, plies)
+
+    # A note form, with its text box, on each key moment.
+    forms = _note_forms(root, game_id)
+    for ply in plies:
+        assert ply in forms, (ply, sorted(forms))
+        assert any(_boxes(form) for form in forms[ply]), (ply, "a note form without a text box")
+
+
+def test_note_shown(data_dir):
+    _seed(data_dir)
+    game_id = _game_with_key_moments()
+    plies = _key_moment_plies(game_id)
+    assert plies, "the seeded analysed game has no key moments"
+    ply = plies[-1]
+    text = "Push the queenside pawns and open the c file"
+    _save_note(game_id, ply, text)
+
+    def box_texts():
+        response = _client(data_dir).get(f"/games/{game_id}?ply={ply}")
+        assert response.status_code == 200, response.status_code
+        forms = _note_forms(_tree(response.text), game_id)
+        assert ply in forms, (ply, sorted(forms))
+        return [_norm(box.parts) for form in forms[ply] for box in _boxes(form)]
+
+    # The stored note in its box, on its move.
+    assert text in box_texts(), box_texts()
+
+    # After a settings change the ply is no longer a key moment; the note still shows.
+    _set(notes__key_moments=0)
+    assert ply not in _key_moment_plies(game_id), "the ply is still a key moment"
+    assert text in box_texts(), box_texts()
+
+
+def test_no_key_moments_unanalysed(data_dir):
+    _seed(data_dir)
+    game_id = _add_unanalysed_game(data_dir)
+
+    response = _client(data_dir).get(f"/games/{game_id}")
+
+    assert response.status_code == 200, response.status_code
+    root = _tree(response.text)
+    assert _within(root, "data-key-moments") == [], "a key moments list on an unanalysed game"
+    assert _note_forms(root, game_id) == {}, sorted(_note_forms(root, game_id))
+    assert [n for n in root.walk() if n.tag == "textarea" and n.attrs.get("name") == "text"] == [], \
+        "a note box on an unanalysed game"
+
+
+# ------------------------- plan 029 M6 (K4): the coach review under the note
+
+# Markup assumptions for plan 029 M6 (the milestone names the review's parts,
+# not their markup), kept in one place:
+# - the review block of a note is the one element carrying
+#   `data-note-review="<n>"`, n being the note's ply;
+# - inside it: the plan category chip carries `data-category="<key>"` and its
+#   text is `i18n.t("category.<key>", <ui.language>)`; the agreement chip
+#   carries `data-agrees="true"` or `data-agrees="false"` and has some text;
+#   the review text is the element carrying `data-review-text`; the
+#   "Explained by Claude" mark carries `data-claude-mark`;
+# - a status line inside it carries `data-review-status="<s>"`, s being
+#   `no_key`, `budget`, `pending`, `not_key_moment`, `failed_check` or
+#   `refused`, and has some text (the wording is not checked).
+# The seeded profile (`tools/seed_ui_data.py`, plan 029 M6) holds one note and
+# one `ok` review of it under its current hash. The test changes that row's
+# category, agreement, status and text, which leave the hash as it is, and
+# never the settings that enter the hash before it deletes the row.
+
+HIDDEN_REVIEW = "Hidden review text 9c2e must never reach the page"
+
+
+def _seeded_review():
+    from chess_coach import db
+
+    conn = db.connect()
+    try:
+        row = conn.execute(
+            "SELECT r.id, r.game_id, r.ply, r.text FROM note_reviews r"
+            " JOIN notes n ON n.game_id = r.game_id AND n.ply = r.ply"
+            " WHERE r.status = 'ok' ORDER BY r.id LIMIT 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None, "the seed holds no ok review of a stored note"
+    review_id, game_id, ply, text = row
+    assert text, "the seeded ok review has no text"
+    return {"id": review_id, "game_id": game_id, "ply": ply, "text": text}
+
+
+def _update_review(review_id, **columns):
+    from chess_coach import db
+
+    conn = db.connect()
+    try:
+        for name, value in columns.items():
+            conn.execute(f"UPDATE note_reviews SET {name} = ? WHERE id = ?", (value, review_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _review_block(html, ply):
+    blocks = _within(_tree(html), "data-note-review", str(ply))
+    assert len(blocks) == 1, (ply, len(blocks), "review blocks for this note")
+    return blocks[0]
+
+
+def _review_status(html, ply):
+    """Checks a review block without a usable review; returns (status values, status text)."""
+    block = _review_block(html, ply)
+    assert _within(block, "data-claude-mark") == [], (ply, "a Claude mark without an ok review")
+    assert [t for t in _texts(_within(block, "data-review-text")) if t] == [], (ply, "a review text shown")
+    statuses = _within(block, "data-review-status")
+    texts = _texts(statuses)
+    assert all(texts), (ply, "an empty status line")
+    return [node.attrs["data-review-status"] for node in statuses], " ".join(texts)
+
+
+def test_note_review_shown(data_dir):
+    from chess_coach import db, i18n
+
+    _seed(data_dir)
+    _set(ai__api_key="sk-test", ai__monthly_budget_usd=100.0)
+    review = _seeded_review()
+    language = Settings.load().get("ui.language")
+    url = f"/games/{review['game_id']}?ply={review['ply']}"
+
+    def page():
+        response = _client(data_dir).get(url)
+        assert response.status_code == 200, response.status_code
+        return response.text
+
+    # An ok review that agrees: category, agreement chip, text and the Claude mark.
+    _update_review(review["id"], category="aimless_plan", agrees=1)
+    block = _review_block(page(), review["ply"])
+    chips = _within(block, "data-category")
+    assert [chip.attrs["data-category"] for chip in chips] == ["aimless_plan"], [c.attrs for c in chips]
+    assert _texts(chips) == [i18n.t("category.aimless_plan", language)], _texts(chips)
+    agrees = _within(block, "data-agrees")
+    assert [node.attrs["data-agrees"].lower() for node in agrees] == ["true"], [n.attrs for n in agrees]
+    agree_text = _texts(agrees)
+    assert all(agree_text), "an empty agreement chip"
+    assert _texts(_within(block, "data-review-text")) == [_norm([review["text"]])], _norm(block.parts)
+    marks = _within(block, "data-claude-mark")
+    assert marks and any(_texts(marks)), "no Claude mark on the ok review"
+    assert _within(block, "data-review-status") == [], "a status line next to an ok review"
+
+    # The same review differing from the engine: the other chip.
+    _update_review(review["id"], category="ignoring_opponent_plan", agrees=0)
+    block = _review_block(page(), review["ply"])
+    agrees = _within(block, "data-agrees")
+    assert [node.attrs["data-agrees"].lower() for node in agrees] == ["false"], [n.attrs for n in agrees]
+    assert all(_texts(agrees)) and _texts(agrees) != agree_text, (_texts(agrees), agree_text)
+    assert [c.attrs["data-category"] for c in _within(block, "data-category")] == ["ignoring_opponent_plan"]
+
+    seen = {}
+
+    # A failed check or a refusal: its status, and the stored text nowhere on the page.
+    for status in ("failed_check", "refused"):
+        _update_review(review["id"], status=status, text=HIDDEN_REVIEW)
+        html = page()
+        assert HIDDEN_REVIEW not in html, status
+        statuses, seen[status] = _review_status(html, review["ply"])
+        assert statuses == [status], (status, statuses)
+
+    # No review row at all.
+    conn = db.connect()
+    try:
+        conn.execute("DELETE FROM note_reviews")
+        conn.commit()
+    finally:
+        conn.close()
+
+    _set(ai__api_key="")
+    statuses, seen["no_key"] = _review_status(page(), review["ply"])
+    assert statuses == ["no_key"], statuses
+
+    _set(ai__api_key="sk-test")
+    statuses, seen["pending"] = _review_status(page(), review["ply"])
+    assert statuses == ["pending"], statuses
+
+    _use_up_budget()
+    statuses, seen["budget"] = _review_status(page(), review["ply"])
+    assert statuses == ["budget"], statuses
+
+    # Budget again, but the ply is no longer a key moment.
+    _set(ai__monthly_budget_usd=100.0, notes__key_moments=0)
+    assert review["ply"] not in _key_moment_plies(review["game_id"]), "the ply is still a key moment"
+    statuses, seen["not_key_moment"] = _review_status(page(), review["ply"])
+    assert statuses == ["not_key_moment"], statuses
+
+    # Each status reads differently.
+    assert len(set(seen.values())) == 6, seen

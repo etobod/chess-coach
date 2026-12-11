@@ -277,6 +277,26 @@ def test_openings_settings(data_dir):
     assert _values(_load())["openings.exits_shown"] == 7
 
 
+def test_notes_settings(data_dir):
+    """Plan 029 M1 K5: the notes settings, their defaults, group and ranges."""
+    settings = _load()
+    expected = {"notes.key_moments": (3, 0, 10), "notes.min_swing_pct": (10, 1, 100),
+                "notes.max_chars": (500, 50, 5000)}
+    for key, (default, low, high) in expected.items():
+        assert _values(settings)[key] == default, key
+        assert settings.field(key).group == "notes", key
+        for bad in (low - 1, high + 1, str(default), 2.5, True):
+            with pytest.raises(SettingsError):
+                settings.set(key, bad)
+        with pytest.raises(SettingsError):
+            settings.set_text(key, "many")
+        assert _values(settings)[key] == default, key
+        settings.set(key, low)
+        settings.set(key, high)
+    settings.save()
+    assert _values(_load())["notes.max_chars"] == 5000
+
+
 def test_ai_model_choice(data_dir):
     """Plan 025 M1 K2: a model id not in the list reads as the default, a listed id as is."""
     data_dir.mkdir(parents=True, exist_ok=True)

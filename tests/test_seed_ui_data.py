@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -130,3 +131,81 @@ def test_seed_spend(tmp_path, monkeypatch):
         assert conn.execute("SELECT status FROM explanations").fetchall() == [("ok",)]
     finally:
         conn.close()
+
+
+def test_seed_note(tmp_path, monkeypatch):
+    """Plan 029 M4 K5: one note, on game 3 ply 6 (its largest-swing key moment), shown on /games/3?ply=6."""
+    folder = tmp_path / "ui-game"
+    result = _run(folder)
+    assert result.returncode == 0, result.stderr
+
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    from html import unescape
+
+    from fastapi.testclient import TestClient
+
+    from chess_coach import db, notes
+    from chess_coach.settings import Settings
+    from chess_coach.web.app import create_app
+
+    settings = Settings.load()
+    conn = db.connect()
+    try:
+        stored = conn.execute("SELECT game_id, ply, text FROM notes").fetchall()
+        assert len(stored) == 1, stored
+        game_id, ply, text = stored[0]
+        assert (game_id, ply) == (3, 6)
+        assert text.strip()
+        moments = notes.game_key_moments(conn, game_id, settings)
+        swings = [moment for moment in moments if moment["win_drop"] is not None]
+        assert swings, moments
+        assert max(swings, key=lambda moment: moment["win_drop"])["ply"] == ply
+    finally:
+        conn.close()
+
+    page = TestClient(create_app(folder), base_url="http://127.0.0.1:8765").get("/games/3?ply=6")
+    assert page.status_code == 200, page.status_code
+    box = re.search(rf'<textarea[^>]*id="note-{ply}-text"[^>]*>([^<]*)</textarea>', page.text)
+    assert box is not None, "no note box on the move"
+    assert unescape(box.group(1)) == text
+
+
+def test_seed_review(tmp_path, monkeypatch):
+    """Plan 029 M6 K6: the seeded note has one ok review under its real hash, shown on /games/3?ply=6."""
+    folder = tmp_path / "ui-game"
+    result = _run(folder)
+    assert result.returncode == 0, result.stderr
+
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    from html import unescape
+
+    from fastapi.testclient import TestClient
+
+    from chess_coach import db, notes
+    from chess_coach.ai import explain, review
+    from chess_coach.lenses.facts import build_facts
+    from chess_coach.settings import Settings
+    from chess_coach.web.app import create_app
+
+    settings = Settings.load()
+    conn = db.connect()
+    try:
+        rows = conn.execute("SELECT game_id, ply, input_hash, status, text FROM note_reviews").fetchall()
+        assert len(rows) == 1, rows
+        game_id, ply, key, status, text = rows[0]
+        assert (game_id, ply, status) == (3, 6, "ok")
+        note = notes.notes_of(conn, game_id)[ply]
+        engine_key = conn.execute("SELECT analysis_engine_key FROM games WHERE id = ?", (game_id,)).fetchone()[0]
+        facts = build_facts(conn, game_id, settings, engine_key)
+        facts_of_note = review.dossier(facts, ply, note, settings)
+        assert key == explain.input_hash(facts_of_note, review.PROMPT_VERSION, settings.get("ai.model"),
+                                         explain.language(settings))
+        assert review.check(text, facts_of_note, explain.language(settings)) == []
+    finally:
+        conn.close()
+
+    page = TestClient(create_app(folder), base_url="http://127.0.0.1:8765").get("/games/3?ply=6")
+    assert page.status_code == 200, page.status_code
+    block = re.search(rf'data-note-review="{ply}".*?data-review-text[^>]*>(.*?)</', page.text, re.DOTALL)
+    assert block is not None, "no review text under the note"
+    assert unescape(block.group(1)).strip() == text

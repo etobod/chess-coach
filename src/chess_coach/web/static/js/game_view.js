@@ -191,6 +191,9 @@ function start(root) {
     const badge = root.querySelector("[data-preview]")
     const facts = Array.from(root.querySelectorAll("[data-engine-facts][data-step]"))
     const factsNone = root.querySelector("[data-facts-none]")
+    // A key moment's own note section (a move without a badge): shown only on its position.
+    const momentSections = Array.from(root.querySelectorAll("[data-moment-section][data-step]"))
+    const momentsList = root.querySelector("[data-key-moments]")
     const analysed = Boolean(graph)
 
     // Keys, toggles, the shortcuts list and the words read out.
@@ -345,6 +348,7 @@ function start(root) {
             shown = shown || mine
         }
         if (factsNone) factsNone.hidden = shown
+        for (const section of momentSections) section.hidden = Number(section.dataset.step) !== index
         drawLines()
     }
 
@@ -520,6 +524,16 @@ function start(root) {
     for (const hit of hits) {
         hit.addEventListener("click", () => show(Logic.select(Number(hit.dataset.step), count)))
     }
+    // Key moments: a click jumps the board there without a reload; the link still works without JavaScript.
+    if (momentsList) {
+        momentsList.addEventListener("click", (event) => {
+            if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+            const result = Logic.moment(event.target.closest("a"), count)
+            if (!result) return
+            if (result.prevent) event.preventDefault()
+            show(result.index)
+        })
+    }
 
     // Engine lines: pointing at a line shows it played out; pointing at one of its moves stops there.
     if (linesList) {
@@ -547,6 +561,16 @@ function start(root) {
     mark()
     panels()
 }
+
+// htmx 2 swaps no 4xx answer by default; a refused note (400) brings its box back with the typed text
+// and the message, so it is swapped like a saved one.
+document.addEventListener("htmx:beforeSwap", (event) => {
+    const source = event.detail.elt
+    if (event.detail.xhr.status === 400 && source && source.closest && source.closest("[data-note]")) {
+        event.detail.shouldSwap = true
+        event.detail.isError = false
+    }
+})
 
 const root = document.querySelector("[data-game]")
 if (root && window.GameViewLogic) {

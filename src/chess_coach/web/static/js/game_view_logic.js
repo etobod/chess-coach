@@ -93,6 +93,14 @@ var GameViewLogic = (function () {
       return TOGGLES[key] ? { action: TOGGLES[key] } : null;
     },
 
+    // A click on `link`: a key-moment link jumps the board; anything else is left alone (null).
+    // The link carries its ply in `data-moment-ply`; the board shows the position after it, never past the end.
+    moment: function (link, count) {
+      var raw = link ? link.getAttribute("data-moment-ply") : null;
+      if (raw === null || !/^\d+$/.test(raw)) return null;
+      return { action: "go", index: clamp(parseInt(raw, 10), count), prevent: true };
+    },
+
     // The sound of a step from position `from` to `to`: "capture", "move" or null.
     // Only a step forward sounds, with the move it lands on; SAN marks every capture (en passant too) with "x".
     sound: function (plies, from, to, on) {

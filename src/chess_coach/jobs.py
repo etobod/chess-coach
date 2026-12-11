@@ -20,7 +20,8 @@ import threading
 from typing import Any, Callable
 
 from chess_coach import db as db_module
-from chess_coach.ai import explain, spend
+from chess_coach import notes
+from chess_coach.ai import explain, review, spend
 from chess_coach.ai.client import AiError, ClaudeClient
 from chess_coach.analysis import analyze_pending
 import httpx
@@ -28,6 +29,7 @@ import httpx
 from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
 from chess_coach.lenses import dictionary
 from chess_coach.lenses.facts import build_facts
+from chess_coach.lenses.key_moments import key_moments
 from chess_coach.lenses.run import run_lenses
 from chess_coach.engine.setup import EngineAssetMissing, EngineDownloadError, install_stockfish
 from chess_coach.settings import Settings
@@ -247,8 +249,9 @@ def queue_lenses_if_changed(before: dict[str, Any], settings: Settings,
     return queue("lenses", {}, conn)
 
 
-# Settings outside the `ai` group that change an explanation's input hash.
-EXPLAIN_KEYS = ("ui.language",)
+# Settings outside the `ai` group that change an explanation's or a note review's input hash: the
+# language, and every `notes.*` setting (each can change a review's key moment kind or trend).
+EXPLAIN_KEYS = ("ui.language", "notes.key_moments", "notes.min_swing_pct", "notes.max_chars", "notes.trend_plies")
 
 
 def explain_values(settings: Settings) -> dict[str, Any]:
@@ -487,8 +490,22 @@ def _explain_rows(conn: sqlite3.Connection) -> list[tuple]:
     ).fetchall()
 
 
+def _waiting_notes(conn: sqlite3.Connection, settings: Settings) -> list[tuple[int, int]]:
+    """The (game, ply) of the stored notes of analysed games with no review for the current prompt version,
+    model and language written at or after the note's last edit; key moments are not checked here."""
+    return [tuple(row) for row in conn.execute(
+        "SELECT n.game_id, n.ply FROM notes n JOIN games g ON g.id = n.game_id"
+        " WHERE g.analyzed_at IS NOT NULL AND g.analysis_engine_key IS NOT NULL"
+        " AND NOT EXISTS (SELECT 1 FROM note_reviews r WHERE r.game_id = n.game_id AND r.ply = n.ply"
+        " AND r.prompt_version = ? AND r.model = ? AND r.language = ? AND r.created_at >= n.updated_at)"
+        " ORDER BY g.played_at DESC, g.id DESC, n.ply",
+        (review.PROMPT_VERSION, settings.get("ai.model"), explain.language(settings)),
+    ).fetchall()]
+
+
 def explain_waiting(conn: sqlite3.Connection, settings: Settings) -> bool:
-    """Whether a badged mistake has no stored explanation for the current prompt version, model and language."""
+    """Whether a badged mistake has no stored explanation for the current prompt version, model and language,
+    or a note on a key moment has no current review."""
     badges = ", ".join("?" for _ in dictionary.QUALITY_ORDER)
     row = conn.execute(
         "SELECT 1 FROM mistakes m JOIN games g ON g.id = m.game_id"
@@ -498,7 +515,18 @@ def explain_waiting(conn: sqlite3.Connection, settings: Settings) -> bool:
         " AND e.prompt_version = ? AND e.model = ? AND e.language = ?) LIMIT 1",
         (*dictionary.QUALITY_ORDER, explain.PROMPT_VERSION, settings.get("ai.model"), explain.language(settings)),
     ).fetchone()
-    return row is not None
+    if row is not None:
+        return True
+    # Only the few games with a waiting note get their facts read, for their key moments.
+    plies_of: dict[int, set[int]] = {}
+    for game_id, ply in _waiting_notes(conn, settings):
+        plies_of.setdefault(game_id, set()).add(ply)
+    return any(plies & set(_key_moment_plies(conn, game_id, settings)) for game_id, plies in plies_of.items())
+
+
+def _key_moment_plies(conn: sqlite3.Connection, game_id: int, settings: Settings) -> dict[int, str]:
+    """The current key moments of an analysed game, `{ply: kind}`."""
+    return {moment["ply"]: moment["kind"] for moment in notes.game_key_moments(conn, game_id, settings)}
 
 
 def queue_explain_on_start(conn: sqlite3.Connection | None = None) -> int | None:
@@ -521,10 +549,24 @@ def queue_explain_on_start(conn: sqlite3.Connection | None = None) -> int | None
     return queue_explain()
 
 
+def _review_rows(conn: sqlite3.Connection) -> list[tuple]:
+    """The stored notes of analysed games, `(game_id, ply, text, engine_key)`, newest game first, then by ply."""
+    return conn.execute(
+        "SELECT n.game_id, n.ply, n.text, g.analysis_engine_key FROM notes n JOIN games g ON g.id = n.game_id"
+        " WHERE g.analyzed_at IS NOT NULL AND g.analysis_engine_key IS NOT NULL"
+        " ORDER BY g.played_at DESC, g.id DESC, n.ply"
+    ).fetchall()
+
+
 def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
-    """Explain the badged mistakes that have no explanation yet, within the run's cap and the month's budget."""
-    stats: dict[str, Any] = {"written": 0, "failed_check": 0, "refused": 0, "errors": 0, "cost_usd": 0.0,
-                             "stopped": None}
+    """Review the notes, then explain the badged mistakes, that have nothing stored for their current input yet,
+    within the run's cap and the month's budget.
+
+    A note is reviewed only on a current key moment (D-10); the notes come first, since a note just saved is
+    what queued the job.
+    """
+    stats: dict[str, Any] = {"written": 0, "reviewed": 0, "failed_check": 0, "refused": 0, "errors": 0,
+                             "cost_usd": 0.0, "stopped": None}
     # The caller loaded `settings` before claiming the job, while it was still queued and so
     # still absorbing new saves (`queue_new`): read them again now that it runs.
     settings = Settings.load()
@@ -534,20 +576,43 @@ def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, pro
     language = explain.language(settings)
     model = settings.get("ai.model")
     cap = int(settings.get("ai.explain_per_run"))
-    rows = _explain_rows(conn)
-    progress(0, min(len(rows), cap), None)
     client = ClaudeClient(settings)
     first_usage = conn.execute("SELECT COALESCE(MAX(id), 0) FROM ai_usage").fetchone()[0]
     facts_of: dict[int, Any] = {}
-    asked = 0
-    for row in rows:
-        game_id, engine_key = row[1], row[7]
+
+    def facts(game_id: int, engine_key: str) -> Any:
         if game_id not in facts_of:
             facts_of[game_id] = build_facts(conn, game_id, settings, engine_key)
-        facts, mistake = facts_of[game_id], explain.mistake(row[:7])
-        key = explain.input_hash(explain.dossier(facts, mistake["ply"], mistake), explain.PROMPT_VERSION, model,
+        return facts_of[game_id]
+
+    # Each task: (game, ply, whether its current input is stored, the call that asks and stores, its outcome).
+    tasks: list[tuple[int, int, Callable[[], bool], Callable[[], dict], str]] = []
+    for game_id, ply, text, engine_key in _review_rows(conn):
+        game_facts = facts(game_id, engine_key)
+        if ply not in {moment["ply"] for moment in key_moments(game_facts, settings)}:
+            continue
+        key = explain.input_hash(review.dossier(game_facts, ply, text, settings), review.PROMPT_VERSION, model,
                                  language)
-        if conn.execute("SELECT 1 FROM explanations WHERE input_hash = ?", (key,)).fetchone() is not None:
+        tasks.append((game_id, ply,
+                      lambda key=key: review.stored(conn, key) is not None,
+                      lambda game_facts=game_facts, ply=ply, text=text: review.review_one(
+                          conn, client, settings, game_facts, ply, text, language),
+                      "reviewed"))
+    for row in _explain_rows(conn):
+        game_facts, mistake = facts(row[1], row[7]), explain.mistake(row[:7])
+        key = explain.input_hash(explain.dossier(game_facts, mistake["ply"], mistake), explain.PROMPT_VERSION,
+                                 model, language)
+        tasks.append((row[1], mistake["ply"],
+                      lambda key=key: conn.execute(
+                          "SELECT 1 FROM explanations WHERE input_hash = ?", (key,)).fetchone() is not None,
+                      lambda game_facts=game_facts, mistake=mistake: explain.explain_one(
+                          conn, client, settings, game_facts, mistake, language),
+                      "written"))
+
+    progress(0, min(len(tasks), cap), None)
+    asked = 0
+    for game_id, ply, done, ask, written in tasks:
+        if done():
             continue
         if asked >= cap:
             stats["stopped"] = "cap"
@@ -557,22 +622,22 @@ def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, pro
             break
         asked += 1
         try:
-            stored = explain.explain_one(conn, client, settings, facts, mistake, language)
+            stored = ask()
         except AiError as error:
             if error.cause in ("rate_limit", "network"):
                 # The rest waits for the next run.
                 stats["stopped"] = "network"
                 break
             if error.cause in ("bad_request", "other"):
-                logger.warning("explain: game %s ply %s: %s", game_id, mistake["ply"], error)
+                logger.warning("explain: game %s ply %s: %s", game_id, ply, error)
                 stats["errors"] += 1
             else:
                 raise
         else:
             # `ok`, `failed_check` or `refused`.
-            outcome = "written" if stored.get("status") == "ok" else str(stored.get("status"))
+            outcome = written if stored.get("status") == "ok" else str(stored.get("status"))
             stats[outcome] = stats.get(outcome, 0) + 1
-        progress(asked, min(len(rows), cap), None)
+        progress(asked, min(len(tasks), cap), None)
     spent = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM ai_usage WHERE id > ?", (first_usage,)).fetchone()
     stats["cost_usd"] = round(float(spent[0]), 6)
     return stats

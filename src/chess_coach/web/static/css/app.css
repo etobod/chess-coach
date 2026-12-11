@@ -2254,7 +2254,7 @@ code {
 
 /* ---------- Game page ---------- */
 
-/* Narrow: one column, board first, then the moves, then the card.
+/* Narrow: one column, board first, then the key moments that drive it, then the moves, then the card.
    From 48rem the scoresheet sits beside the board; from 72rem the card takes a left column
    (media queries cannot read a custom property). */
 .game {
@@ -2266,6 +2266,7 @@ code {
   grid-template-areas:
     "back"
     "stage"
+    "moments"
     "moves"
     "info";
   gap: var(--cc-space-3) var(--cc-space-4);
@@ -2853,6 +2854,8 @@ code {
 .game__side {
   grid-area: moves;
   min-width: 0;
+  /* its width, not the viewport's, decides how the facts and the note review lay out */
+  container: side / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--cc-space-3);
@@ -3032,7 +3035,7 @@ code {
 
 .facts--blunder .facts__quality {
   background: var(--cc-blunder-soft);
-  color: var(--cc-blunder);
+  color: var(--cc-blunder-text);
 }
 
 .facts__list {
@@ -3061,7 +3064,9 @@ code {
 }
 
 .facts__span {
+  display: inline-block;
   color: var(--cc-text-muted);
+  white-space: nowrap;
 }
 
 .facts__fast {
@@ -3143,7 +3148,7 @@ code {
 }
 
 .facts--blunder .facts__move-glyph {
-  color: var(--cc-blunder);
+  color: var(--cc-blunder-text);
 }
 
 .facts__text {
@@ -3268,7 +3273,7 @@ code {
 }
 
 .moves__move--blunder .moves__badge {
-  color: var(--cc-blunder);
+  color: var(--cc-blunder-text);
 }
 
 .moves__none {
@@ -3278,6 +3283,10 @@ code {
 }
 
 /* Game card and the player's errors */
+.game__moments {
+  grid-area: moments;
+}
+
 .game__info {
   grid-area: info;
   display: grid;
@@ -3464,39 +3473,384 @@ code {
   font-size: var(--cc-fs-sm);
 }
 
+/* Key moments: a filled mark for an eval swing (its quality's colour), a ring for a phase change */
+.moments {
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+}
+
+.moments__hint {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  line-height: var(--cc-lh);
+}
+
+.moments__list {
+  margin: 0 calc(var(--cc-space-2) * -1);
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.moments__link {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+  min-height: var(--cc-control-h);
+  padding: var(--cc-space-1) var(--cc-space-2);
+  border-radius: var(--cc-radius-sm);
+  color: var(--cc-text);
+  font-size: var(--cc-fs-sm);
+  text-decoration: none;
+}
+
+.moments__link:hover {
+  background: var(--cc-surface-3);
+}
+
+.moments__link:focus-visible {
+  outline-offset: calc(var(--cc-focus-w) * -1);
+}
+
+.moments__mark,
+.moment__mark {
+  flex: none;
+  width: var(--cc-moment-mark);
+  height: var(--cc-moment-mark);
+  border-radius: var(--cc-radius-pill);
+  background: currentColor;
+  color: var(--cc-text-muted);
+}
+
+.moments__move {
+  min-width: 0;
+  font-family: var(--cc-font-mono);
+  overflow-wrap: anywhere;
+}
+
+.moments__noted {
+  flex: none;
+  width: var(--cc-icon-sm);
+  height: var(--cc-icon-sm);
+  color: var(--cc-accent);
+}
+
+.moments__kind {
+  margin-left: auto;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  text-align: right;
+}
+
+:is(.moments__link--blunder, .moment--blunder) :is(.moments__mark, .moment__mark) {
+  color: var(--cc-blunder);
+}
+
+:is(.moments__link--mistake, .moment--mistake) :is(.moments__mark, .moment__mark) {
+  color: var(--cc-mistake);
+}
+
+:is(.moments__link--inaccuracy, .moment--inaccuracy) :is(.moments__mark, .moment__mark) {
+  color: var(--cc-inaccuracy);
+}
+
+:is(.moments__link--middlegame, .moments__link--endgame, .moments__link--note,
+    .moment--middlegame, .moment--endgame, .moment--note) :is(.moments__mark, .moment__mark) {
+  border: var(--cc-moment-ring) solid currentColor;
+  background: transparent;
+}
+
+:is(.moments__link--middlegame, .moment--middlegame) :is(.moments__mark, .moment__mark) {
+  color: var(--cc-cat-plans);
+}
+
+:is(.moments__link--endgame, .moment--endgame) :is(.moments__mark, .moment__mark) {
+  color: var(--cc-cat-endgames);
+}
+
+:is(.moments__link--note, .moment--note) :is(.moments__mark, .moment__mark) {
+  color: var(--cc-accent);
+}
+
+/* A key moment with no badge: the move, its kind and the plan note, shown on its position */
+.moment {
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.moment__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cc-space-2);
+}
+
+.moment__move {
+  margin: 0;
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+  overflow-wrap: anywhere;
+}
+
+.moment__kind {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+/* The plan note: the player's own words, then the coach's answer to them; brass stays on the "Save note" button alone */
+.note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+  min-width: 0;
+}
+
+.note__form {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+}
+
+.note__label {
+  color: var(--cc-text);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-bold);
+}
+
+.note__text {
+  display: block;
+  width: 100%;
+  min-height: var(--cc-note-min-h);
+  padding: var(--cc-space-2) var(--cc-space-3);
+  border: var(--cc-border-w) solid var(--cc-border-strong);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-2);
+  color: var(--cc-text);
+  font: inherit;
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+  resize: vertical;
+}
+
+.note__text::placeholder {
+  color: var(--cc-text-faint);
+}
+
+.note__text[aria-invalid="true"] {
+  border-color: var(--cc-blunder-text);
+}
+
+.note__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-3);
+}
+
+.note__status {
+  min-width: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.note__status--saved {
+  color: var(--cc-text);
+}
+
+.note__error {
+  margin: 0;
+  color: var(--cc-blunder-text);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+}
+
+.note :disabled {
+  opacity: var(--cc-busy-opacity);
+  cursor: progress;
+}
+
+/* The coach's review of the plan: a reply under the player's words, after a hairline; the agreement chip is its one colour */
+.note-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+  min-width: 0;
+  padding-top: var(--cc-space-3);
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+/* Narrow: the two chips together on one line, the Claude mark on its own line under them */
+.note-review__head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--cc-space-1);
+  min-width: 0;
+}
+
+.note-review__tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2);
+  min-width: 0;
+}
+
+.note-review__head .note-review__mark {
+  margin-left: 0;
+}
+
+/* a wide scoresheet column: the chips and the mark on one row */
+@container side (width >= 26rem) {
+  .note-review__head {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--cc-space-2);
+  }
+
+  .note-review__head .note-review__mark {
+    margin-left: auto;
+  }
+}
+
+.note-review__category {
+  padding: var(--cc-space-1) var(--cc-space-2);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-surface-3);
+  color: var(--cc-text);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-medium);
+  line-height: var(--cc-lh-tight);
+}
+
+.note-review__agrees {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cc-space-1);
+  padding: var(--cc-space-1) var(--cc-space-2);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-good-soft);
+  color: var(--cc-good);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-medium);
+  line-height: var(--cc-lh-tight);
+}
+
+.note-review__agrees::before {
+  content: "";
+  flex: none;
+  width: var(--cc-dot);
+  height: var(--cc-dot);
+  border-radius: var(--cc-radius-pill);
+  background: currentColor;
+}
+
+/* a different plan is not an error: neutral, the hollow ring is its only signal */
+.note-review__agrees--differs {
+  background: var(--cc-surface-3);
+  color: var(--cc-text-muted);
+}
+
+.note-review__agrees--differs::before {
+  background: transparent;
+  box-shadow: inset var(--cc-none) var(--cc-none) var(--cc-none) var(--cc-moment-ring) currentColor;
+}
+
+.note-review__text {
+  margin: 0;
+  max-width: var(--cc-read-measure);
+  color: var(--cc-text);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh-read);
+  overflow-wrap: anywhere;
+}
+
+.note-review__status {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  line-height: var(--cc-lh);
+}
+
+/* The review judges the plan against the engine: hidden with the rest of the analysis */
+.game--blind .note-review {
+  display: none;
+}
+
 @media (min-width: 48rem) {
   .game {
     grid-template-columns: minmax(0, var(--cc-game-board-max)) minmax(var(--cc-game-moves-min), 1fr);
+    /* the key moments, then the card, sit under the board and graph; the scoresheet column runs beside them */
+    grid-template-rows: auto auto auto 1fr;
     grid-template-areas:
       "back back"
       "stage moves"
-      "info info";
+      "moments moves"
+      "info moves";
     align-items: stretch;
   }
 
   .game__back,
   .game__stage,
+  .game__moments,
   .game__info {
     align-self: start;
   }
 
+  .game__moments,
   .game__info {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: var(--cc-game-board);
+  }
+
+  .game__info {
     align-items: start;
+  }
+}
+
+/* A narrow scoresheet column: each label over its value, so the value takes the full width */
+@container side (width < 26rem) {
+  .facts__list {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--cc-none);
+  }
+
+  .facts__list dt:not(:first-of-type) {
+    margin-top: var(--cc-space-3);
   }
 }
 
 @media (min-width: 72rem) {
   .game {
     grid-template-columns: var(--cc-game-side-w) minmax(0, var(--cc-game-board-max)) minmax(var(--cc-game-moves-min), 1fr);
-    grid-template-rows: auto 1fr;
+    /* the left column keeps the card, the error counts, then the key moments */
+    grid-template-rows: auto auto 1fr;
     grid-template-areas:
       "back stage moves"
-      "info stage moves";
+      "info stage moves"
+      "moments stage moves";
   }
 
+  .game__moments,
   .game__info {
-    grid-template-columns: minmax(0, 1fr);
+    max-width: none;
   }
 }
 
@@ -3505,8 +3859,17 @@ code {
   visibility: hidden;
 }
 
-.game--blind :is(.graph, .engine, .facts, .facts-none, .moves__badge, .moves__quality) {
+.game--blind :is(.graph, .engine, .facts:not(:has(> .note)), .facts-none, .moves__badge, .moves__quality, .moments__mark, .moments__kind, .moment__kind) {
   display: none;
+}
+
+/* A key moment's note stays writable without the analysis: its card shows the note alone, with no quality edge */
+.game--blind .facts:has(> .note) > :not(.note) {
+  display: none;
+}
+
+.game--blind .facts--card:has(> .note) {
+  border-top-color: var(--cc-border-strong);
 }
 
 /* Keyboard shortcuts: each key drawn as a keycap, beside what it does */

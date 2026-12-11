@@ -1,0 +1,36 @@
+{#- The plan note of one key-moment move: label, box, button, status line and error line.
+    htmx swaps this block alone (its own root is the target); without JavaScript the form posts and reloads. -#}
+{% set note_id = 'note-' ~ note.ply %}
+<div class="note" id="{{ note_id }}" data-note="{{ note.ply }}">
+  <form class="note__form" method="post" action="/games/{{ note.game_id }}/notes/{{ note.ply }}"
+        hx-post="/games/{{ note.game_id }}/notes/{{ note.ply }}" hx-target="#{{ note_id }}" hx-swap="outerHTML"
+        hx-disabled-elt="#{{ note_id }} button, #{{ note_id }} textarea">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="note__label" for="{{ note_id }}-text">{{ t('game.note.label') }}</label>
+    <textarea class="note__text" id="{{ note_id }}-text" name="text" rows="3" maxlength="{{ note.max_chars }}"
+              placeholder="{{ t('game.note.placeholder') }}"{% if note.error %} aria-invalid="true" aria-describedby="{{ note_id }}-error"{% endif %}>{{ note.text }}</textarea>
+    <div class="note__actions">
+      <button type="submit" class="button button--primary button--small note__save">{{ t('game.note.save') }}</button>
+      <span class="note__status{% if note.saved and note.text %} note__status--saved{% endif %}" role="status" data-note-status>{{ t('game.note.saved') if note.saved and note.text else t('game.note.optional') }}</span>
+    </div>
+    {% if note.error %}<p class="note__error" id="{{ note_id }}-error" role="alert" data-note-error>{{ note.error }}</p>{% endif %}
+  </form>
+  {%- set review = note.review %}
+  {% if review %}
+  <div class="note-review" data-note-review="{{ note.ply }}" aria-label="{{ t('game.review.title') }}">
+    {% if review.status == 'ok' and review.text %}
+    <div class="note-review__head">
+      {% set category_key = 'category.' ~ review.category if review.category in ('aimless_plan', 'ignoring_opponent_plan') else 'game.review.none' %}
+      <span class="note-review__tags">
+        <span class="note-review__category" data-category="{{ review.category }}">{{ t(category_key) }}</span>
+        <span class="note-review__agrees{% if not review.agrees %} note-review__agrees--differs{% endif %}" data-agrees="{{ 'true' if review.agrees else 'false' }}">{{ t('game.review.agrees') if review.agrees else t('game.review.differs') }}</span>
+      </span>
+      <span class="facts__claude note-review__mark" data-claude-mark>{{ t('game.explain.mark') }}</span>
+    </div>
+    <p class="note-review__text" data-review-text>{{ review.text }}</p>
+    {% else %}
+    <p class="note-review__status" data-review-status="{{ review.status }}">{% set status_key = 'game.review.status.' ~ review.status %}{{ t(status_key) }}</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>

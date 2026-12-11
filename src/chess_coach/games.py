@@ -13,10 +13,11 @@ from typing import Any
 
 import chess
 
-from chess_coach import winpct
-from chess_coach.ai import explain, spend
+from chess_coach import notes, winpct
+from chess_coach.ai import explain, review, spend
 from chess_coach.engine import tablebase
-from chess_coach.lenses.facts import build_facts
+from chess_coach.lenses.facts import GameFacts, build_facts
+from chess_coach.lenses.key_moments import key_moments
 from chess_coach.settings import Settings
 
 QUALITIES = ("inaccuracy", "mistake", "blunder")
@@ -253,6 +254,7 @@ def game_view(conn: sqlite3.Connection, game_id: int, settings: Settings) -> dic
             "fast": spent is not None and spent < fast_seconds,
             "quality": None, "win_drop": None, "win_after": None, "eval": None,
             "best_san": None, "best_uci": None, "lines": [], "depth": None, "explanation": None,
+            "key_moment": None, "note": None, "note_review": None,
         }
         if analysed:
             entry.update({
@@ -277,9 +279,82 @@ def game_view(conn: sqlite3.Connection, game_id: int, settings: Settings) -> dic
             if entry["color"] == game["color"] and entry["quality"] in errors:
                 errors[entry["quality"]] += 1
     game["errors"] = errors
+    key_moments: list[dict[str, Any]] = []
     if analysed:
         _explanations(conn, game_id, settings, engine_key, plies, game["color"])
-    return {"game": game, "plies": plies}
+        key_moments = _key_moments(conn, game_id, settings, engine_key, plies)
+    return {"game": game, "plies": plies, "key_moments": key_moments}
+
+
+def _key_moments(conn: sqlite3.Connection, game_id: int, settings: Settings, engine_key: str,
+                 plies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The game's key moments in ply order, with each one's stored note; set `key_moment`, `note` and
+    `note_review` on its ply.
+
+    A ply with a stored note stays a key moment even when the rule no longer picks it (kind: its quality,
+    or `note`), so no note the player wrote is hidden.
+    """
+    by_ply = {entry["ply"]: entry for entry in plies}
+    facts = build_facts(conn, game_id, settings, engine_key)
+    current = {moment["ply"]: dict(moment) for moment in key_moments(facts, settings)}
+    moments = dict(current)
+    stored = notes.notes_of(conn, game_id)
+    for ply in stored:
+        if ply not in moments and ply in by_ply:
+            entry = by_ply[ply]
+            moments[ply] = {"ply": ply, "kind": entry["quality"] or "note", "win_drop": entry["win_drop"]}
+    waiting = _waiting(conn, settings)
+    listed = []
+    for ply in sorted(moments):
+        if ply not in by_ply:
+            continue
+        moment = {**moments[ply], "note": stored.get(ply, "")}
+        by_ply[ply]["key_moment"] = moment["kind"]
+        by_ply[ply]["note"] = moment["note"]
+        if moment["note"]:
+            by_ply[ply]["note_review"] = _note_review(conn, settings, facts, ply, moment["note"], ply in current,
+                                                      waiting)
+        listed.append(moment)
+    return listed
+
+
+def _waiting(conn: sqlite3.Connection, settings: Settings) -> str:
+    """Why nothing is stored yet for a current input: `no_key`, `budget` or `pending`."""
+    if not settings.get("ai.api_key"):
+        return "no_key"
+    if spend.budget_left(conn, settings, dt.datetime.now(dt.timezone.utc)) <= 0:
+        return "budget"
+    return "pending"
+
+
+def _note_review(conn: sqlite3.Connection, settings: Settings, facts: GameFacts, ply: int, text: str,
+                 on_key_moment: bool, waiting: str) -> dict[str, Any]:
+    """The coach review of a note: the stored `ok` review's category, agreement and text, or a status.
+
+    The status is `not_key_moment` (never reviewed, D-10), the stored row's (`failed_check`, `refused`),
+    or, with none stored for the current hash, `waiting`.
+    """
+    if not on_key_moment:
+        return {"status": "not_key_moment"}
+    key = explain.input_hash(review.dossier(facts, ply, text, settings), review.PROMPT_VERSION,
+                             settings.get("ai.model"), explain.language(settings))
+    row = review.stored(conn, key)
+    if row is None:
+        return {"status": waiting}
+    if row["status"] != "ok":
+        return {"status": row["status"]}
+    return {"status": "ok", "category": row["category"], "agrees": bool(row["agrees"]), "text": row["text"]}
+
+
+def note_review(conn: sqlite3.Connection, game_id: int, ply: int, text: str,
+                settings: Settings) -> dict[str, Any] | None:
+    """The review of the note `text` on ply `ply` (`_note_review`); None for an empty note or an unanalysed game."""
+    engine_key = notes.engine_key(conn, game_id)
+    if not text or engine_key is None:
+        return None
+    facts = build_facts(conn, game_id, settings, engine_key)
+    on_key_moment = ply in {moment["ply"] for moment in key_moments(facts, settings)}
+    return _note_review(conn, settings, facts, ply, text, on_key_moment, _waiting(conn, settings))
 
 
 def _explanations(conn: sqlite3.Connection, game_id: int, settings: Settings, engine_key: str,
@@ -302,9 +377,7 @@ def _explanations(conn: sqlite3.Connection, game_id: int, settings: Settings, en
         return
     facts = build_facts(conn, game_id, settings, engine_key)
     model, language = settings.get("ai.model"), explain.language(settings)
-    waiting = ("no_key" if not settings.get("ai.api_key")
-               else "budget" if spend.budget_left(conn, settings, dt.datetime.now(dt.timezone.utc)) <= 0
-               else "pending")
+    waiting = _waiting(conn, settings)
     for ply, row in rows.items():
         mistake = explain.mistake(row)
         key = explain.input_hash(explain.dossier(facts, ply, mistake), explain.PROMPT_VERSION, model, language)

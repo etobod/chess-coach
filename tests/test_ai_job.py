@@ -15,6 +15,7 @@ import pytest
 
 from chess_coach import db, jobs
 from chess_coach.ai import models as ai_models
+from chess_coach.ai import review
 from chess_coach.ai import spend
 from chess_coach.ai.client import ClaudeClient, Usage
 from chess_coach.settings import Settings
@@ -394,3 +395,167 @@ def test_explain_reads_settings_when_it_runs(data_dir, fake_sdk):
     finally:
         conn.close()
     assert [call["model"] for call in fake_sdk.sdk.calls] == [other]
+
+
+# ------------------------------------------- plan 029 M6 (K1): note reviews in the explain job
+
+# API assumptions for plan 029 M6 K1 (kept in one place):
+# - a note is stored with `notes.save_note(conn, game_id, ply, text, settings)` (plan 029 M2);
+#   ply 41 of each game above is a key moment (the player's 35 pp blunder);
+# - a review request is told apart from an explanation request by its JSON schema,
+#   which has an `agrees` property (plan 029 M5); the fake answers it with
+#   `{category, agrees, explanation}`, the category being the first its schema allows;
+# - each review is a `note_reviews` row (plan 029 M5); the job's stats carry
+#   `reviewed`, also when it is 0.
+
+NOTE_TEXT = "I wanted to attack on the kingside."
+
+
+def _is_review(call):
+    return "agrees" in call["output_config"]["format"]["schema"]["properties"]
+
+
+class ReviewAwareSdk(FakeSdk):
+    """As FakeSdk, but a note review request gets an answer with `agrees`."""
+
+    def _respond(self, kwargs):
+        index = len(self.calls)
+        self.calls.append(kwargs)
+        if index in self._errors:
+            raise self._errors[index]
+        category = kwargs["output_config"]["format"]["schema"]["properties"]["category"]["enum"][0]
+        if not _is_review(kwargs):
+            return _answer(category)
+        body = json.dumps({"category": category, "agrees": True, "explanation": TEXT})
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=body)],
+            usage=SimpleNamespace(
+                input_tokens=1000, output_tokens=500, cache_read_input_tokens=0, cache_creation_input_tokens=0,
+            ),
+        )
+
+
+def _store_note(game_id, ply, text):
+    from chess_coach import notes
+
+    conn = db.connect()
+    try:
+        notes.save_note(conn, game_id, ply, text, Settings.load())
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _note_reviews():
+    conn = db.connect()
+    try:
+        return [tuple(row) for row in conn.execute(
+            "SELECT game_id, ply, status FROM note_reviews ORDER BY id").fetchall()]
+    finally:
+        conn.close()
+
+
+def test_explain_reviews_notes(data_dir, fake_sdk):
+    newest, middle, oldest = _three_games()
+    _settings(per_run=3)
+    _store_note(newest, _BADGED_PLY, NOTE_TEXT)
+    _store_note(middle, _BADGED_PLY, NOTE_TEXT)
+    fake_sdk.sdk = ReviewAwareSdk()
+
+    # Two notes and three mistakes wait; the cap of 3 counts the reviews too.
+    job, _ = _run_explain()
+
+    assert job["state"] == "done", job
+    assert job["stats"]["reviewed"] == 2, job["stats"]
+    assert job["stats"]["written"] == 1, job["stats"]
+    assert job["stats"]["stopped"] == "cap", job["stats"]
+    assert len(fake_sdk.sdk.calls) == 3
+    assert sum(1 for call in fake_sdk.sdk.calls if _is_review(call)) == 2
+    assert sorted(_note_reviews()) == sorted([(newest, _BADGED_PLY, "ok"), (middle, _BADGED_PLY, "ok")])
+    assert len(_explanations()) == 1
+
+    # The next run: the reviewed notes have a current review, only the mistakes are left.
+    _settings(per_run=20)
+    fake_sdk.sdk = ReviewAwareSdk()
+    job, _ = _run_explain()
+
+    assert job["state"] == "done", job
+    assert job["stats"]["reviewed"] == 0, job["stats"]
+    assert job["stats"]["written"] == 2, job["stats"]
+    assert not any(_is_review(call) for call in fake_sdk.sdk.calls)
+    assert len(_note_reviews()) == 2
+
+    # A new note with the month's budget used up: no call, the run stops on the budget.
+    _store_note(oldest, _BADGED_PLY, NOTE_TEXT)
+    _settings(budget=1.0)
+    conn = db.connect()
+    try:
+        usage = Usage(input_tokens=100, output_tokens=100, cache_read_tokens=0, cache_write_tokens=0)
+        spend.record(conn, usage, 1.0, MODEL, 0, 0, at=datetime.now().astimezone())
+        conn.commit()
+    finally:
+        conn.close()
+    fake_sdk.sdk = ReviewAwareSdk()
+    job, _ = _run_explain()
+
+    assert fake_sdk.sdk.calls == []
+    assert job["state"] == "done", job
+    assert job["stats"]["stopped"] == "budget", job["stats"]
+    assert job["stats"]["reviewed"] == 0, job["stats"]
+    assert len(_note_reviews()) == 2
+
+    # With budget again, that note is reviewed.
+    _settings(budget=100.0)
+    fake_sdk.sdk = ReviewAwareSdk()
+    job, _ = _run_explain()
+
+    assert job["state"] == "done", job
+    assert job["stats"]["reviewed"] == 1, job["stats"]
+    assert len(fake_sdk.sdk.calls) == 1 and _is_review(fake_sdk.sdk.calls[0])
+    assert _note_reviews()[-1] == (oldest, _BADGED_PLY, "ok")
+
+
+def test_note_waiting_on_start(data_dir):
+    """Plan 029 M6 K3: a note on a key moment without a current review waits; an edited one waits again."""
+    settings = _settings()
+    newest, _, _ = _three_games()
+    conn = db.connect()
+    try:
+        # No mistake waits, so only the notes decide.
+        conn.execute("DELETE FROM mistakes")
+        conn.commit()
+        assert jobs.explain_waiting(conn, settings) is False
+
+        # Ply 1 is no key moment (no drop, no phase change): its note does not wait.
+        conn.execute("INSERT INTO notes (game_id, ply, text) VALUES (?, 1, 'Open the centre.')", (newest,))
+        conn.commit()
+        assert jobs.explain_waiting(conn, settings) is False
+        assert jobs.queue_explain_on_start(conn) is None
+
+        # Ply 41, the blunder, is a key moment: its note waits for a review.
+        conn.execute("INSERT INTO notes (game_id, ply, text, updated_at)"
+                     " VALUES (?, ?, 'Attack the king.', '2026-12-01T10:00:00Z')", (newest, _BADGED_PLY))
+        conn.commit()
+        assert jobs.explain_waiting(conn, settings) is True
+
+        # A review in another language does not count; one for the current prompt, model and language does.
+        insert = ("INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model,"
+                  " prompt_version, status, text, created_at) VALUES (?, ?, ?, 'none', 1, ?, ?, ?, 'ok', 't', ?)")
+        conn.execute(insert, ("pl-row", newest, _BADGED_PLY, "pl", MODEL, review.PROMPT_VERSION,
+                              "2026-12-01T11:00:00Z"))
+        conn.commit()
+        assert jobs.explain_waiting(conn, settings) is True
+        conn.execute(insert, ("en-row", newest, _BADGED_PLY, "en", MODEL, review.PROMPT_VERSION,
+                              "2026-12-01T11:00:00Z"))
+        conn.commit()
+        assert jobs.explain_waiting(conn, settings) is False
+
+        # The note edited after its review waits again, and the app's start queues the job.
+        conn.execute("UPDATE notes SET text = 'Attack the king, then castle.', updated_at = '2026-12-02T10:00:00Z'"
+                     " WHERE game_id = ? AND ply = ?", (newest, _BADGED_PLY))
+        conn.commit()
+        assert jobs.explain_waiting(conn, settings) is True
+        assert jobs.queue_explain_on_start(conn) is not None
+    finally:
+        conn.close()

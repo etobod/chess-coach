@@ -185,3 +185,24 @@ test("sounds", () => {
   assert.equal(logic.sound(CAPTURES, 2, 3, false), null);
   assert.equal(logic.sound(CAPTURES, 0, 1, false), null);
 });
+
+test("key moment link jumps to its ply", () => {
+  const logic = loadLogic();
+  // A link element as the click handler sees it: only its attributes matter.
+  const link = (attributes) => ({ getAttribute: (name) => (name in attributes ? attributes[name] : null) });
+
+  // A key-moment link: the board goes to the position after its ply, and the navigation is prevented.
+  assert.deepEqual({ ...logic.moment(link({ "data-moment-ply": "6", href: "?ply=6" }), 40) },
+    { action: "go", index: 6, prevent: true });
+  assert.deepEqual({ ...logic.moment(link({ "data-moment-ply": "1", href: "?ply=1" }), 40) },
+    { action: "go", index: 1, prevent: true });
+  // Never past the end.
+  assert.deepEqual({ ...logic.moment(link({ "data-moment-ply": "50", href: "?ply=50" }), 40) },
+    { action: "go", index: 40, prevent: true });
+
+  // Any other link, a broken ply, or no link at all: no jump, no prevented navigation.
+  assert.equal(logic.moment(link({ href: "/games" }), 40), null);
+  assert.equal(logic.moment(link({ href: "?ply=6" }), 40), null);
+  assert.equal(logic.moment(link({ "data-moment-ply": "x", href: "?ply=x" }), 40), null);
+  assert.equal(logic.moment(null, 40), null);
+});

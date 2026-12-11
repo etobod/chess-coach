@@ -343,6 +343,16 @@ FIELDS: list[Field] = [
     # Rows of "Where you leave it" (most common player exits).
     Field(key="openings.exits_shown", type="int", default=5, group="openings",
           label="settings.openings.exits_shown", minimum=1, maximum=100),
+    # Plan notes (B-31): how many key moments a game gets, the win% drop that makes a swing
+    # one, and the longest note.
+    Field(key="notes.key_moments", type="int", default=3, group="notes", label="settings.notes.key_moments",
+          minimum=0, maximum=10),
+    Field(key="notes.min_swing_pct", type="int", default=10, group="notes", label="settings.notes.min_swing_pct",
+          minimum=1, maximum=100),
+    Field(key="notes.max_chars", type="int", default=500, group="notes", label="settings.notes.max_chars",
+          minimum=50, maximum=5000),
+    Field(key="notes.trend_plies", type="int", default=6, group="notes", label="settings.notes.trend_plies",
+          minimum=1, maximum=40),
     Field(key="app.first_run_done", type="bool", default=False, group="app", label="settings.app.first_run_done"),
     Field(key="app.auto_sync_on_start", type="bool", default=True, group="app", label="settings.app.auto_sync_on_start"),
     Field(key="app.start_with_windows", type="bool", default=False, group="app", label="settings.app.start_with_windows"),

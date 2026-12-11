@@ -81,7 +81,9 @@ def _result(job: dict[str, Any], t: Translate) -> str:
         if stats.get("stopped") == "no_key":
             return t("jobs.result.explain_no_key")
         key = "jobs.result.explain_budget" if stats.get("stopped") == "budget" else "jobs.result.explain"
-        return t(key, written=stats.get("written", 0), cost=f"{float(stats.get('cost_usd') or 0):.2f}")
+        line = t(key, written=stats.get("written", 0), cost=f"{float(stats.get('cost_usd') or 0):.2f}")
+        reviewed = int(stats.get("reviewed") or 0)
+        return f"{line} · {t('jobs.result.reviewed', reviewed=reviewed)}" if reviewed > 0 else line
     return t("jobs.result.setup_engine")
 
 

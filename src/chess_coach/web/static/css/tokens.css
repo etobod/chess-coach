@@ -39,6 +39,7 @@
   --cc-inaccuracy-soft: rgba(98, 184, 234, 0.16);
   --cc-mistake-soft: rgba(233, 162, 26, 0.16);
   --cc-blunder-soft: rgba(236, 106, 106, 0.16);
+  --cc-blunder-text: #f48a8a;    /* blunder words and glyphs: about 5:1 on --cc-blunder-soft and --cc-accent-soft over --cc-surface */
 
   /* Error categories (charts, chips) */
   --cc-cat-tactics: #ec8c5c;
@@ -276,6 +277,13 @@
   --cc-read-measure: 62ch;        /* the coach's text never runs wider than this */
 }
 
+/* Game page key moments and the plan note (theme-independent) */
+:root {
+  --cc-moment-mark: 8px;          /* a key moment's mark: filled for an eval swing, a ring for a phase change */
+  --cc-moment-ring: 2px;          /* the ring's stroke */
+  --cc-note-min-h: 5.5em;         /* the plan box: three lines before it grows */
+}
+
 /* Game page keys: the shortcuts list and its keycaps (theme-independent) */
 :root {
   --cc-keys-w: 400px;             /* the shortcuts dialog */
@@ -328,6 +336,7 @@
   --cc-inaccuracy-soft: rgba(26, 110, 168, 0.1);
   --cc-mistake-soft: rgba(156, 93, 0, 0.1);
   --cc-blunder-soft: rgba(187, 52, 52, 0.1);
+  --cc-blunder-text: #a82c2c;    /* about 6:1 on --cc-blunder-soft and --cc-accent-soft over --cc-surface */
 
   --cc-cat-tactics: #c9632f;
   --cc-cat-openings: #2f72b3;

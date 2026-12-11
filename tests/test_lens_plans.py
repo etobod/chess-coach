@@ -1,4 +1,5 @@
-from chess_coach.lenses import plans
+from chess_coach.lenses import dictionary, plans, run
+from chess_coach.lenses.base import Candidate
 from chess_coach.lenses.facts import GameFacts, PlyFacts
 from chess_coach.settings import Settings
 
@@ -31,3 +32,19 @@ def test_bad_exchange():
 
     not_recaptured = _game(capture, _ply(60, "black", AFTER_TRADE, "e8e7"))
     assert plans.analyze(not_recaptured, settings) == []
+
+
+def test_plan_categories_ai_only():
+    """Plan 029 M5: the two plan categories exist for the note review only; the lens run never writes them."""
+    plan_categories = ("aimless_plan", "ignoring_opponent_plan")
+    assert [dictionary.CATEGORIES.get(key) for key in plan_categories] == ["plans", "plans"]
+
+    settings = Settings()
+    capture = _ply(59, "white", TRADE, "c3d5", quality="mistake", win_drop=25.0)
+    game = _game(capture, _ply(60, "black", AFTER_TRADE, "e6d5"))
+    found = [candidate for lens in run.default_lenses() for candidate in lens(game, settings)]
+    assert all(candidate.category not in plan_categories for candidate in found), found
+    # Even a candidate naming one is never chosen into the mistakes rows.
+    forged = [Candidate(ply=59, lens="plans", category=key) for key in plan_categories]
+    rows = run.choose(game, found + forged, settings)
+    assert [row["category"] for row in rows] == ["bad_exchange"]

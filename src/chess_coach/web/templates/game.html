@@ -21,7 +21,8 @@
 {% set endings = {'checkmated': t('game.end.checkmated'), 'resigned': t('game.end.resigned'), 'timeout': t('game.end.timeout'), 'abandoned': t('game.end.abandoned'), 'agreed': t('game.end.agreed'), 'repetition': t('game.end.repetition'), 'stalemate': t('game.end.stalemate'), 'insufficient': t('game.end.insufficient'), '50move': t('game.end.50move'), 'timevsinsufficient': t('game.end.timevsinsufficient'), 'draw': t('game.end.draw')} %}
 {% set badges = {'inaccuracy': '?!', 'mistake': '?', 'blunder': '??'} %}
 {% set quality_labels = {'inaccuracy': t('game.quality.inaccuracy'), 'mistake': t('game.quality.mistake'), 'blunder': t('game.quality.blunder')} %}
-{% set score = {'win': '1–0' if you_white else '0–1', 'loss': '0–1' if you_white else '1–0', 'draw': '½–½'}.get(g.result, '') %}
+{% set moment_labels = {'blunder': t('game.moment.blunder'), 'mistake': t('game.moment.mistake'), 'inaccuracy': t('game.moment.inaccuracy'), 'swing': t('game.moment.swing'), 'middlegame': t('game.moment.middlegame'), 'endgame': t('game.moment.endgame'), 'note': t('game.moment.note')} %}
+{% set score = {'win':'1–0' if you_white else '0–1', 'loss': '0–1' if you_white else '1–0', 'draw': '½–½'}.get(g.result, '') %}
 {% macro move_number(p) -%}
 {%- set parts = (p.fen_before or '').split(' ') -%}
 {{ parts[5] if parts | length > 5 else (p.ply + 1) // 2 }}
@@ -194,9 +195,14 @@
     {% endif %}
   </section>
 
-  {% if analysis %}
   {% for p in plies %}
-  {% if p.quality in badges %}
+  {#- a key moment (or the move a refused note was sent for) carries the plan note -#}
+  {% set err = note_error if (note_error and note_error.ply == p.ply) else none %}
+  {% set has_note = g.analysed and (p.key_moment or err) %}
+  {% if has_note %}
+  {% set note = {'game_id': g.id, 'ply': p.ply, 'text': err.text if err else (p.note or ''), 'saved': (not err) and (p.note or '') != '', 'error': err.message if err else none, 'max_chars': note_max_chars, 'review': p.note_review} %}
+  {% endif %}
+  {% if analysis and p.quality in badges %}
   {% set prev = plies[loop.index0 - 1] if loop.index0 > 0 else none %}
   {% set white_move = p.color == 'white' %}
   {#- a player's flagged move with a mistakes row: the explanation card; any other flagged move: the engine facts alone -#}
@@ -249,9 +255,21 @@
       <dd class="facts__fen">{{ p.fen_before }}</dd>
     </dl>
     {% if ex %}</div>{% endif %}
+    {% if has_note %}{% include "_note.html" %}{% endif %}
+  </section>
+  {% elif has_note %}
+  {#- a key moment without a badge (a phase change, a swing with no quality): its own section, shown on its move -#}
+  {% set kind = p.key_moment or 'note' %}
+  <section class="moment moment--{{ kind }}" data-moment-section data-step="{{ loop.index }}" aria-labelledby="moment-{{ p.ply }}"{% if loop.index != current %} hidden{% endif %}>
+    <div class="moment__head">
+      <h2 id="moment-{{ p.ply }}" class="moment__move">{{ move_label(p) }}</h2>
+      <span class="moment__kind"><span class="moment__mark" aria-hidden="true"></span>{{ moment_labels.get(kind, moment_labels['note']) }}</span>
+    </div>
+    {% include "_note.html" %}
   </section>
   {% endif %}
   {% endfor %}
+  {% if analysis %}
   <p class="facts-none" data-facts-none{% if now and now.quality in badges %} hidden{% endif %}>{{ t('game.facts.none') }}</p>
   {% endif %}
   </div>
@@ -305,6 +323,28 @@
       {% endif %}
     </section>
   </div>
+
+    {% if view.key_moments %}
+    <section class="moments game__moments" aria-labelledby="moments-title">
+      <h2 id="moments-title" class="game__heading">{{ t('game.moments.title') }}</h2>
+      <p class="moments__hint">{{ t('game.moments.hint') }}</p>
+      <ol class="moments__list" data-key-moments>
+        {% for m in view.key_moments %}
+        {% set mp = plies | selectattr('ply', 'equalto', m.ply) | first %}
+        <li class="moments__item">
+          <a class="moments__link moments__link--{{ m.kind }}" href="?ply={{ m.ply }}" data-moment-ply="{{ m.ply }}">
+            <span class="moments__mark" aria-hidden="true"></span>
+            <span class="moments__move">{{ move_label(mp) }}</span>
+            {%- if m.note %}
+            <svg class="moments__noted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></svg>
+            {%- endif %}
+            <span class="moments__kind"><span class="visually-hidden">, </span>{{ moment_labels.get(m.kind, moment_labels['note']) }}{% if m.note %}<span class="visually-hidden">, {{ t('game.moments.noted') }}</span>{% endif %}</span>
+          </a>
+        </li>
+        {% endfor %}
+      </ol>
+    </section>
+    {% endif %}
 
   <dialog class="keys" data-shortcuts aria-labelledby="keys-title">
     <div class="keys__body">

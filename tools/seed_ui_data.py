@@ -11,7 +11,8 @@ repertoire (`WHITE_REPERTOIRE`) is stored before the analysis, so the games have
 repertoire exits, and the opening tree keeps nodes of a single game. The player's
 first flagged move with a mistakes row gets one stored `ok` explanation under its
 real cache key, and one Claude call of the current month is recorded in
-`ai_usage`; no network is used.
+`ai_usage`. The third game's largest-swing key moment gets a plan note with one
+stored `ok` coach review under its real cache key; no network is used.
 """
 
 from __future__ import annotations
@@ -133,6 +134,51 @@ def record_spend(conn, settings) -> None:
     conn.commit()
 
 
+NOTE = "I wanted to trade the light-squared bishops and push the h-pawn before castling."
+
+
+def store_note(conn, settings) -> None:
+    """One plan note, on the largest-swing key moment of the third game (the player as Black)."""
+    from chess_coach import notes
+
+    game_id = conn.execute("SELECT id FROM games ORDER BY id LIMIT 1 OFFSET 2").fetchone()[0]
+    swings = [moment for moment in notes.game_key_moments(conn, game_id, settings) if moment["win_drop"] is not None]
+    moment = max(swings, key=lambda found: found["win_drop"])
+    notes.save_note(conn, game_id, moment["ply"], NOTE, settings)
+
+
+# The coach review of the seeded note, per explanation language; it names only the dossier's moves and pieces.
+REVIEW = {
+    "en": "Your plan skipped what the knight on f3 already hits: after Qg5 White answers Nxg5 and wins the queen."
+          " Nf6 first develops and keeps the queen safe, so the bishop trade and the h-pawn push can wait.",
+    "pl": "Twój plan pominął to, co skoczek na f3 już atakuje: po Qg5 białe grają Nxg5 i zdobywają hetmana."
+          " Nf6 najpierw rozwija figurę i chroni hetmana, a wymiana gońców i marsz piona h mogą poczekać.",
+}
+
+
+def store_review(conn, settings) -> None:
+    """One `ok` coach review of the seeded note, under its real cache key."""
+    from chess_coach import notes
+    from chess_coach.ai import explain, review
+    from chess_coach.lenses.facts import build_facts
+
+    game_id, ply, text = conn.execute("SELECT game_id, ply, text FROM notes ORDER BY game_id, ply").fetchone()
+    facts = build_facts(conn, game_id, settings, notes.engine_key(conn, game_id))
+    facts_of_note = review.dossier(facts, ply, text, settings)
+    language, model = explain.language(settings), settings.get("ai.model")
+    words = REVIEW[language]
+    problems = review.check(words, facts_of_note, language)
+    if problems:
+        raise SystemExit(f"the seeded review fails the fact check: {problems}")
+    conn.execute(
+        "INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model, prompt_version,"
+        " status, text) VALUES (?, ?, ?, 'ignoring_opponent_plan', 0, ?, ?, ?, 'ok', ?)",
+        (explain.input_hash(facts_of_note, review.PROMPT_VERSION, model, language), game_id, ply, language, model,
+         review.PROMPT_VERSION, words),
+    )
+    conn.commit()
+
+
 def seed(folder: Path) -> int:
     if folder.exists():
         shutil.rmtree(folder)
@@ -191,6 +237,8 @@ def seed(folder: Path) -> int:
                 analysis.analyze_game(game_id, evaluator, settings, conn)
         store_explanation(conn, settings)
         record_spend(conn, settings)
+        store_note(conn, settings)
+        store_review(conn, settings)
     finally:
         conn.close()
     return len(ids)

@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import chess
 
@@ -234,23 +234,28 @@ def _known(dossier: Mapping[str, Any]) -> tuple[set[str], set[str], set[tuple[in
 
 def check(text: str, dossier: Mapping[str, Any], language: str) -> list[str]:
     """The text's problems: squares, moves and "<piece> on <square>" claims the dossier does not hold."""
+    return problems(text, language, *_known(dossier))
+
+
+def problems(text: str, language: str, squares: set[str], moves: set[str],
+             pieces: set[tuple[int, int]]) -> list[str]:
+    """The text's squares, moves and "<piece> on <square>" claims missing from the known ones."""
     language = language if language in PIECE_WORDS else "en"
-    squares, moves, pieces = _known(dossier)
-    problems: list[str] = []
+    found: list[str] = []
     for match in _SAN[language].finditer(text):
         token = match.group(0)
         if _plain(token) not in moves:
-            problems.append(f"move {token} is not in the dossier")
+            found.append(f"move {token} is not in the dossier")
     for match in _SQUARE.finditer(text):
         square = match.group(1)
         if square not in squares:
-            problems.append(f"square {square} is not in the dossier")
+            found.append(f"square {square} is not in the dossier")
     for piece_type, word in PIECE_WORDS[language].items():
         claim = re.compile(rf"\b({word})\s+{_ON[language]}\s+([a-h][1-8])\b", re.IGNORECASE)
         for match in claim.finditer(text):
             if (chess.parse_square(match.group(2)), piece_type) not in pieces:
-                problems.append(f"{match.group(1)} on {match.group(2)} does not match the position")
-    return list(dict.fromkeys(problems))
+                found.append(f"{match.group(1)} on {match.group(2)} does not match the position")
+    return list(dict.fromkeys(found))
 
 
 def _stored(conn: sqlite3.Connection, key: str) -> dict[str, Any] | None:
@@ -264,12 +269,41 @@ def _stored(conn: sqlite3.Connection, key: str) -> dict[str, Any] | None:
     return dict(zip(names, row))
 
 
-def _follow_up(answer: Answer, problems: list[str]) -> str:
+def _follow_up(answer: Answer, found: list[str]) -> str:
     if answer.status == "truncated":
         return _FOLLOW_UP_SHORTER
-    if problems:
-        return _FOLLOW_UP_PROBLEMS.format(problems="\n".join(f"- {problem}" for problem in problems))
+    if found:
+        return _FOLLOW_UP_PROBLEMS.format(problems="\n".join(f"- {problem}" for problem in found))
     return _FOLLOW_UP_INVALID
+
+
+def ask_checked(conn: sqlite3.Connection, client: Any, settings: Settings, system: str,
+                answer_schema: dict[str, Any], facts_of_move: Mapping[str, Any], game_id: int, ply: int,
+                problems_of: Callable[[str], list[str]]) -> tuple[str, dict[str, Any] | None]:
+    """Ask for an answer whose "explanation" `problems_of` finds no problem in, re-asking up to `ai.reask_count`.
+
+    Gives `("ok", data)` with the trimmed explanation, `("failed_check", None)` or `("refused", None)`.
+    Every call's spend is recorded, re-asks included. An `AiError` records nothing and propagates.
+    """
+    messages: list[dict[str, Any]] = [{"role": "user", "content": user_message(facts_of_move)}]
+    for _ in range(int(settings.get("ai.reask_count")) + 1):
+        answer = client.ask(system, list(messages), answer_schema)
+        spend.record(conn, answer.usage, answer.cost_usd, answer.model, game_id, ply)
+        conn.commit()
+        if answer.status == "refused":
+            return "refused", None
+        found: list[str] = []
+        if answer.status == "ok" and answer.data is not None:
+            candidate = answer.data.get("explanation")
+            if isinstance(candidate, str) and candidate.strip():
+                found = problems_of(candidate)
+                if not found:
+                    return "ok", {**answer.data, "explanation": candidate.strip()}
+            else:
+                found = ["the explanation is empty"]
+        messages.append({"role": "assistant", "content": answer.text or "(no answer)"})
+        messages.append({"role": "user", "content": _follow_up(answer, found)})
+    return "failed_check", None
 
 
 def explain_one(conn: sqlite3.Connection, client: Any, settings: Settings, facts: GameFacts,
@@ -287,30 +321,10 @@ def explain_one(conn: sqlite3.Connection, client: Any, settings: Settings, facts
     if cached is not None:
         return cached
 
-    system = system_prompt(language)
-    answer_schema = schema(row["category"])
-    messages: list[dict[str, Any]] = [{"role": "user", "content": user_message(facts_of_move)}]
-    status, text = "failed_check", None
-    for attempt in range(int(settings.get("ai.reask_count")) + 1):
-        answer = client.ask(system, list(messages), answer_schema)
-        spend.record(conn, answer.usage, answer.cost_usd, answer.model, facts.game_id, ply)
-        conn.commit()
-        if answer.status == "refused":
-            status, text = "refused", None
-            break
-        problems: list[str] = []
-        if answer.status == "ok" and answer.data is not None:
-            candidate = answer.data.get("explanation")
-            if isinstance(candidate, str) and candidate.strip():
-                problems = check(candidate, facts_of_move, language)
-                if not problems:
-                    status, text = "ok", candidate.strip()
-                    break
-            else:
-                problems = ["the explanation is empty"]
-        messages.append({"role": "assistant", "content": answer.text or "(no answer)"})
-        messages.append({"role": "user", "content": _follow_up(answer, problems)})
-
+    status, data = ask_checked(conn, client, settings, system_prompt(language), schema(row["category"]),
+                               facts_of_move, facts.game_id, ply,
+                               lambda candidate: check(candidate, facts_of_move, language))
+    text = data["explanation"] if data is not None else None
     conn.execute(
         "INSERT INTO explanations (input_hash, game_id, ply, category, language, model, prompt_version, status, text)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

@@ -12,6 +12,7 @@ import logging
 import os
 import secrets
 import sqlite3
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -23,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from chess_coach import db, games, i18n, jobs, paths, profiles, repertoire
+from chess_coach import db, games, i18n, jobs, notes, paths, profiles, repertoire
 from chess_coach.web import accounts, games_view, jobs_view, openings_view, settings_view
 from chess_coach.settings import Settings, SettingsError
 
@@ -247,9 +248,9 @@ def create_app(
         response.headers["Vary"] = "HX-Request, HX-History-Restore-Request"
         return response
 
-    @app.get("/games/{game_id}", response_class=HTMLResponse)
-    def game_page(request: Request, game_id: int) -> HTMLResponse:
-        settings = Settings.load()
+    def game_response(request: Request, settings: Settings, game_id: int, query: Mapping[str, str],
+                      note_error: dict[str, Any] | None = None) -> HTMLResponse:
+        """The game page on the position `query` names; `note_error` keeps a refused note's text and message."""
         conn = db.connect()
         try:
             view = games.game_view(conn, game_id, settings)
@@ -263,7 +264,65 @@ def create_app(
         board = {**board_look(settings), "sounds": games_view.SOUNDS if settings.get("ui.sounds") else None}
         graph = games_view.graph(games.graph_points(view["plies"]), games_view.GRAPH_WIDTH, games_view.GRAPH_HEIGHT)
         return page(request, "game.html", "games", view=view, board=board, graph=graph,
-                    step=games_view.read_ply(request.query_params, len(view["plies"])), back_href=back)
+                    step=games_view.read_ply(query, len(view["plies"])), back_href=back,
+                    note_error=note_error, note_max_chars=int(settings.get("notes.max_chars")))
+
+    @app.get("/games/{game_id}", response_class=HTMLResponse)
+    def game_page(request: Request, game_id: int) -> HTMLResponse:
+        return game_response(request, Settings.load(), game_id, request.query_params)
+
+    def note_response(request: Request, settings: Settings, game_id: int, ply: int, text: str,
+                      saved: bool = False, error: str | None = None) -> HTMLResponse:
+        """The `_note.html` partial of one move's note, with the coach review of the stored note."""
+        conn = db.connect()
+        try:
+            stored = notes.notes_of(conn, game_id).get(ply, "")
+            note_review = games.note_review(conn, game_id, ply, stored, settings)
+        finally:
+            conn.close()
+        note = {"game_id": game_id, "ply": ply, "text": text, "saved": saved, "error": error,
+                "max_chars": int(settings.get("notes.max_chars")), "review": note_review}
+        return templates.TemplateResponse(
+            request, "_note.html", {**_look(settings), "csrf_token": csrf_token(request), "note": note})
+
+    @app.post("/games/{game_id}/notes/{ply}")
+    async def save_note(request: Request, game_id: int, ply: int) -> Response:
+        form = await request.form()
+        value = form.get("text")
+        # The save builds the game's facts and may wait on a job's write lock: off the event loop.
+        return await run_in_threadpool(save_note_sync, request, game_id, ply, value if isinstance(value, str) else "")
+
+    def save_note_sync(request: Request, game_id: int, ply: int, text: str) -> Response:
+        """Store one move's note; answer the `_note.html` partial (htmx) or the game page."""
+        settings = Settings.load()
+        failure: notes.NoteError | None = None
+        conn = db.connect()
+        try:
+            if conn.execute("SELECT 1 FROM games WHERE id = ?", (game_id,)).fetchone() is None:
+                return PlainTextResponse("Not Found", status_code=404)
+            try:
+                notes.save_note(conn, game_id, ply, text, settings)
+            except notes.NoteError as error:
+                failure = error
+        finally:
+            conn.close()
+        if failure is None and text.strip():
+            # The note waits for its coach review, which the explain job writes (no key: nothing queued).
+            jobs.queue_explain()
+        fragment = request.headers.get("hx-request") == "true"
+        if failure is not None:
+            t = i18n.translator(settings.get("ui.language"))
+            message = t(f"game.note.error.{failure.reason}", limit=settings.get("notes.max_chars"))
+            if fragment:
+                response = note_response(request, settings, game_id, ply, text, error=message)
+            else:
+                response = game_response(request, settings, game_id, {"ply": str(ply)},
+                                         note_error={"ply": ply, "text": text, "message": message})
+            response.status_code = 400
+            return response
+        if fragment:
+            return note_response(request, settings, game_id, ply, text.strip(), saved=True)
+        return RedirectResponse(f"/games/{game_id}?ply={ply}", status_code=303)
 
     @app.get("/openings", response_class=HTMLResponse)
     def openings_page(request: Request) -> HTMLResponse:

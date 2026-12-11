@@ -11,6 +11,9 @@ CATEGORIES: dict[str, str] = {
     "missed_opponent_threat": "tactics",
     "missed_own_chance": "tactics",
     "bad_exchange": "plans",
+    # The plan categories: only the coach review of a plan note gives them, never a lens rule (D-10).
+    "aimless_plan": "plans",
+    "ignoring_opponent_plan": "plans",
     "passive_king": "endgames",
     "wasted_win": "endgames",
     "bad_opening": "opening",
