@@ -1,8 +1,7 @@
 // The game page: draws the board with cm-chessboard and wires the buttons, the move list and the analysis panels.
 // Which position to show comes from GameViewLogic (game_view_logic.js, loaded before this module).
 import {Chessboard, COLOR, BORDER_TYPE} from "../vendor/cm-chessboard/src/Chessboard.js"
-import {Arrows} from "../vendor/cm-chessboard/src/extensions/arrows/Arrows.js"
-import {LastMove, QualityMark} from "./board_overlays.js"
+import {boardExtensions, boardLook} from "./board_overlays.js"
 
 const ASSETS = "/static/vendor/cm-chessboard/assets/"
 const SPRITE_TILE = 45 // the cburnett drawings are 45 units square
@@ -158,16 +157,10 @@ function start(root) {
             pieces: {file: holder.dataset.sprite, tileSize: SPRITE_TILE},
             animationDuration: milliseconds(styles.getPropertyValue("--cc-board-move-duration"))
         },
-        extensions: [
-            {class: LastMove},
-            {class: Arrows},
-            {class: QualityMark, props: {share: parseFloat(styles.getPropertyValue("--cc-quality-mark")) || 0}}
-        ]
+        extensions: boardExtensions(boardLook(styles))
     })
     board.view.svg.setAttribute("aria-label", holder.dataset.label)
     if (description) board.view.svg.setAttribute("aria-describedby", description.id)
-    // cburnett pieces fill their square, so coordinates inside the board go above the pieces to stay readable.
-    board.view.svg.insertBefore(board.view.coordinatesGroup, board.view.markersTopLayer)
 
     function animate() {
         return !still.matches

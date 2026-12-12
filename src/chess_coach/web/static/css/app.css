@@ -2465,39 +2465,13 @@ code {
   font-weight: var(--cc-fw-bold);
 }
 
-/* cm-chessboard sizes coordinates at a quarter of a square, which crowds the a-file on a large board:
-   inside the board they follow its width within small bounds (its inline size beats a plain rule) */
-.board__surface {
-  container-type: inline-size;
-}
-
-.cm-chessboard.cc-board:not(.border-type-frame) .coordinate {
-  font-size: clamp(var(--cc-board-coord-min), var(--cc-board-coord-fluid), var(--cc-board-coord-max)) !important;
-}
-
-/* inside the board, a letter or number may touch a piece that fills its square: a halo in its square's colour,
-   painted under the glyph, keeps it readable on top of the piece */
-.cm-chessboard.cc-board:not(.border-type-frame) .coordinate {
-  paint-order: stroke;
-  stroke-width: var(--cc-board-coord-halo);
-  stroke-linejoin: round;
-}
-
-.cm-chessboard.cc-board:not(.border-type-frame) .coordinate.white {
-  stroke: var(--cc-sq-light);
-}
-
-.cm-chessboard.cc-board:not(.border-type-frame) .coordinate.black {
-  stroke: var(--cc-sq-dark);
-}
-
-/* on a last-move square the halo takes the tinted colour, so the plate melts into the square */
-.cm-chessboard.cc-board:not(.border-type-frame) .coordinate.white.coordinate--last-move {
-  stroke: color-mix(in srgb, var(--cc-board-last-move-tint) var(--cc-board-last-move-share), var(--cc-sq-light));
-}
-
-.cm-chessboard.cc-board:not(.border-type-frame) .coordinate.black.coordinate--last-move {
-  stroke: color-mix(in srgb, var(--cc-board-last-move-tint) var(--cc-board-last-move-share), var(--cc-sq-dark));
+/* without a frame the pieces stand at a share of their square, as in the mockup, so the corners stay free for the
+   coordinates. The individual scale and translate apply before cm-chessboard's transform attribute and keep its
+   origin at the square's corner: scale shrinks the piece towards it, translate (set by board_overlays.js from the
+   square's size) brings it back to the middle. The transform property would replace the attribute. */
+.cm-chessboard.cc-board:not(.border-type-frame) .piece {
+  scale: var(--cc-board-piece-scale);
+  translate: var(--cc-board-piece-offset);
 }
 
 /* best-move and preview arrows, and the quality glyph on the destination square */

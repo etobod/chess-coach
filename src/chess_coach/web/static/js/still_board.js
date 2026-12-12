@@ -1,8 +1,7 @@
 // The still boards of the openings and mistakes pages: a position with optional overlays, no moves, no input.
 // Which holders to build or destroy comes from StillBoardLogic (still_board_logic.js, loaded before this module).
 import {Chessboard, COLOR, BORDER_TYPE} from "../vendor/cm-chessboard/src/Chessboard.js"
-import {Arrows} from "../vendor/cm-chessboard/src/extensions/arrows/Arrows.js"
-import {LastMove, QualityMark} from "./board_overlays.js"
+import {boardExtensions, boardLook} from "./board_overlays.js"
 
 const ASSETS = "/static/vendor/cm-chessboard/assets/"
 const SPRITE_TILE = 45 // the cburnett drawings are 45 units square
@@ -25,15 +24,9 @@ function build(holder) {
             pieces: {file: holder.dataset.sprite, tileSize: SPRITE_TILE},
             animationDuration: 0
         },
-        extensions: [
-            {class: LastMove},
-            {class: Arrows},
-            {class: QualityMark, props: {share: parseFloat(styles.getPropertyValue("--cc-quality-mark")) || 0}}
-        ]
+        extensions: boardExtensions(boardLook(styles))
     })
     board.view.svg.setAttribute("aria-label", holder.dataset.label)
-    // Coordinates inside the board go above the pieces to stay readable, as on the game page.
-    board.view.svg.insertBefore(board.view.coordinatesGroup, board.view.markersTopLayer)
     const shown = Logic.overlays(holder.dataset)
     board.setLastMove(shown.lastMove)
     if (shown.arrow) board.addArrow(ARROW, shown.arrow[0], shown.arrow[1])

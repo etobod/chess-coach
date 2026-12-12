@@ -1,6 +1,9 @@
-// The overlays of a board, shared by the game page and the still boards: the last move and the quality mark.
+// The overlays of a board, shared by the game page and the still boards: the last move, the quality mark and the
+// coordinates inside the board.
 import {Extension, EXTENSION_POINT} from "../vendor/cm-chessboard/src/model/Extension.js"
 import {Svg} from "../vendor/cm-chessboard/src/lib/Svg.js"
+import {BORDER_TYPE} from "../vendor/cm-chessboard/src/Chessboard.js"
+import {Arrows} from "../vendor/cm-chessboard/src/extensions/arrows/Arrows.js"
 
 const GLYPHS = {inaccuracy: "?!", mistake: "?", blunder: "??"}
 
@@ -28,23 +31,75 @@ export class LastMove extends Extension {
                 x: point.x, y: point.y, width: view.squareWidth, height: view.squareHeight, class: "last-move__square"
             })
         }
-        this.markCoordinates()
+    }
+}
+
+// The look of a board without a frame, as in the mockup (Board.dc.html): the pieces at a share of their square,
+// centred, and the coordinates with the rank number in the top-left corner of the left-file squares and the
+// file letter in the bottom-right corner of the bottom-rank squares, at a fixed size, above the last-move tint
+// and under the pieces. Where each label goes comes from
+// BoardLookLogic (board_look_logic.js, loaded before the board module), read when it runs.
+export class Coordinates extends Extension {
+    constructor(chessboard, props = {}) {
+        super(chessboard)
+        this.insets = props.insets
+        this.size = props.size
+        this.scale = props.scale
+        if (chessboard.props.style.borderType === BORDER_TYPE.frame) return
+        const view = chessboard.view
+        view.svg.insertBefore(view.coordinatesGroup, view.piecesLayer)
+        this.registerExtensionPoint(EXTENSION_POINT.afterRedrawBoard, () => this.place())
     }
 
-    // A coordinate drawn inside a tinted square gets a class, so its halo takes the tint instead of the bare
-    // square's colour. File letters sit on the bottom rank, rank numbers on the left file.
-    markCoordinates() {
-        const group = this.chessboard.view.coordinatesGroup
-        if (!group) return
-        const white = this.chessboard.state.orientation === "w"
-        for (const text of group.querySelectorAll(".coordinate")) {
-            const label = text.textContent
-            const square = text.classList.contains("file")
-                ? label + (white ? "1" : "8")
-                : (white ? "a" : "h") + label
-            text.classList.toggle("coordinate--last-move", this.squares.includes(square))
+    // The pieces stand at `scale` of their square (app.css scales them towards its corner): the offset that
+    // centres them follows the board's size. Then each label goes to its corner.
+    place() {
+        const logic = globalThis.BoardLookLogic
+        const view = this.chessboard.view
+        const offset = logic.pieceOffset(view.squareWidth, this.scale)
+        view.svg.style.setProperty("--cc-board-piece-offset", `${offset}px ${offset}px`)
+        const orientation = this.chessboard.state.orientation
+        for (const text of view.coordinatesGroup.querySelectorAll(".coordinate")) {
+            const kind = text.classList.contains("file") ? "file" : text.classList.contains("rank") ? "rank" : null
+            const square = kind && logic.labelSquare(kind, text.textContent, orientation)
+            if (!square) continue
+            const point = view.squareToPoint(square)
+            const at = logic.coordinate(kind, {
+                x: point.x, y: point.y, width: view.squareWidth, height: view.squareHeight
+            }, this.insets)
+            text.setAttribute("x", at.x)
+            text.setAttribute("y", at.y)
+            text.setAttribute("text-anchor", at.anchor)
+            text.setAttribute("dominant-baseline", at.baseline)
+            text.style.setProperty("font-size", this.size)
         }
     }
+}
+
+// The look of the board from the stylesheet's tokens: the quality mark's share, the coordinates' insets and size,
+// the pieces' scale.
+export function boardLook(styles) {
+    const number = (name) => parseFloat(styles.getPropertyValue(name)) || 0
+    return {
+        share: number("--cc-quality-mark"),
+        insets: {
+            edge: number("--cc-board-coord-inset-edge"),
+            rankX: number("--cc-board-coord-inset-rank-x"),
+            fileX: number("--cc-board-coord-inset-file-x")
+        },
+        size: styles.getPropertyValue("--cc-board-coord-size").trim(),
+        scale: number("--cc-board-piece-scale")
+    }
+}
+
+// The extensions every board of the app is built with.
+export function boardExtensions(props = {}) {
+    return [
+        {class: LastMove},
+        {class: Arrows},
+        {class: QualityMark, props: {share: props.share}},
+        {class: Coordinates, props: {insets: props.insets, size: props.size, scale: props.scale}}
+    ]
 }
 
 // The quality glyph of a flagged move (?!, ?, ??) on a disc in the top corner of its destination square,
