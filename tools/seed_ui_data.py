@@ -1,4 +1,4 @@
-"""Fill a data folder with four analysed fixture games, for the UI checks.
+"""Fill a data folder with five analysed fixture games, for the UI checks.
 
 Usage: python -B tools/seed_ui_data.py <folder>
 
@@ -16,6 +16,7 @@ stored `ok` coach review under its real cache key; no network is used. For the
 mistakes explorer, the first player middlegame inaccuracy gets an
 `other_middlegame` row and the first player phase-transition key moment without a
 row gets a plan note with an `ok` `aimless_plan` review (both in the fourth game).
+The fifth game, played 30 days ago, is a rook ending thrown from a winning eval (`endgame_game.pgn`).
 Alice gets four drills on her flagged moves, then other moves off the best move (`DRILLS`), and every other drill
 candidate a check row under the current check key, so no drills job is queued.
 """
@@ -48,6 +49,10 @@ GAMES = (
     # Played earlier on the same day as the third game, so the third stays the newest.
     {"file": "middlegame_game.pgn", "days_ago": 1, "hour": 12, "eco": "D55", "opening": "Queen's Gambit Declined",
      "player_rating": 1510, "opponent_rating": 1530, "termination": "agreed"},
+    # A rook ending won at +2.6 and drawn after 29.b4, where the check 29.Rf6+ was best: a thrown win.
+    # Added last so the ids and choices of the four games above stay as they were.
+    {"file": "endgame_game.pgn", "days_ago": 30, "eco": "C45", "opening": "Scotch Game",
+     "player_rating": 1490, "opponent_rating": 1470, "termination": "agreed"},
 )
 # `mate_game.pgn` leaves it by the player's 2.Bc4, `blunder_game.pgn` by the opponent's 3...Qg5.
 PLAYED_HOUR = 18

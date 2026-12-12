@@ -33,11 +33,11 @@ def test_seed(tmp_path, monkeypatch):
 
     first = _run(folder)
     assert first.returncode == 0, first.stderr
-    assert first.stdout.strip().splitlines()[-1] == "seeded 4 games"
+    assert first.stdout.strip().splitlines()[-1] == "seeded 5 games"
     assert not (folder / "leftover.txt").exists()
 
     games, blunders, lines = _state(folder)
-    assert len(games) == 4
+    assert len(games) == 5
     # The third game, the player as Black, has its own entry and a categorised mistake.
     conn = sqlite3.connect(folder / "coach.sqlite3")
     try:
@@ -221,7 +221,8 @@ def _utc_date(played_at):
 def test_seed_relative_dates(tmp_path):
     """Plan 036 M4 K1: the three games are played 15, 8 and 1 days before today, in order, in distinct weeks.
 
-    Plan 038 M5: the fourth game is played on the third game's day, earlier, so the third stays the newest."""
+    Plan 038 M5: the fourth game is played on the third game's day, earlier, so the third stays the newest.
+    Plan 046 M2: the fifth game, the thrown rook ending, is played 30 days before today."""
     from datetime import datetime, timedelta, timezone
 
     folder = tmp_path / "ui-game"
@@ -233,12 +234,13 @@ def test_seed_relative_dates(tmp_path):
     # Source ids come from the fixtures' Site headers: blunder_game.pgn, mate_game.pgn, black_blunder_game.pgn.
     order = ["blund001", "mate0001", "blund002"]
     fourth = "middle01"
+    fifth = "endgm001"
     conn = sqlite3.connect(folder / "coach.sqlite3")
     try:
         rows = dict(conn.execute("SELECT source_game_id, played_at FROM games").fetchall())
     finally:
         conn.close()
-    assert sorted(rows) == sorted([*order, fourth]), rows
+    assert sorted(rows) == sorted([*order, fourth, fifth]), rows
 
     played = [rows[source] for source in order]
     dates = [_utc_date(value) for value in played]
@@ -254,6 +256,7 @@ def test_seed_relative_dates(tmp_path):
     assert len(set(weeks)) == 3, weeks
     assert _utc_date(rows[fourth]) == dates[2]
     assert datetime.fromisoformat(rows[fourth].replace("Z", "+00:00")) < moments[2], rows
+    assert _utc_date(rows[fifth]) in {today - timedelta(days=30) for today in {before, after}}, rows
 
 
 def test_seed_spend(tmp_path, monkeypatch):
@@ -425,3 +428,59 @@ def test_seed_review(tmp_path, monkeypatch):
     block = re.search(rf'data-note-review="{ply}".*?data-review-text[^>]*>(.*?)</', page.text, re.DOTALL)
     assert block is not None, "no review text under the note"
     assert unescape(block.group(1)).strip() == text
+
+
+# The fifth seeded game (plan 046 M2): `endgame_game.pgn`, a drawn rook endgame that was won.
+ENDGAME_SOURCE = "endgm001"
+
+
+def test_seed_endgame_game(tmp_path):
+    """Plan 046 M2 K1: five analysed games; the endgame game has one `wasted_win` row with its `peak_ply`."""
+    folder = tmp_path / "ui-game"
+    result = _run(folder)
+    assert result.returncode == 0, result.stderr
+
+    conn = sqlite3.connect(folder / "coach.sqlite3")
+    try:
+        analysed = conn.execute("SELECT COUNT(*) FROM games WHERE analyzed_at IS NOT NULL").fetchone()[0]
+        game = conn.execute("SELECT id, result, time_class, color FROM games WHERE source_game_id = ?",
+                            (ENDGAME_SOURCE,)).fetchone()
+        assert analysed == 5
+        assert game is not None
+        rows = conn.execute("SELECT ply, details_json FROM mistakes WHERE game_id = ? AND category = 'wasted_win'",
+                            (game[0],)).fetchall()
+    finally:
+        conn.close()
+    assert game[1:] == ("draw", "rapid", "white")
+    assert len(rows) == 1, rows
+    details = json.loads(rows[0][1])
+    assert isinstance(details["peak_ply"], int)
+    assert details["peak_ply"] < rows[0][0]
+
+
+def test_seed_endgame_summary(tmp_path, monkeypatch):
+    """Plan 046 M2 K2: the seeded profile's window has one thrown endgame win, a rook endgame, forcing."""
+    from datetime import datetime, timezone
+
+    folder = tmp_path / "ui-game"
+    result = _run(folder)
+    assert result.returncode == 0, result.stderr
+
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    from chess_coach import db
+    from chess_coach.lenses import dashboard, endgame_stats
+    from chess_coach.settings import Settings
+
+    settings = Settings.load()
+    since, _ = dashboard.window(datetime.now(timezone.utc).date(), int(settings.get("dashboard.window_days")))
+    conn = db.connect()
+    try:
+        profile_id = conn.execute("SELECT id FROM profiles WHERE username = 'alice'").fetchone()[0]
+        games = endgame_stats.page_games(conn, profile_id, settings, since, "rapid")
+        summary = endgame_stats.summary(games, settings)
+        assert [(entry.type, entry.forcing) for entry in summary["thrown"]] == [("rook", True)]
+        source = conn.execute("SELECT source_game_id FROM games WHERE id = ?",
+                              (summary["thrown"][0].game_id,)).fetchone()[0]
+    finally:
+        conn.close()
+    assert source == ENDGAME_SOURCE

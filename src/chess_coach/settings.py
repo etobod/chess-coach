@@ -388,6 +388,9 @@ FIELDS: list[Field] = [
     # The mistakes explorer: items per page of its error list.
     Field(key="mistakes.page_size", type="int", default=50, group="mistakes", label="settings.mistakes.page_size",
           minimum=1, maximum=500),
+    # The Endgames page (plan 046): a conversion-by-type bar below this percentage is drawn as weak.
+    Field(key="endgames.weak_conversion_pct", type="int", default=55, group="endgames",
+          label="settings.endgames.weak_conversion_pct", minimum=0, maximum=100),
     # Training (plan 043): the Leitner boxes' intervals in days, how close to the best move an answer
     # must be, when a position has one clear solution, which moves become drills, the box caps after
     # hints, the engine lines the drills job asks for, the dashboard's time estimate and the queue length.

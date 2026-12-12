@@ -44,20 +44,34 @@ def _reached(ply: PlyFacts, limit: float) -> bool:
     return value is not None and value >= limit
 
 
-def _wasted_win(facts: GameFacts, settings: Settings) -> list[Candidate]:
-    if facts.result == "win":
-        return []
+def winning_peak(facts: GameFacts, settings: Settings) -> PlyFacts | None:
+    """The first endgame ply of either side after which the player is winning: at or above
+    `thresholds.wasted_win_eval`, or a tablebase win; None when the game never gets there."""
     limit = float(settings.get("thresholds.wasted_win_eval"))
-    peak = next((ply for ply in facts.plies if _reached(ply, limit)), None)
-    if peak is None:
-        return []
+    return next((ply for ply in facts.plies if _reached(ply, limit)), None)
+
+
+def thrown_ply(facts: GameFacts, peak: PlyFacts) -> PlyFacts | None:
+    """The move that let a winning endgame go: the player's later endgame move with the largest win%
+    drop, else (no drop) the player's last move."""
     later = [ply for ply in facts.player_plies() if ply.ply > peak.ply and ply.phase == "endgame"]
     worst = max(later, key=lambda ply: ply.win_drop or 0.0, default=None)
     if worst is None or not (worst.win_drop or 0.0) > 0:
         player = facts.player_plies()
-        if not player:
-            return []
-        worst = player[-1]
+        return player[-1] if player else None
+    return worst
+
+
+def _wasted_win(facts: GameFacts, settings: Settings) -> list[Candidate]:
+    if facts.result == "win":
+        return []
+    peak = winning_peak(facts, settings)
+    if peak is None:
+        return []
+    worst = thrown_ply(facts, peak)
+    if worst is None:
+        return []
+    limit = float(settings.get("thresholds.wasted_win_eval"))
     return [Candidate(ply=worst.ply, lens=LENS, category="wasted_win",
                       details={"peak_ply": peak.ply, "wasted_win_eval": limit})]
 

@@ -364,6 +364,26 @@
   /* one column below 48rem (tiles, board, answer, queue), rail beside the board from 48rem, three columns from 80rem (set in app.css) */
 }
 
+/* Endgames page (theme-independent) */
+:root {
+  --cc-eg-types-min: 360px;       /* conversion by type beside the thrown wins when both fit */
+  --cc-eg-thrown-min: 480px;
+  --cc-eg-types-grow: 1;          /* the two share the row 1 : 2 */
+  --cc-eg-thrown-grow: 2;
+  --cc-eg-meter-h: 10px;          /* the conversion meter */
+  --cc-eg-bar-h: 14px;            /* a type's bar */
+  --cc-eg-type-name-w: 150px;     /* the type name column */
+  --cc-eg-type-value-w: 90px;     /* "52% /33", right-aligned so the figures line up */
+  --cc-eg-row-min-h: 52px;        /* a thrown-win row */
+  --cc-eg-swing-w: 150px;         /* "+2.1 → lost" */
+  --cc-eg-date-w: 70px;
+  --cc-eg-row-main-max: 28rem;    /* cap of opponent and type: the column fits the longest title up to this; chip, swing and date follow it, not the far edge */
+  --cc-eg-chip-w: 112px;          /* "Wymuszający", so the swings line up row to row */
+  --cc-eg-bar-sliver: 4px;        /* a 0% bar or meter still shows its colour */
+  /* top cards: one column below 34rem of the page, two with the third spanning both up to 51rem, then three */
+  /* type rows put the bar under the name below 24rem of their own width; thrown rows fold onto two lines below 36rem (set in app.css) */
+}
+
 [data-theme="light"] {
   color-scheme: light;
 

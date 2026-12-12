@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}{{ t('endgames.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+{#- Polish needs three plural forms (one, few, many); English uses the same text for few and many. -#}
+{% macro plural(key, n) -%}
+{%- set m10 = n % 10 -%}{%- set m100 = n % 100 -%}
+{{- t(key ~ ('.one' if n == 1 else ('.few' if 2 <= m10 <= 4 and not (12 <= m100 <= 14) else '.many')), count=n) -}}
+{%- endmacro %}
+<div class="eg" data-endgames>
+  <header class="dash__head">
+    <div class="dash__heading">
+      <h1 class="dash__title">{{ t('endgames.title') }}</h1>
+      <p class="dash__lead" data-endgames-subtitle>{{ t('endgames.subtitle', max=view.max_material) }}{% if view.no_queens %} <span data-no-queens>{{ t('endgames.subtitle.no_queens') }}</span>{% endif %} · <a class="eg__settings-link" href="/settings#group-thresholds">{{ t('endgames.subtitle.settings') }}</a></p>
+    </div>
+    <nav class="dash__classes" aria-label="{{ t('dashboard.class.label') }}" data-time-class-toggle>
+      {% for choice in view.classes %}
+      <a class="dash__class" href="{{ choice.href }}"{% if choice.current %} aria-current="page"{% endif %}>{{ choice.label }}</a>
+      {% endfor %}
+    </nav>
+  </header>
+
+  {% if view.empty == 'no_games' %}
+  <p class="dash__empty" data-empty="no_games">{{ view.empty_text }}</p>
+  {% else %}
+  <div class="eg__cards">
+    <article class="eg__card" data-endgame-card="conversion">
+      <h2 class="eg__card-title" data-card-title>{{ t('endgames.card.conversion', eval=view.winning_eval) }}</h2>
+      {% if view.empty == 'no_winning' %}
+      <p class="eg__card-text" data-empty="no_winning">{{ t('endgames.no_winning') }}</p>
+      {% else %}
+      <div class="eg__figure">
+        <span class="eg__number" data-conversion-pct>{{ view.conversion.pct }}%</span>
+        <span class="eg__figure-note" data-conversion-count>{{ t('endgames.conversion.count', won=view.conversion.won, total=view.conversion.total) }}</span>
+      </div>
+      <div class="eg__meter{% if view.conversion.pct|int == 0 %} eg__meter--zero{% endif %}" aria-hidden="true"><div class="eg__meter-fill" style="width: {{ view.conversion.pct }}%"></div></div>
+      <p class="eg__base">{{ plural('endgames.based_on', view.conversion.total) }}</p>
+      {% endif %}
+    </article>
+
+    <article class="eg__card" data-endgame-card="thrown">
+      <h2 class="eg__card-title" data-card-title>{{ t('endgames.card.thrown') }}</h2>
+      {% if view.empty == 'no_winning' %}
+      <p class="eg__card-text">{{ t('endgames.no_winning') }}</p>
+      {% else %}
+      <div class="eg__figure">
+        <span class="eg__number eg__number--loss" data-thrown-count>{{ view.thrown_count }}</span>
+        <span class="eg__figure-note"><span data-thrown-losses>{{ plural('endgames.thrown.losses', view.thrown_losses) }}</span> · <span data-thrown-draws>{{ plural('endgames.thrown.draws', view.thrown_draws) }}</span></span>
+      </div>
+      <p class="eg__card-text" data-rating-points>{{ t('endgames.thrown.points', points=view.thrown_points) }}</p>
+      <p class="eg__base">{{ t('endgames.thrown.base', days=view.days, based=plural('endgames.based_on', view.games)) }}</p>
+      {% endif %}
+    </article>
+
+    <article class="eg__card" data-endgame-card="drop">
+      <h2 class="eg__card-title" data-card-title>{{ t('endgames.card.drop') }}</h2>
+      {% if view.drop.has_value %}
+      <div class="eg__figure">
+        <span class="eg__number" data-drop-value>{{ view.drop.value }}</span>
+        <span class="eg__figure-note">{{ t('endgames.drop.unit') }}</span>
+      </div>
+      {% if view.drop.middlegame %}
+      <p class="eg__card-text">{{ t('endgames.drop.middlegame', value=view.drop.middlegame) }}{% if view.drop.more %} {{ t('endgames.drop.ratio', ratio=view.drop.ratio) }}{% endif %}</p>
+      {% endif %}
+      {% else %}
+      <p class="eg__card-text">{{ t('endgames.drop.none') }}</p>
+      {% endif %}
+      <p class="eg__base">{{ plural('endgames.drop.base', view.drop.reached) }}</p>
+    </article>
+  </div>
+
+  {% if view.empty != 'no_winning' %}
+  <div class="eg__lower">
+    <section class="eg__types" aria-labelledby="eg-types">
+      <h2 id="eg-types" class="eg__section-title">{{ t('endgames.types.title') }}</h2>
+      <ul class="eg__type-list">
+        {% for row in view.types %}
+        <li class="eg__type" data-type-row="{{ row.type }}">
+          {% set key = 'endgames.type.' ~ row.type %}
+          <span class="eg__type-name" data-type-name>{{ t(key) }}</span>
+          <span class="eg__bar{% if row.weak %} eg__bar--weak{% endif %}" aria-hidden="true"><span class="eg__bar-fill{% if row.weak %} eg__bar-fill--weak{% endif %}" data-bar{% if row.weak %} data-weak{% endif %} style="width: {{ row.pct }}%"></span></span>
+          <span class="eg__type-value">{{ row.pct }}% <span class="eg__type-n">/{{ row.n }}</span></span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% if view.insight %}
+      <p class="eg__insight" data-insight>{{ view.insight }}</p>
+      {% endif %}
+    </section>
+
+    <section class="eg__thrown" aria-labelledby="eg-thrown">
+      <h2 id="eg-thrown" class="eg__section-title eg__thrown-title">{{ t('endgames.list.title') }}</h2>
+      {% if view.thrown %}
+      <ul class="eg__rows">
+        {% for row in view.thrown %}
+        <li data-thrown-row>
+          <a class="eg__row" href="{{ row.href }}">
+            {% set badge = 'endgames.badge.' ~ row.result %}{% set end = 'endgames.end.' ~ row.result %}
+            <span class="eg__badge eg__badge--{{ row.result }}" title="{{ t(end) }}">{{ t(badge) }}</span>
+            <span class="eg__row-main">
+              {% set type_key = 'endgames.type.' ~ row.type %}
+              <span class="eg__row-title"><span data-opponent>{{ t('endgames.row.vs', opponent=row.opponent) }}</span> · {{ t(type_key) }}</span>
+              <span class="eg__row-where">{{ t('endgames.row.where', peak=row.peak_move, move=row.move) }}</span>
+            </span>
+            {% if row.forcing %}
+            <span class="eg__chip eg__chip--forcing" data-move-kind="forcing" title="{{ t('endgames.chip.forcing_title') }}">{{ t('endgames.chip.forcing') }}</span>
+            {% else %}
+            <span class="eg__chip" data-move-kind="quiet" title="{{ t('endgames.chip.quiet_title') }}">{{ t('endgames.chip.quiet') }}</span>
+            {% endif %}
+            <span class="eg__swing"><span class="eg__peak">{{ row.peak }}</span> <span class="eg__arrow" aria-hidden="true">→</span> <span class="eg__end eg__end--{{ row.result }}">{{ t(end) }}</span></span>
+            <time class="eg__date" datetime="{{ row.played_at }}">{{ row.date }}</time>
+          </a>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="eg__card-text eg__thrown-none">{{ t('endgames.list.none') }}</p>
+      {% endif %}
+    </section>
+  </div>
+  {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

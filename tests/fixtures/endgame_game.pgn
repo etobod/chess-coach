@@ -1,0 +1,11 @@
+[Event "Rated rapid game"]
+[Site "https://lichess.org/endgm001"]
+[Date "2026.11.12"]
+[White "alice"]
+[Black "viktor"]
+[Result "1/2-1/2"]
+[Variant "Standard"]
+[TimeControl "600+5"]
+[Termination "Normal"]
+
+1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Nxd4 5. Qxd4 Qf6 6. Qxf6 Nxf6 7. Nc3 Bb4 8. Bd2 Bxc3 9. Bxc3 Nxe4 10. Bxg7 Rg8 11. Bd4 d5 12. Bd3 Bf5 13. Bxe4 dxe4 14. O-O-O O-O-O 15. Bxa7 b6 16. a4 Kb7 17. a5 Kxa7 18. axb6+ Kxb6 19. g4 Bg6 20. h4 c5 21. h5 Bxh5 22. gxh5 Rxd1+ 23. Rxd1 Rg5 24. Rd7 Rxh5 25. Rxf7 Rh1+ 26. Kd2 Rh2 27. Ke3 Rh3+ 28. Kxe4 Rh2 29. b4 cxb4 30. Kd4 Rxf2 31. Rxh7 1/2-1/2

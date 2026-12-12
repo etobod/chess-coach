@@ -604,8 +604,8 @@ def test_trend_chart(data_dir):
         day = datetime.fromisoformat(value[:10]).date()
         monday = day - timedelta(days=day.weekday())
         busy.add(weeks - 1 - (this_monday - monday).days // 7)
-    # Four games (plan 038 M5 adds one on the third game's day) in three weeks.
-    assert len(played) == 4 and len(busy) == 3, (played, busy)
+    # Five games (plan 038 M5 adds one on the third game's day, plan 046 M2 one 30 days ago) in four weeks.
+    assert len(played) == 5 and len(busy) == 4, (played, busy)
 
     root = _get(_client(data_dir), URL)
 

@@ -6370,6 +6370,405 @@ code {
   line-height: var(--cc-lh-read);
 }
 
+/* ---------- Endgames ---------- */
+
+/* The header reuses the dashboard's title, lead and time-class track */
+.eg {
+  container: eg / inline-size;
+  padding: var(--cc-space-5) 0 var(--cc-space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-4);
+}
+
+.eg__settings-link {
+  color: var(--cc-link);
+}
+
+/* Three cards on top; their "based on" lines sit on one baseline at the foot.
+   Never an orphan: one column, then two with the third spanning both, then three. */
+.eg__cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--cc-space-3);
+}
+
+@container eg (width >= 34rem) {
+  .eg__cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .eg__cards > .eg__card:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container eg (width >= 51rem) {
+  .eg__cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .eg__cards > .eg__card:last-child {
+    grid-column: auto;
+  }
+}
+
+.eg__card {
+  min-width: 0;
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.eg__card-title {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-regular);
+  line-height: var(--cc-lh-card-title);
+}
+
+.eg__figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--cc-space-1) var(--cc-space-3);
+}
+
+.eg__number {
+  font-size: var(--cc-fs-3xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-figure);
+  font-variant-numeric: tabular-nums;
+}
+
+.eg__number--loss {
+  color: var(--cc-loss);
+}
+
+.eg__figure-note {
+  color: var(--cc-text-muted);
+}
+
+.eg__meter {
+  height: var(--cc-eg-meter-h);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-surface-3);
+  overflow: hidden;
+}
+
+.eg__meter-fill {
+  min-width: var(--cc-eg-bar-sliver);
+  height: 100%;
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-cat-endgames);
+}
+
+.eg__meter--zero {
+  background: var(--cc-blunder-soft);
+}
+
+.eg__meter--zero .eg__meter-fill {
+  background: var(--cc-blunder);
+}
+
+.eg__card-text {
+  margin: 0;
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+}
+
+.eg__base {
+  margin: auto 0 0;
+  color: var(--cc-text-faint);
+  font-size: var(--cc-fs-xs);
+}
+
+/* Conversion by type beside the thrown wins, the list taking the larger part */
+.eg__lower {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--cc-space-3);
+}
+
+.eg__types {
+  container: eg-types / inline-size;
+  flex: var(--cc-eg-types-grow) 1 var(--cc-eg-types-min);
+  min-width: 0;
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.eg__section-title {
+  margin: 0;
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.eg__type-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.eg__type {
+  display: grid;
+  grid-template-columns: var(--cc-eg-type-name-w) minmax(0, 1fr) var(--cc-eg-type-value-w);
+  grid-template-areas: "name bar value";
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-3);
+  font-size: var(--cc-fs-sm);
+}
+
+.eg__type-name {
+  grid-area: name;
+  min-width: 0;
+}
+
+.eg__bar {
+  grid-area: bar;
+  display: block;
+  height: var(--cc-eg-bar-h);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-3);
+  overflow: hidden;
+}
+
+.eg__bar-fill {
+  display: block;
+  min-width: var(--cc-eg-bar-sliver);
+  height: 100%;
+  background: var(--cc-cat-endgames);
+}
+
+/* A weak type reads red even at 0%: a tinted track and a red sliver */
+.eg__bar--weak {
+  background: var(--cc-blunder-soft);
+}
+
+.eg__bar-fill--weak {
+  background: var(--cc-blunder);
+}
+
+.eg__type-value {
+  grid-area: value;
+  font-family: var(--cc-font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.eg__type-n {
+  color: var(--cc-text-faint);
+}
+
+.eg__insight {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+}
+
+@container eg-types (width < 24rem) {
+  .eg__type {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name value"
+      "bar bar";
+  }
+
+  .eg__type-value {
+    justify-self: end;
+  }
+}
+
+/* Thrown wins: a ledger of games, peak in green and the end in the result's colour */
+.eg__thrown {
+  container: eg-thrown / inline-size;
+  flex: var(--cc-eg-thrown-grow) 1 var(--cc-eg-thrown-min);
+  min-width: 0;
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  overflow: hidden;
+}
+
+.eg__thrown-title {
+  padding: var(--cc-space-3) var(--cc-space-4);
+  border-bottom: var(--cc-border-w) solid var(--cc-border);
+}
+
+.eg__thrown-none {
+  padding: var(--cc-space-4);
+  color: var(--cc-text-muted);
+}
+
+/* One grid for the whole list: the main column fits the longest title (capped by the token),
+   so chip and swing follow the text and line up row to row; the free track pushes the date to the card edge.
+   The card's inline padding lives in the first and last tracks, since a subgrid's padding would shift its edge items */
+.eg__rows {
+  display: grid;
+  grid-template-columns:
+    calc(var(--cc-space-4) + var(--cc-result-mark))
+    fit-content(var(--cc-eg-row-main-max))
+    var(--cc-eg-chip-w)
+    var(--cc-eg-swing-w)
+    minmax(0, 1fr)
+    calc(var(--cc-eg-date-w) + var(--cc-space-4));
+  column-gap: var(--cc-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.eg__rows > li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+.eg__rows > li + li {
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.eg__row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-areas: "badge main chip swing . date";
+  align-items: center;
+  gap: var(--cc-space-1) var(--cc-space-3);
+  min-height: var(--cc-eg-row-min-h);
+  padding-block: var(--cc-space-2);
+  color: var(--cc-text);
+  font-size: var(--cc-fs-sm);
+  text-decoration: none;
+}
+
+.eg__row:hover {
+  background: var(--cc-surface-2);
+}
+
+.eg__row:focus-visible {
+  outline-offset: calc(var(--cc-focus-offset) * -1);
+}
+
+.eg__badge {
+  grid-area: badge;
+  justify-self: end;
+  display: grid;
+  place-items: center;
+  width: var(--cc-result-mark);
+  height: var(--cc-result-mark);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-3);
+  color: var(--cc-draw);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-bold);
+}
+
+.eg__badge--loss {
+  background: var(--cc-blunder-soft);
+  color: var(--cc-loss);
+}
+
+.eg__row-main {
+  grid-area: main;
+  min-width: 0;
+}
+
+.eg__row-title {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.eg__row-where {
+  display: block;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.eg__chip {
+  grid-area: chip;
+  justify-self: start;
+  padding: var(--cc-chip-pad-y) var(--cc-space-2);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-surface-3);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-medium);
+  white-space: nowrap;
+}
+
+.eg__chip--forcing {
+  background: var(--cc-accent-soft);
+  color: var(--cc-accent);
+}
+
+.eg__swing {
+  grid-area: swing;
+  font-family: var(--cc-font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.eg__peak {
+  color: var(--cc-good);
+}
+
+.eg__arrow {
+  color: var(--cc-text-faint);
+}
+
+.eg__end--loss {
+  color: var(--cc-loss);
+}
+
+.eg__end--draw {
+  color: var(--cc-draw);
+}
+
+.eg__date {
+  grid-area: date;
+  padding-inline-end: var(--cc-space-4);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Narrow: the name keeps the first line with the date, chip and swing share the second */
+@container eg-thrown (width < 36rem) {
+  .eg__rows,
+  .eg__rows > li {
+    display: block;
+  }
+
+  .eg__row {
+    grid-template-columns: var(--cc-result-mark) auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "badge main main date"
+      "badge chip swing swing";
+    align-items: start;
+    padding-inline: var(--cc-space-4);
+  }
+
+  .eg__date {
+    padding-inline-end: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .games__results {
     transition: none;

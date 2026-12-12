@@ -57,3 +57,14 @@ def test_dictionary_texts():
     assert "choice.lenses.min_quality.mistake" in needed
     assert sorted(needed - set(english)) == []
     assert sorted(needed - set(polish)) == []
+
+
+def test_endgame_type_names():
+    """Plan 046 M3 K9: every endgame type `endgame_stats` can return has a name in both catalogues."""
+    from chess_coach.lenses import endgame_stats
+
+    english, polish = _catalogue("en"), _catalogue("pl")
+    assert endgame_stats.TYPES, "endgame_stats has no types"
+    needed = {f"endgames.type.{kind}" for kind in endgame_stats.TYPES}
+    assert sorted(needed - set(english)) == []
+    assert sorted(needed - set(polish)) == []

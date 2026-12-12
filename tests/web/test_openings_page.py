@@ -255,23 +255,25 @@ def test_white(data_dir):
 
     root = _get(_client(data_dir), URL)
 
-    # The tree: 1.e4 e5 merged into one row, with the two White games.
+    # The tree: 1.e4 e5 merged into one row, with the three White 1.e4 games (plan 046 M2 adds the Scotch).
     rows = _rows(root)
     assert "e2e4.e7e5" in rows, list(rows)
     assert "e2e4" not in rows, list(rows)
     label = _text(rows["e2e4.e7e5"])
     assert re.search(r"(?<!\d)1\.\s*e4\s+e5(?![\w])", label), label
-    assert _games(rows["e2e4.e7e5"]) == "2"
+    assert _games(rows["e2e4.e7e5"]) == "3"
 
     # "Where you leave it": the player's 2.Bc4 instead of 2.Nf3, and (plan 038 M5's fourth game) 1.d4
-    # instead of 1.e4; never the opponent's Qg5.
+    # instead of 1.e4, and (plan 046 M2's fifth game) 3.d4 instead of 3.Bc4; never the opponent's Qg5.
     exits = [_text(el) for el in _marked(root, "data-exit")]
-    assert len(exits) == 2, exits
-    bishop = [text for text in exits if "Bc4" in text]
+    assert len(exits) == 3, exits
+    bishop = [text for text in exits if "Bc4" in text and "Nf3" in text]
     assert len(bishop) == 1, exits
-    assert "Nf3" in bishop[0] and bishop[0].index("Bc4") < bishop[0].index("Nf3"), bishop[0]
-    pawn = [text for text in exits if "d4" in text]
-    assert len(pawn) == 1 and "e4" in pawn[0] and pawn[0].index("d4") < pawn[0].index("e4"), exits
+    assert bishop[0].index("Bc4") < bishop[0].index("Nf3"), bishop[0]
+    pawn = [text for text in exits if "d4" in text and "e4" in text]
+    assert len(pawn) == 1 and pawn[0].index("d4") < pawn[0].index("e4"), exits
+    scotch = [text for text in exits if "3. d4" in text]
+    assert len(scotch) == 1 and scotch[0].index("d4") < scotch[0].index("Bc4"), exits
     assert not any("Qg5" in text for text in exits), exits
 
     # The repertoire card with the seed file's one line.
