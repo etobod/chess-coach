@@ -43,6 +43,8 @@ class Evaluation:
     mated: chess.Color | None = None
     best_move: str | None = None
     lines: list[list[str]] = field(default_factory=list)
+    # One `[cp, mate]` pair per engine line, White's view; None when not known (a row stored before 0011).
+    line_scores: list | None = None
     # Where the result came from: `engine`, `cache`, `tablebase` or `game_over`.
     source: str = "engine"
 
@@ -66,6 +68,7 @@ class Evaluator:
         db: sqlite3.Connection,
         client=None,
         engine_path: Path | str | None = None,
+        multipv: int | None = None,
     ):
         self.settings = settings
         self.conn = db
@@ -74,7 +77,8 @@ class Evaluator:
         self._engine: chess.engine.SimpleEngine | None = None
         self._engine_key: str | None = None
         self.depth = int(settings.get("engine.depth"))
-        self.multipv = int(settings.get("engine.multipv"))
+        # `multipv` overrides `engine.multipv` (the drills job asks for at least two lines).
+        self.multipv = int(settings.get("engine.multipv")) if multipv is None else int(multipv)
         # Positions the engine itself evaluated in this evaluator's life, and the seconds it took.
         self.engine_positions = 0
         self.engine_seconds = 0.0
@@ -127,20 +131,25 @@ class Evaluator:
 
     def _cached(self, key: str, engine_key: str) -> Evaluation | None:
         row = self.conn.execute(
-            "SELECT score_cp, score_mate, best_move_uci, pv_uci FROM positions WHERE fen_key = ? AND engine_key = ?",
+            "SELECT score_cp, score_mate, best_move_uci, pv_uci, line_scores_json FROM positions"
+            " WHERE fen_key = ? AND engine_key = ?",
             (key, engine_key),
         ).fetchone()
         if row is None:
             return None
         lines = json.loads(row[3]) if row[3] else []
-        return Evaluation(cp=row[0], mate=row[1], best_move=row[2], lines=lines, source="cache")
+        line_scores = json.loads(row[4]) if row[4] is not None else None
+        return Evaluation(cp=row[0], mate=row[1], best_move=row[2], lines=lines, line_scores=line_scores,
+                          source="cache")
 
     def _store(self, key: str, engine_key: str, depth: int, result: Evaluation) -> None:
         # OR IGNORE: another process may have stored the same position meanwhile.
+        scores = None if result.line_scores is None else json.dumps(result.line_scores)
         self.conn.execute(
-            "INSERT OR IGNORE INTO positions (fen_key, engine_key, depth, score_cp, score_mate, best_move_uci, pv_uci) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (key, engine_key, depth, result.cp, result.mate, result.best_move, json.dumps(result.lines)),
+            "INSERT OR IGNORE INTO positions (fen_key, engine_key, depth, score_cp, score_mate, best_move_uci, pv_uci,"
+            " line_scores_json, line_multipv) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (key, engine_key, depth, result.cp, result.mate, result.best_move, json.dumps(result.lines),
+             scores, None if scores is None else self.multipv),
         )
         self.conn.commit()
 
@@ -158,6 +167,16 @@ class Evaluator:
         if isinstance(infos, dict):
             infos = [infos]
         lines = [[move.uci() for move in info.get("pv", [])] for info in infos]
+        line_scores = []
+        for info in infos:
+            line_score = info.get("score")
+            if line_score is None:
+                # A partial answer: no line scores at all, so no drill is judged on fewer lines than asked for.
+                line_scores = None
+                break
+            line_white = line_score.white()
+            line_mate = line_white.mate()
+            line_scores.append([None if line_mate is not None else line_white.score(), line_mate])
         score = infos[0].get("score") if infos else None
         if score is None:
             raise EngineFailed(f"the engine gave no score for {board.fen()}")
@@ -168,8 +187,33 @@ class Evaluator:
             mate=mate,
             best_move=lines[0][0] if lines and lines[0] else None,
             lines=lines,
+            line_scores=line_scores,
             source="engine",
         )
+
+    def evaluate_lines(self, board: chess.Board) -> Evaluation:
+        """As `evaluate`, but with every line's score: a cached row without them is analysed again.
+
+        Used only to build drills; the row's other columns stay as they were.
+        """
+        if board.outcome() is not None:
+            return self.evaluate(board)
+        key = fen_key(board)
+        engine_key = self.engine_key
+        cached = self._cached(key, engine_key)
+        if cached is not None and cached.line_scores is not None:
+            return cached
+        result = self._analyse(chess.Board(board.fen()))
+        if cached is None:
+            self._store(key, engine_key, self.depth, result)
+        elif result.line_scores is not None:
+            self.conn.execute(
+                "UPDATE positions SET line_scores_json = ?, line_multipv = ?"
+                " WHERE fen_key = ? AND engine_key = ? AND line_scores_json IS NULL",
+                (json.dumps(result.line_scores), self.multipv, key, engine_key),
+            )
+            self.conn.commit()
+        return result
 
     def evaluate(self, board: chess.Board) -> Evaluation:
         """The position's score (White's view), best move and lines; each position reaches the engine once."""

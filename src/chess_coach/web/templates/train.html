@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% block title %}{{ t('train.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+{#- Polish needs three plural forms (one, few, many); English uses the same text for few and many. -#}
+{% macro plural(key, n) -%}
+{%- set m10 = n % 10 -%}{%- set m100 = n % 100 -%}
+{{- t(key ~ ('.one' if n == 1 else ('.few' if 2 <= m10 <= 4 and not (12 <= m100 <= 14) else '.many')), count=n) -}}
+{%- endmacro %}
+{% set months = [t('games.month.1'), t('games.month.2'), t('games.month.3'), t('games.month.4'), t('games.month.5'), t('games.month.6'), t('games.month.7'), t('games.month.8'), t('games.month.9'), t('games.month.10'), t('games.month.11'), t('games.month.12')] %}
+{% macro day(iso) -%}
+{%- if iso and iso | length >= 10 -%}{%- set month = iso[5:7] | int -%}{{ iso[8:10] | int }} {{ months[month - 1] if 1 <= month <= 12 else iso[5:7] }} {{ iso[0:4] }}{%- else -%}{{ iso or '' }}{%- endif -%}
+{%- endmacro %}
+{% set d = view.drill %}
+{% set a = view.answer %}
+{% set state = a.state if a else 'idle' %}
+<div class="train{% if view.empty == 'no_drills' %} train--bare{% endif %}" data-train>
+  <div class="train__rail">
+    <header class="train__head">
+      <h1 class="train__title">{{ t('train.title') }}</h1>
+      <p class="train__lead">{{ t('train.lead') }}</p>
+    </header>
+
+    {% if view.empty != 'no_drills' %}
+    <section class="train-tiles" aria-label="{{ t('train.tiles.label') }}">
+      <div class="train-tile train-tile--due" data-tile="due"><span class="train-tile__value">{{ view.tiles.due }}</span><span class="train-tile__label">{{ t('train.tile.due') }}</span></div>
+      <div class="train-tile" data-tile="new"><span class="train-tile__value">{{ view.tiles.new }}</span><span class="train-tile__label">{{ t('train.tile.new') }}</span></div>
+      <div class="train-tile train-tile--learned" data-tile="learned"><span class="train-tile__value">{{ view.tiles.learned }}</span><span class="train-tile__label">{{ t('train.tile.learned') }}</span></div>
+    </section>
+
+    {% if view.queue %}
+    <section class="train-queue" aria-labelledby="train-queue-title">
+      <h2 id="train-queue-title" class="train-queue__title">{{ t('train.queue.title') }}</h2>
+      <ol class="train-queue__rows">
+        {% for q in view.queue %}
+        <li data-queue-item="{{ q.id }}">
+          <a class="train-queue__row" href="{{ q.href }}"{% if q.current %} aria-current="true"{% endif %}>
+            {% set status = 'new' if q.reviews == 0 else 'due' %}
+            <span class="train-queue__dot train-queue__dot--{{ status }}" data-status="{{ status }}" aria-hidden="true"></span><span class="visually-hidden">{% set status_key = 'train.queue.status.' ~ status %}{{ t(status_key) }}</span>
+            <span class="train-queue__move">{{ q.move }}</span>
+            <span class="train-queue__opponent">{{ q.opponent or '' }}</span>
+            <span class="train-queue__interval" data-interval title="{{ t('train.queue.interval') }}">{{ plural('train.days', q.interval_days) }}</span>
+          </a>
+        </li>
+        {% endfor %}
+      </ol>
+    </section>
+    {% endif %}
+
+    {% set boxes = view.boxes %}
+    {% set days_list = boxes | join(', ') if boxes | length < 2 else (boxes[:-1] | join(', ')) ~ ' ' ~ t('train.boxes.and') ~ ' ' ~ boxes[-1] %}
+    <p class="train__boxes" data-boxes-line>{{ t('train.boxes.line', days=days_list, reset=plural('train.reset', view.reset_days)) }}</p>
+    {% endif %}
+  </div>
+
+  {% if view.empty == 'no_drills' %}
+  <section class="train-empty" data-empty="no_drills" aria-labelledby="train-empty-title">
+    <h2 id="train-empty-title" class="train-empty__title">{{ t('train.empty.no_drills.title') }}</h2>
+    <p class="train-empty__text">{{ t('train.empty.no_drills.text') }}</p>
+    <a class="button button--primary" href="/games">{{ t('train.empty.no_drills.action') }}</a>
+  </section>
+  {% elif view.empty == 'none_due' %}
+  <section class="train-empty" data-empty="none_due" aria-labelledby="train-empty-title">
+    <h2 id="train-empty-title" class="train-empty__title">{{ t('train.empty.none_due.title') }}</h2>
+    {% if view.next_due_on %}<p class="train-empty__text" data-next-due="{{ view.next_due_on }}">{{ t('train.empty.none_due.next', date=day(view.next_due_on)) }}</p>{% endif %}
+    <a class="button button--outline" href="/">{{ t('train.empty.none_due.back') }}</a>
+  </section>
+  {% elif d %}
+  <section class="train__play" aria-labelledby="train-prompt-title">
+    <div class="train-prompt">
+      <span class="train-prompt__side train-prompt__side--{{ d.side }}" aria-hidden="true"></span>
+      <h2 id="train-prompt-title" class="train-prompt__title">{{ t('train.prompt.title') }}</h2>
+      <p class="train-prompt__context"><span>{% set side_key = 'train.prompt.' ~ d.side %}{{ t(side_key) }}</span> <span data-you-played>{{ t('train.prompt.played', move=d.played) }}</span></p>
+    </div>
+
+    <div class="board train__board" data-board data-board-theme="{{ board.theme }}" data-coordinates="{{ board.coordinates }}" data-sprite="{{ board.sprite }}" data-fen="{{ a.fen_after if a and a.fen_after else d.fen }}" data-drill-fen="{{ d.fen }}" data-orientation="{{ d.orientation }}" data-side="{{ d.side }}" data-hint="{{ d.hint_arrow }}" data-label="{{ t('train.board.label') }}"{% if a and a.played_uci %} data-last-move="{{ a.played_uci[:4] }}"{% endif %}{% if a and state == 'wrong' and a.reply_uci %} data-reply="{{ a.reply_uci[:4] }}"{% endif %}>
+      <div class="board__surface"></div>
+      <noscript><p class="board__noscript">{{ t('train.noscript') }}</p></noscript>
+    </div>
+
+    <form class="train-form" method="post" action="{{ d.answer_url }}" data-answer-form{% if state == 'right' %} hidden{% endif %}>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="hints" value="0" data-hints-field>
+      <label class="train-form__label" for="train-move">{{ t('train.form.label') }}</label>
+      <div class="train-form__row">
+        <input id="train-move" class="input input--mono train-form__input" type="text" name="move" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="{{ t('train.form.placeholder') }}" required>
+        <button type="submit" class="button button--outline train-form__submit">{{ t('train.form.submit') }}</button>
+      </div>
+      <p class="train-form__message" data-answer-message role="status" aria-live="polite"></p>
+    </form>
+  </section>
+
+  <div class="train__side">
+    <section class="train-state train-state--{{ state }}" data-train-state="{{ state }}" data-drill="{{ d.id }}" aria-label="{{ t('train.state.label') }}" aria-live="polite">
+      <div class="train-state__part" data-state-part="idle"{% if state != 'idle' %} hidden{% endif %}>
+        <h3 class="train-state__title">{{ t('train.idle.title') }}</h3>
+        {% if d.date %}<p class="train-state__text" data-game-date="{{ d.date }}"{% if d.opponent %} data-opponent{% endif %}>{% if d.opponent %}{{ t('train.idle.game', date=day(d.date), opponent=d.opponent) }}{% else %}{{ t('train.idle.game_no_opponent', date=day(d.date)) }}{% endif %}</p>
+        {% elif d.opponent %}<p class="train-state__text" data-opponent>{{ d.opponent }}</p>{% endif %}
+        {% if d.win_before is not none %}<p class="train-state__text" data-win-before>{{ t('train.idle.win', value=d.win_before) }}</p>{% endif %}
+      </div>
+
+      <div class="train-state__part" data-state-part="wrong"{% if state != 'wrong' %} hidden{% endif %}>
+        <h3 class="train-state__title train-state__title--wrong">{{ t('train.wrong.title') }}</h3>
+        <p class="train-verdict train-verdict--wrong" data-slot="played">{{ a.played_san ~ '?' if a and state == 'wrong' else '' }}</p>
+        <p class="train-state__text" data-slot="reply-line"{% if a and state == 'wrong' and not a.reply_san %} hidden{% endif %}><span class="train-state__move" data-slot="reply">{{ a.reply_san if a and state == 'wrong' and a.reply_san else '' }}</span> {{ t('train.wrong.reply') }}</p>
+        <p class="train-state__text" data-slot="no-reply"{% if not (a and state == 'wrong' and not a.reply_san) %} hidden{% endif %}>{{ t('train.wrong.no_reply') }}</p>
+        <div class="train-state__actions">
+          <a class="button train-state__retry" href="/train?drill={{ d.id }}" data-retry>{{ t('train.wrong.retry') }}</a>
+        </div>
+      </div>
+
+      <div class="train-state__part" data-state-part="right"{% if state != 'right' %} hidden{% endif %}>
+        <h3 class="train-state__title train-state__title--right">{{ t('train.right.title') }}</h3>
+        <p class="train-verdict train-verdict--right" data-slot="played">{{ a.played_san ~ '!' if a and state == 'right' else '' }}</p>
+        <p class="train-state__text" data-slot="first-choice"{% if not (a and state == 'right' and a.best_san and a.best_san != a.played_san) %} hidden{% endif %}>{% if a and a.best_san %}{{ t('train.right.first_choice', move=a.best_san) }}{% endif %}</p>
+        <p class="train-state__note" data-slot="schedule">{% if a and state == 'right' %}{% if a.scheduled and a.interval_days is not none %}{{ t('train.right.next_review', days=plural('train.days', a.interval_days), date=day(a.next_review_on)) }}{% else %}{{ t('train.right.not_scheduled') }}{% endif %}{% endif %}</p>
+        <div class="train-state__actions">
+          <a class="button button--primary" href="{{ view.next_href }}" data-next>{{ t('train.right.next') if view.next_href != '/train' else t('train.right.finish') }}</a>
+        </div>
+      </div>
+
+      <p class="train-state__note" data-engine-off{% if not (a and a.checked_with_engine is sameas false) %} hidden{% endif %}>{{ t('train.engine_off') }}</p>
+    </section>
+
+    <section class="train-hints" data-hints aria-labelledby="train-hints-title">
+      <div class="train-hints__head">
+        <h3 id="train-hints-title" class="train-hints__title">{{ t('train.hints.title') }}</h3>
+        <span class="train-hints__used" data-hints-used>{{ t('train.hints.used', used=0, max=view.max_hints) }}</span>
+      </div>
+      <ol class="train-hints__list" aria-live="polite">
+        <li class="train-hints__item" data-hint-level="1" hidden>{{ d.hints[0] }}</li>
+        <li class="train-hints__item" data-hint-level="2" hidden>{{ t('train.hint.square', square=d.hints[1]) }}</li>
+        <li class="train-hints__item" data-hint-level="3" hidden>{{ t('train.hint.move', move=d.hints[2]) }}</li>
+      </ol>
+      <button type="button" class="button button--small button--outline train-hints__more" data-hint-next hidden>{{ t('train.hints.show.1') }}</button>
+      <p class="train-hints__cost">{{ t('train.hints.cost') }}</p>
+    </section>
+  </div>
+  {% set day_texts = {} %}
+  {% for b in view.boxes %}{% set _ = day_texts.update({b | string: plural('train.days', b) | string}) %}{% endfor %}
+  {% set texts = {
+    'hintsUsed': t('train.hints.used'),
+    'hintLabels': [t('train.hints.show.1'), t('train.hints.show.2'), t('train.hints.show.3')],
+    'days': day_texts,
+    'months': months,
+    'nextReview': t('train.right.next_review'),
+    'notScheduled': t('train.right.not_scheduled'),
+    'firstChoice': t('train.right.first_choice'),
+    'checking': t('train.form.checking'),
+    'illegal': t('train.form.illegal'),
+    'failed': t('train.form.failed')
+  } %}
+  <script type="application/json" data-train-texts>{{ texts | tojson }}</script>
+  {% endif %}
+</div>
+{% if d and not view.empty %}<script src="/static/js/board_look_logic.js"></script><script src="/static/js/train_logic.js"></script><script type="module" src="/static/js/train.js"></script>{% endif %}
+{% endblock %}

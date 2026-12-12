@@ -759,3 +759,52 @@ def _sql_one(data_dir, query, params=()):
         return conn.execute(query, params).fetchone()[0]
     finally:
         conn.close()
+
+
+# Training block (plan 043 M5 K6). Assumptions beyond those above (the plan fixes the link `/train`, the
+# `data-empty="none_due"` marker and the setting `training.seconds_per_position`; not the rest):
+# - the training block is the one element carrying `data-training-block`; a profile without drills has none;
+# - inside it: an element carrying `data-due-count` ("N positions due today", N its only number), an element
+#   carrying `data-minutes` ("… about M minutes", M its only number) and an <a> whose `href` path is `/train`;
+# - with drills but none due, the block itself or an element inside it carries `data-empty="none_due"`.
+
+
+def _train_links(block):
+    return [el for el in [block, *_walk(block)] if el.tag == "a" and urlsplit(el.attrs.get("href", "")).path == "/train"]
+
+
+def test_training_block(data_dir):
+    _seed(data_dir)
+    seconds = Settings.load().get("training.seconds_per_position")
+    assert seconds == 40, seconds
+
+    # The seeded drills: 2 due today, about ceil(2 * 40 / 60) = 2 minutes, a link to /train.
+    root = _get(_client(data_dir), URL)
+    block = _one(root, "data-training-block")
+    assert _numbers(_text(_inner(block, "data-due-count"))) == ["2"], _text(block)
+    assert _numbers(_text(_inner(block, "data-minutes"))) == ["2"], _text(block)
+    assert _train_links(block), block.attrs
+    assert not [el for el in [block, *_walk(block)] if el.attrs.get("data-empty") == "none_due"]
+
+    # Drills, none due: the none_due state, still with the link.
+    later = (datetime.now().date() + timedelta(days=5)).isoformat()
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        conn.execute("UPDATE drills SET due_on = ?", (later,))
+        conn.commit()
+    finally:
+        conn.close()
+    root = _get(_client(data_dir), URL)
+    block = _one(root, "data-training-block")
+    assert [el for el in [block, *_walk(block)] if el.attrs.get("data-empty") == "none_due"], _text(block)
+    assert _train_links(block), block.attrs
+
+    # No drills: no block.
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        conn.execute("DELETE FROM drills")
+        conn.commit()
+    finally:
+        conn.close()
+    root = _get(_client(data_dir), URL)
+    assert not _marked(root, "data-training-block")

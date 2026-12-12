@@ -19,7 +19,7 @@ from chess_coach.settings import Field, Settings, SettingsError
 # Sections of the page, in the order of `Settings.dc.html`; a field group the list
 # does not name yet goes at the end, so a later plan's group shows without work here.
 GROUP_ORDER = ("ui", "profiles", "import", "engine", "tablebase", "thresholds", "lenses", "notes", "ai", "repertoire",
-               "openings", "dashboard", "mistakes", "jobs", "app")
+               "openings", "dashboard", "mistakes", "training", "jobs", "app")
 # Choices up to this many show as a segmented control, more as a select.
 SEGMENTED_MAX = 4
 # Choices shown as a select whatever their count: their labels are too long for a segment.
@@ -48,6 +48,8 @@ def _text(field: Field, value: Any) -> str:
         if number.is_integer():
             return str(int(number))
         return str(value)
+    if field.type == "intlist" and isinstance(value, list):
+        return ", ".join(str(item) for item in value)
     return str(value)
 
 
@@ -70,6 +72,7 @@ def _widget(field: Field) -> str:
         "float": "number",
         "bool": "toggle",
         "str": "text",
+        "intlist": "text",
         "secret": "secret",
         "multichoice": "checks",
         "choice": "segmented" if len(field.choices) <= SEGMENTED_MAX and field.key not in SELECT_ALWAYS
@@ -108,7 +111,7 @@ def field_view(field: Field, value: Any, t: Translate, *, error: str | None = No
     elif widget == "secret":
         view["is_set"] = is_set
     else:
-        view["value"] = value
+        view["value"] = _text(field, value) if field.type == "intlist" else value
     return view
 
 
@@ -155,6 +158,9 @@ def _error(field: Field, raw: Any, t: Translate) -> str:
         return t("settings.error.range", minimum=_text(field, field.minimum), maximum=_text(field, field.maximum))
     if field.type == "multichoice":
         return t("settings.error.pick_one")
+    if field.type == "intlist":
+        return t("settings.error.increasing_list", minimum=_text(field, field.minimum),
+                 maximum=_text(field, field.maximum))
     return t("settings.error.choice")
 
 

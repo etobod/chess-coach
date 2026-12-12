@@ -453,3 +453,50 @@ def test_mistakes_settings(data_dir):
         catalogue = json.loads((locales / f"{language}.json").read_text(encoding="utf-8"))
         assert catalogue.get(field.label), (language, field.label)
         assert catalogue.get("settings.group.mistakes"), language
+
+
+def test_intlist_field():
+    """Plan 043 M2 K1: the intlist field type accepts a strictly increasing list within its limits."""
+    from chess_coach.settings import Field
+
+    field = Field(key="training.boxes", type="intlist", default=[1, 3, 7, 21], group="training",
+                  label="settings.training.boxes", minimum=1, maximum=365)
+    assert field.validate([1, 3, 7, 21]) == [1, 3, 7, 21]
+    for bad in ([], [3, 1], [1, 1], [0, 2], [1, 400], ["1"], [True, 2], [1.5, 2], "1, 3", None):
+        with pytest.raises(SettingsError):
+            field.validate(bad)
+    assert field.parse("1, 3,7") == [1, 3, 7]
+    for bad in ("1, x", "", "3, 1", " , "):
+        with pytest.raises(SettingsError):
+            field.parse(bad)
+
+
+TRAINING_DEFAULTS = {
+    "training.boxes": ("intlist", [1, 3, 7, 21], 1, 365),
+    "training.answer_tolerance": ("float", 10, 0, 50),
+    "training.unique_margin": ("float", 10, 0, 50),
+    "training.min_quality": ("choice", "mistake", None, None),
+    "training.hint_cap_some": ("int", 2, 1, 10),
+    "training.hint_cap_all": ("int", 1, 1, 10),
+    "training.drill_multipv": ("int", 2, 2, 5),
+    "training.seconds_per_position": ("int", 40, 5, 600),
+    "training.queue_size": ("int", 6, 1, 100),
+}
+
+
+def test_training_defaults(data_dir):
+    """Plan 043 M2 K2: every training field with its type, default, limits and group."""
+    from chess_coach.lenses.dictionary import QUALITY_ORDER
+
+    settings = _load()
+    training = {key for key in settings.fields if key.startswith("training.")}
+    assert training == set(TRAINING_DEFAULTS)
+    for key, (type_, default, low, high) in TRAINING_DEFAULTS.items():
+        field = settings.field(key)
+        assert (field.type, field.group, field.minimum, field.maximum) == (type_, "training", low, high), key
+        assert settings.get(key) == default, key
+    assert settings.field("training.min_quality").choices == QUALITY_ORDER
+    assert Settings.load().get("training.boxes") == [1, 3, 7, 21]
+    settings.set("training.boxes", [2, 5])
+    settings.save()
+    assert _load().get("training.boxes") == [2, 5]

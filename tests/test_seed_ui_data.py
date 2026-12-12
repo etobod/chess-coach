@@ -319,6 +319,70 @@ def test_seed_note(tmp_path, monkeypatch):
     assert unescape(box.group(1)) == text
 
 
+def test_seed_adds_drills(tmp_path, monkeypatch):
+    """Plan 043 M3 K5: four drills for alice (two due on the seed day, one never reviewed, one due later,
+    one in box 4); with the fake engine found, `queue_drills_on_start()` queues no job."""
+    from datetime import date, datetime, timezone
+
+    from test_drills_job import _queue_on_start
+
+    folder = tmp_path / "ui-game"
+    before = {date.today(), datetime.now(timezone.utc).date()}
+    result = _run(folder)
+    after = {date.today(), datetime.now(timezone.utc).date()}
+    assert result.returncode == 0, result.stderr
+
+    conn = sqlite3.connect(folder / "coach.sqlite3")
+    try:
+        rows = conn.execute(
+            "SELECT d.due_on, d.reviews, d.box FROM drills d JOIN games g ON g.id = d.game_id"
+            " JOIN profiles p ON p.id = g.profile_id WHERE p.username = 'alice' ORDER BY d.id").fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 4, rows
+    assert sum(1 for _, reviews, _ in rows if reviews == 0) == 1, rows
+    assert sum(1 for _, _, box in rows if box == 4) == 1, rows
+
+    def fits(day):
+        today = day.isoformat()
+        due_today = sum(1 for due_on, _, _ in rows if due_on[:10] == today)
+        due_later = sum(1 for due_on, _, _ in rows if due_on[:10] > today)
+        return due_today == 2 and due_later >= 1
+
+    # The run may cross midnight; the seed day is today on one side of it, local or UTC.
+    assert any(fits(day) for day in before | after), rows
+
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    from chess_coach import db
+    from chess_coach.settings import Settings
+
+    from chess_coach import drills, jobs
+    from chess_coach.engine.setup import find_engine
+
+    # The seed's own engine, as saved in the folder's settings: its path is part of the check key.
+    settings = Settings.load()
+    engine_path = find_engine(settings)
+    assert engine_path is not None, "the seeded folder has no engine of its own"
+    key = drills.check_key(settings, engine_path)
+
+    conn = db.connect()
+    try:
+        jobs_before = [tuple(row) for row in conn.execute("SELECT id, kind, state FROM jobs ORDER BY id").fetchall()]
+        # Under the seed's own key no candidate is left: each qualifying move is a drill or has a check row.
+        assert jobs._drill_candidates(conn, settings, key) == []
+    finally:
+        conn.close()
+
+    _queue_on_start()
+
+    conn = db.connect()
+    try:
+        jobs_after = [tuple(row) for row in conn.execute("SELECT id, kind, state FROM jobs ORDER BY id").fetchall()]
+    finally:
+        conn.close()
+    assert jobs_after == jobs_before
+
+
 def test_seed_review(tmp_path, monkeypatch):
     """Plan 029 M6 K6: the seeded note has one ok review under its real hash, shown on /games/3?ply=6."""
     folder = tmp_path / "ui-game"

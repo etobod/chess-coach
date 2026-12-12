@@ -226,3 +226,117 @@ def test_explanations_migration(tmp_path, data_dir):
         assert "jobs_state" in {row[1] for row in upgraded.execute("PRAGMA index_list(jobs)").fetchall()}
     finally:
         upgraded.close()
+
+
+def test_0011_adds_line_scores(tmp_path, data_dir):
+    """Plan 043 M1 K1: 0011 adds `line_scores_json` and `line_multipv` to `positions`;
+    a row stored before the migration has NULL in both."""
+    old = db.connect(migrations_dir=_migrations_until(tmp_path, 10))
+    try:
+        assert old.execute("PRAGMA user_version").fetchone()[0] == 10
+        old_columns = {row[1] for row in old.execute("PRAGMA table_info(positions)").fetchall()}
+        assert "line_scores_json" not in old_columns
+        assert "line_multipv" not in old_columns
+        old.execute(
+            "INSERT INTO positions (fen_key, engine_key, depth, score_mate) VALUES (?, ?, 0, 1)",
+            ("8/8/8/8/8/8/8/K6k w - -", "old-engine-key"),
+        )
+        old.commit()
+    finally:
+        old.close()
+
+    upgraded = db.connect()
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] >= 11
+        columns = {row[1] for row in upgraded.execute("PRAGMA table_info(positions)").fetchall()}
+        assert {"line_scores_json", "line_multipv"} <= columns
+        rows = upgraded.execute(
+            "SELECT fen_key, line_scores_json, line_multipv FROM positions"
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [("8/8/8/8/8/8/8/K6k w - -", None, None)]
+    finally:
+        upgraded.close()
+
+
+def _unique_column_sets(conn, table):
+    """The column lists of every UNIQUE index (constraint or index) on `table`."""
+    sets = []
+    for row in conn.execute(f"PRAGMA index_list({table})").fetchall():
+        name, unique = row[1], row[2]
+        if not unique:
+            continue
+        columns = [info[2] for info in conn.execute(f"PRAGMA index_info('{name}')").fetchall()]
+        sets.append(columns)
+    return sets
+
+
+def test_0012_adds_drills(tmp_path, data_dir):
+    """Plan 043 M2 K6: 0012 creates `drills` with its UNIQUE (game_id, ply)."""
+    old = db.connect(migrations_dir=_migrations_until(tmp_path, 11))
+    try:
+        assert old.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert "drills" not in _tables(old)
+    finally:
+        old.close()
+
+    upgraded = db.connect()
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] >= 12
+        assert "drills" in _tables(upgraded)
+        columns = {row[1] for row in upgraded.execute("PRAGMA table_info(drills)").fetchall()}
+        assert {"id", "game_id", "ply", "fen", "best_move_uci", "box", "due_on", "reviews",
+                "last_reviewed_on", "source", "created_at"} <= columns
+        assert ["game_id", "ply"] in _unique_column_sets(upgraded, "drills")
+
+        upgraded.execute("INSERT INTO profiles (id, source, username, created_at) VALUES (1, 'lichess', 'alice', '2026-01-01')")
+        upgraded.execute("INSERT INTO games (id, profile_id, source_game_id, pgn) VALUES (1, 1, 'g1', '')")
+        insert = ("INSERT INTO drills (game_id, ply, fen, best_move_uci, box, due_on, reviews, source, created_at)"
+                  " VALUES (1, ?, 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', 'e2e4', 1,"
+                  " '2026-12-12', 0, 'auto', '2026-12-12T00:00:00Z')")
+        upgraded.execute(insert, (5,))
+        with pytest.raises(sqlite3.IntegrityError):
+            upgraded.execute(insert, (5,))
+        # Another ply of the same game is a different drill.
+        upgraded.execute(insert, (7,))
+        assert upgraded.execute("SELECT COUNT(*) FROM drills").fetchone()[0] == 2
+    finally:
+        upgraded.close()
+
+
+# Kinds a `jobs` row may have had before 0013; only those the database at 0012 takes are checked after.
+_KNOWN_KINDS = ("sync", "analyze", "setup_engine", "lenses", "explain", "review", "note_review")
+
+
+def test_0013_drills_job_kind(tmp_path, data_dir):
+    """Plan 043 M3 K1: after 0013 a `drills` job can be queued; the jobs rows from before are kept."""
+    old = db.connect(migrations_dir=_migrations_until(tmp_path, 12))
+    try:
+        assert old.execute("PRAGMA user_version").fetchone()[0] == 12
+        old.execute("INSERT INTO jobs (kind, params_json, state, done, total, message) VALUES"
+                    " ('analyze', '{\"profile_id\": 1}', 'done', 3, 3, 'ok')")
+        old.execute("INSERT INTO jobs (kind, params_json, state) VALUES ('lenses', '{}', 'queued')")
+        old.execute("INSERT INTO jobs (kind, params_json, state) VALUES ('explain', '{}', 'failed')")
+        assert not _accepts_kind(old, "drills")
+        kinds_before = {kind for kind in _KNOWN_KINDS if _accepts_kind(old, kind)}
+        old.commit()
+        before = [tuple(row) for row in old.execute("SELECT * FROM jobs ORDER BY id").fetchall()]
+    finally:
+        old.close()
+    assert len(before) == 3
+
+    upgraded = db.connect()
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] >= 13
+        # The rows from before the migration are kept, every column as it was.
+        assert [tuple(row) for row in upgraded.execute("SELECT * FROM jobs ORDER BY id").fetchall()] == before
+        # `drills` is now accepted, every kind accepted before still is, an unknown kind is not.
+        kinds_after = {kind for kind in _KNOWN_KINDS if _accepts_kind(upgraded, kind)}
+        assert kinds_after == kinds_before
+        assert _accepts_kind(upgraded, "drills") is True
+        assert _accepts_kind(upgraded, "unknown_kind") is False
+        cursor = upgraded.execute("INSERT INTO jobs (kind, params_json, state) VALUES ('drills', '{}', 'queued')")
+        upgraded.commit()
+        state = upgraded.execute("SELECT kind, state FROM jobs WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        assert tuple(state) == ("drills", "queued")
+    finally:
+        upgraded.close()

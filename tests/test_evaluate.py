@@ -236,3 +236,130 @@ def test_fen_key_ignores_counters(data_dir, tmp_path, fixtures_dir):
     assert _go_count(count_file) == 1
     assert rows == 1
     assert first == second == AFTER_E4_EXPECTED
+
+
+# Plan 043 M1: one [cp, mate] pair per engine line, from White's view. With the
+# default multipv of 2, the two first lines of AFTER_E4_SCORES (Black's view
+# -30 and -40) give White-view +30 and +40.
+AFTER_E4_LINE_SCORES = [[30, None], [40, None]]
+
+
+def _pairs(line_scores):
+    """Line scores as plain lists, whether the pairs are tuples or lists."""
+    return None if line_scores is None else [list(pair) for pair in line_scores]
+
+
+def _stored_row(conn):
+    rows = conn.execute(
+        "SELECT line_scores_json, line_multipv, score_cp, best_move_uci, pv_uci FROM positions"
+    ).fetchall()
+    assert len(rows) == 1
+    return tuple(rows[0])
+
+
+def test_line_scores_stored_and_cached(data_dir, tmp_path, fixtures_dir):
+    wrapper, count_file = _install_fake_engine(tmp_path, fixtures_dir, AFTER_E4_SCORES)
+    conn = db_module.connect()
+    evaluator = Evaluator(_settings(wrapper), conn)
+    try:
+        first = evaluator.evaluate(_after_e4())
+        assert _go_count(count_file) == 1
+        line_scores_json, line_multipv, *_ = _stored_row(conn)
+        second = evaluator.evaluate(_after_e4())
+    finally:
+        _close(evaluator)
+        conn.close()
+
+    assert _pairs(first.line_scores) == AFTER_E4_LINE_SCORES
+    assert json.loads(line_scores_json) == AFTER_E4_LINE_SCORES
+    assert line_multipv == 2
+    # The second call came from the cache: the engine was not asked again.
+    assert _go_count(count_file) == 1
+    assert _pairs(second.line_scores) == AFTER_E4_LINE_SCORES
+
+
+def test_evaluate_lines_fills_missing_scores(data_dir, tmp_path, fixtures_dir):
+    wrapper, count_file = _install_fake_engine(tmp_path, fixtures_dir, AFTER_E4_SCORES)
+    conn = db_module.connect()
+    evaluator = Evaluator(_settings(wrapper), conn)
+    try:
+        evaluator.evaluate(_after_e4())
+        assert _go_count(count_file) == 1
+        # A row as stored before migration 0011: no line scores.
+        conn.execute("UPDATE positions SET line_scores_json = NULL, line_multipv = NULL")
+        conn.commit()
+        _, _, score_cp, best_move_uci, pv_uci = _stored_row(conn)
+
+        cached = evaluator.evaluate(_after_e4())
+        count_after_evaluate = _go_count(count_file)
+
+        evaluator.evaluate_lines(_after_e4())
+        count_after_lines = _go_count(count_file)
+        after = _stored_row(conn)
+    finally:
+        _close(evaluator)
+        conn.close()
+
+    # evaluate() keeps its behaviour: a cache hit, without the engine.
+    assert count_after_evaluate == 1
+    assert _view(cached) == AFTER_E4_EXPECTED
+    assert cached.line_scores is None
+    # evaluate_lines() treats the NULL row as a miss and analyses again.
+    assert count_after_lines == 2
+    assert json.loads(after[0]) == AFTER_E4_LINE_SCORES
+    # The row's other columns are as they were.
+    assert after[2:] == (score_cp, best_move_uci, pv_uci)
+
+
+def test_multipv_override(data_dir, tmp_path, fixtures_dir):
+    """Plan 043 M1 K4: a `multipv` given to the constructor wins over `engine.multipv`."""
+    wrapper, _ = _install_fake_engine(tmp_path, fixtures_dir, AFTER_E4_SCORES)
+    settings = _settings(wrapper)
+    settings.set("engine.multipv", 1)
+    conn = db_module.connect()
+    plain = Evaluator(settings, conn)
+    override = Evaluator(settings, conn, multipv=3)
+    try:
+        plain_key = plain.engine_key
+        override_key = override.engine_key
+    finally:
+        _close(plain)
+        _close(override)
+        conn.close()
+    assert plain_key.endswith("multipv 1")
+    assert override_key.endswith("multipv 3")
+
+
+class _PartialEngine:
+    """An engine whose MultiPV answer has a scoreless second line, as on an early stop."""
+
+    id = {"name": "partial engine"}
+
+    def analyse(self, board, limit, multipv=None):
+        e4, d4, c4 = (chess.Move.from_uci(uci) for uci in ("e2e4", "d2d4", "c2c4"))
+        return [
+            {"score": chess.engine.PovScore(chess.engine.Cp(30), chess.WHITE), "pv": [e4]},
+            {"pv": [d4]},
+            {"score": chess.engine.PovScore(chess.engine.Cp(10), chess.WHITE), "pv": [c4]},
+        ]
+
+
+def test_partial_answer_stores_no_line_scores(data_dir, tmp_path, fixtures_dir):
+    """Final review 043: a scoreless line leaves no line scores, so no drill is judged on it."""
+    from chess_coach import drills
+
+    wrapper, _ = _install_fake_engine(tmp_path, fixtures_dir, AFTER_E4_SCORES)
+    settings = _settings(wrapper)
+    conn = db_module.connect()
+    evaluator = Evaluator(settings, conn, multipv=3)
+    evaluator._start = lambda: _PartialEngine()
+    board = chess.Board()
+    try:
+        result = evaluator.evaluate_lines(board)
+        stored = drills.stored_lines(conn, board.fen())
+    finally:
+        conn.close()
+    assert result.line_scores is None
+    assert result.lines == [["e2e4"], ["d2d4"], ["c2c4"]]
+    assert stored is None
+    assert drills.decide(board.fen(), result.lines, result.line_scores, settings) == "unknown"

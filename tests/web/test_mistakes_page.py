@@ -775,3 +775,288 @@ def test_seeded_cases(seeded):
     plan_key, _text_ = _plan_only(seeded)
     plans = _get(client, f"{URL}?lens=plans")
     assert plan_key in _keys(plans), (plan_key, _keys(plans))
+
+
+# ---------------------------------------------------------------- plan 043 M6: Add to training
+#
+# API assumptions kept in one place (plan 043 M6 fixes the route `POST /mistakes/train`, its fields
+# `game_id`, `ply` and the CSRF token, the 303 to `/mistakes?item=<game_id>-<ply>`, the `data-reason`
+# values and `find_engine(settings)`; not the rest of the markup):
+# - the Add to training form is the one <form> inside the selected panel whose `action` or `hx-post`
+#   has the path `/mistakes/train`; its button is the one submit control inside it (a <button> not of
+#   type "button"/"reset", or an <input type="submit">); "disabled" is the button's `disabled`
+#   attribute, and the button itself carries `data-reason="<result>"`;
+# - the form's CSRF token is an <input> inside it whose name contains "csrf" with a non-empty value,
+#   or a key containing "csrf" with a non-empty value in the form's `hx-headers` JSON; a POST carries
+#   it as that field, as `csrf_token` and in the `X-CSRF-Token` header (as in tests/web/test_security.py);
+# - stored lines come from the real `Evaluator(settings, conn, multipv=2).evaluate_lines(board)` run
+#   against the fake engine of tests/test_evaluate.py (found through `engine.path`), whose score table
+#   is from the side to move's view; "no engine found" is `engine.path` at its default with an empty
+#   `PATH` and no engine in the data folder (as in tests/test_drills_job.py);
+# - the seeded drills and every seeded `positions` row are removed first, so each item's eligibility
+#   comes only from what the test stores.
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from test_evaluate import _install_fake_engine  # noqa: E402
+
+TRAIN_URL = "/mistakes/train"
+WIDE_PAGE = 100
+
+
+def _fen_key(fen):
+    return " ".join(fen.split()[:4])
+
+
+def _unique_lines(fen):
+    """Two engine lines for the side to move, the first far above the second (one clear solution)."""
+    moves = sorted(move.uci() for move in chess.Board(fen).legal_moves)
+    assert moves, fen
+    lines = [{"cp": 500, "pv": [moves[0]]}]
+    if len(moves) > 1:
+        lines.append({"cp": -200, "pv": [moves[1]]})
+    return lines
+
+
+def _training_setup(seeded, tmp_path, fixtures_dir):
+    """Three items with distinct positions: `ok` (unique stored lines, drop 30), `nothing` (unique
+    stored lines, drop 4) and `unknown` (no stored lines, drop 30, unique for the fake engine).
+    The fake engine is the configured engine on return. Returns (items, wrapper)."""
+    _settings(mistakes__page_size=WIDE_PAGE, ui__language="en")
+    _sql(seeded, "DELETE FROM drills", commit=True)
+    _sql(seeded, "DELETE FROM positions", commit=True)
+
+    chosen, seen = [], set()
+    for key in _keys(_get(_client(seeded), URL)):
+        fen = _move(seeded, key)[0]
+        if _fen_key(fen) in seen:
+            continue
+        seen.add(_fen_key(fen))
+        chosen.append((key, fen))
+        if len(chosen) == 3:
+            break
+    assert len(chosen) == 3, chosen
+    items = {"ok": chosen[0], "nothing": chosen[1], "unknown": chosen[2]}
+
+    for name, drop in (("ok", 30.0), ("nothing", 4.0), ("unknown", 30.0)):
+        _sql(seeded, "UPDATE moves SET win_drop = ? WHERE game_id = ? AND ply = ?", (drop, *items[name][0]),
+             commit=True)
+
+    scores = {_fen_key(fen): _unique_lines(fen) for _key, fen in items.values()}
+    wrapper, _ = _install_fake_engine(tmp_path, fixtures_dir, scores)
+    _settings(engine__path=str(wrapper))
+
+    from chess_coach.drills import stored_lines
+    from chess_coach.engine.evaluate import Evaluator
+
+    conn = db.connect()
+    try:
+        evaluator = Evaluator(Settings.load(), conn, multipv=2)
+        try:
+            for name in ("ok", "nothing"):
+                evaluator.evaluate_lines(chess.Board(items[name][1]))
+        finally:
+            close = getattr(evaluator, "close", None)
+            if callable(close):
+                close()
+        assert stored_lines(conn, items["ok"][1]) is not None
+        assert stored_lines(conn, items["nothing"][1]) is not None
+        assert stored_lines(conn, items["unknown"][1]) is None
+    finally:
+        conn.close()
+    return {name: key for name, (key, _fen) in items.items()}, wrapper
+
+
+def _without_engine(local, tmp_path):
+    """Inside a `monkeypatch.context()`: no engine can be found."""
+    _settings(engine__path=Settings.load().field("engine.path").default)
+    empty = tmp_path / "empty_path"
+    empty.mkdir(exist_ok=True)
+    local.setenv("PATH", str(empty))
+
+
+def _posts_to_train(form):
+    target = form.attrs.get("hx-post") or form.attrs.get("action") or ""
+    return urlsplit(target).path == TRAIN_URL
+
+
+def _train_form(root):
+    forms = [el for el in _walk(_panel(root)) if el.tag == "form" and _posts_to_train(el)]
+    assert len(forms) == 1, [el.attrs for el in _walk(_panel(root)) if el.tag == "form"]
+    form = forms[0]
+    method = (form.attrs.get("method") or "").lower()
+    assert "hx-post" in form.attrs or method == "post", form.attrs
+    return form
+
+
+def _train_button(form):
+    buttons = [el for el in _walk(form)
+               if (el.tag == "button" and el.attrs.get("type", "submit").lower() not in ("button", "reset"))
+               or (el.tag == "input" and el.attrs.get("type", "").lower() == "submit")]
+    assert len(buttons) == 1, [el.attrs for el in buttons]
+    return buttons[0]
+
+
+def _button_state(root):
+    """(disabled, data-reason) of the Add to training button of the selected panel."""
+    button = _train_button(_train_form(root))
+    return "disabled" in button.attrs, button.attrs.get("data-reason")
+
+
+def _form_token(form):
+    for el in _walk(form):
+        if el.tag == "input" and "csrf" in el.attrs.get("name", "").lower() and el.attrs.get("value"):
+            return el.attrs["name"], el.attrs["value"]
+    raw = form.attrs.get("hx-headers")
+    if raw:
+        try:
+            headers = json.loads(raw)
+        except ValueError:
+            headers = {}
+        for name, value in headers.items():
+            if "csrf" in name.lower() and value:
+                return name, value
+    return None
+
+
+def _token_for(client, key):
+    token = _form_token(_train_form(_get(client, f"{URL}?item={_key_param(key)}")))
+    assert token is not None, "no CSRF token in the Add to training form"
+    return token
+
+
+def _post_train(client, key, token=None, htmx=False):
+    data = {"game_id": str(key[0]), "ply": str(key[1])}
+    headers = {}
+    if token is not None:
+        name, value = token
+        data[name] = value
+        data["csrf_token"] = value
+        headers["X-CSRF-Token"] = value
+    if htmx:
+        headers.update(HTMX)
+    return client.post(TRAIN_URL, data=data, headers=headers, follow_redirects=False)
+
+
+def _drill_rows(data_dir):
+    return [tuple(row) for row in _sql(data_dir, "SELECT game_id, ply, source FROM drills ORDER BY game_id, ply")]
+
+
+def _item_panel_key(root):
+    return _open_target(_panel(root))
+
+
+def test_add_to_training_route(seeded, tmp_path, fixtures_dir, monkeypatch):
+    """Plan 043 M6 K2: POST /mistakes/train adds a manual drill only for an eligible item."""
+    items, wrapper = _training_setup(seeded, tmp_path, fixtures_dir)
+    ok, nothing, unknown = items["ok"], items["nothing"], items["unknown"]
+    client = _client(seeded)
+    token = _token_for(client, ok)
+
+    # Without the token: 403, nothing added.
+    refused = _post_train(client, ok)
+    assert refused.status_code == 403, refused.status_code
+    assert _drill_rows(seeded) == []
+
+    # An ok item with the token: one manual drill, a 303 to the item's address.
+    added = _post_train(client, ok, token)
+    assert added.status_code == 303, added.status_code
+    location = added.headers.get("location", "")
+    assert urlsplit(location).path == URL, location
+    assert _query(location).get("item") == [_key_param(ok)], location
+    assert _drill_rows(seeded) == [(*ok, "manual")]
+
+    # With htmx: the panel of that item, its button disabled as already in training; no second drill.
+    again = _post_train(client, ok, token, htmx=True)
+    assert again.status_code == 200, again.status_code
+    root = _parse(again.text)
+    assert _item_panel_key(root) == ok
+    assert _button_state(root) == (True, "already")
+    assert _drill_rows(seeded) == [(*ok, "manual")]
+
+    # A nothing_to_drill item: nothing added.
+    skipped = _post_train(client, nothing, token)
+    assert skipped.status_code in (200, 303), skipped.status_code
+    assert _drill_rows(seeded) == [(*ok, "manual")]
+
+    # No engine found: an unknown item adds nothing and the panel gives the reason `unknown`.
+    with monkeypatch.context() as local:
+        _without_engine(local, tmp_path)
+        bare = _client(seeded)
+        bare_token = _token_for(bare, unknown)
+        undecided = _post_train(bare, unknown, bare_token, htmx=True)
+        assert undecided.status_code == 200, undecided.status_code
+        root = _parse(undecided.text)
+        assert _item_panel_key(root) == unknown
+        assert _button_state(root) == (True, "unknown")
+    assert _drill_rows(seeded) == [(*ok, "manual")]
+
+    # With the fake engine: the unknown item, scored as unique, gets a manual drill.
+    _settings(engine__path=str(wrapper))
+    engine_client = _client(seeded)
+    decided = _post_train(engine_client, unknown, _token_for(engine_client, unknown))
+    assert decided.status_code == 303, decided.status_code
+    assert _drill_rows(seeded) == sorted([(*ok, "manual"), (*unknown, "manual")])
+
+
+def test_add_to_training_button(seeded, tmp_path, fixtures_dir, monkeypatch):
+    """Plan 043 M6 K3: the panel's Add to training button, enabled or disabled with its reason."""
+    from datetime import date
+
+    from chess_coach.drills import add_drill
+
+    items, wrapper = _training_setup(seeded, tmp_path, fixtures_dir)
+    ok, nothing, unknown = items["ok"], items["nothing"], items["unknown"]
+
+    def panel(client, key):
+        root = _get(client, f"{URL}?item={_key_param(key)}")
+        assert _item_panel_key(root) == key
+        return root
+
+    client = _client(seeded)
+
+    # An ok item: enabled, in a form with a CSRF token.
+    root = panel(client, ok)
+    disabled, _reason = _button_state(root)
+    assert disabled is False
+    assert _form_token(_train_form(root)) is not None
+
+    # A nothing_to_drill item: disabled with its reason.
+    assert _button_state(panel(client, nothing)) == (True, "nothing_to_drill")
+
+    # An unknown item with an engine found: enabled.
+    disabled, _reason = _button_state(panel(client, unknown))
+    assert disabled is False
+
+    # An unknown item with no engine found: disabled with the reason `unknown`.
+    with monkeypatch.context() as local:
+        _without_engine(local, tmp_path)
+        assert _button_state(panel(_client(seeded), unknown)) == (True, "unknown")
+    _settings(engine__path=str(wrapper))
+
+    # An item already drilled: disabled with the reason `already`.
+    best = sorted(move.uci() for move in chess.Board(_move(seeded, ok)[0]).legal_moves)[0]
+    conn = db.connect()
+    try:
+        add_drill(conn, ok[0], ok[1], "manual", best, date.today())
+        conn.commit()
+    finally:
+        conn.close()
+    assert _button_state(panel(_client(seeded), ok)) == (True, "already")
+
+
+def test_fragment_has_csrf(seeded):
+    """Plan 043 M6 K4: the htmx fragment's Add to training form carries a non-empty CSRF token."""
+    client = _client(seeded)
+    keys = _keys(_get(client, URL))
+    assert keys, "no error item on the seeded page"
+    key = keys[0]
+
+    response = client.get(f"{URL}?item={_key_param(key)}", headers=HTMX)
+
+    assert response.status_code == 200, response.status_code
+    assert "<html" not in response.text.lower(), response.text[:200]
+    root = _parse(response.text)
+    assert _item_panel_key(root) == key
+    token = _form_token(_train_form(root))
+    assert token is not None, "no CSRF token in the fragment's Add to training form"
+    assert token[1].strip(), token

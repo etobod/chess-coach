@@ -19,8 +19,10 @@ import sys
 import threading
 from typing import Any, Callable
 
+import chess
+
 from chess_coach import db as db_module
-from chess_coach import notes
+from chess_coach import drills, notes
 from chess_coach.ai import explain, review, spend
 from chess_coach.ai.client import AiError, ClaudeClient
 from chess_coach.analysis import analyze_pending
@@ -31,7 +33,7 @@ from chess_coach.lenses import dictionary
 from chess_coach.lenses.facts import build_facts
 from chess_coach.lenses.key_moments import key_moments
 from chess_coach.lenses.run import run_lenses
-from chess_coach.engine.setup import EngineAssetMissing, EngineDownloadError, install_stockfish
+from chess_coach.engine.setup import EngineAssetMissing, EngineDownloadError, find_engine, install_stockfish
 from chess_coach.settings import Settings
 from chess_coach.sources.common import ContactMissing
 from chess_coach.sources.http import HttpError, PoliteClient, RateLimited, SourceBusy
@@ -39,7 +41,7 @@ from chess_coach.sync import AccountNotFound, sync_profile
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("sync", "analyze", "setup_engine", "lenses", "explain")
+KINDS = ("sync", "analyze", "setup_engine", "lenses", "explain", "drills")
 FINISHED = ("done", "failed", "cancelled")
 COLUMNS = (
     "id", "kind", "params_json", "state", "done", "total", "message", "stats_json",
@@ -205,9 +207,9 @@ def queue_new(
     conn = conn if conn is not None else db_module.connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        # A running `lenses` or `explain` job read the settings when it was claimed: a change during
-        # the run needs a second run, so only a queued one is the same work.
-        states = "('queued')" if kind in ("lenses", "explain") else "('queued', 'running')"
+        # A running `lenses`, `explain` or `drills` job read the settings (or its candidates) when it was
+        # claimed: a change during the run needs a second run, so only a queued one is the same work.
+        states = "('queued')" if kind in ("lenses", "explain", "drills") else "('queued', 'running')"
         for job_id, params_json in conn.execute(
             f"SELECT id, params_json FROM jobs WHERE kind = ? AND state IN {states}"
             " AND cancel_requested = 0 ORDER BY id",
@@ -643,7 +645,126 @@ def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, pro
     return stats
 
 
+def _drill_candidates(conn: sqlite3.Connection, settings: Settings, key: str) -> list[tuple]:
+    """The player's moves of analysed games at `training.min_quality` or worse with neither a drill
+    nor a check row under `key`: (game id, ply, fen before the move), oldest game first."""
+    minimum = settings.get("training.min_quality")
+    qualities = [q for q in dictionary.QUALITY_ORDER if dictionary.at_least(q, minimum)]
+    marks = ", ".join("?" for _ in qualities)
+    return conn.execute(
+        "SELECT m.game_id, m.ply, m.fen_before FROM moves m JOIN games g ON g.id = m.game_id"
+        f" WHERE g.analyzed_at IS NOT NULL AND m.color = g.color AND m.quality IN ({marks})"
+        " AND NOT EXISTS (SELECT 1 FROM drills d WHERE d.game_id = m.game_id AND d.ply = m.ply)"
+        " AND NOT EXISTS (SELECT 1 FROM drill_checks c WHERE c.game_id = m.game_id AND c.ply = m.ply"
+        " AND c.check_key = ?)"
+        " ORDER BY m.game_id, m.ply",
+        (*qualities, key),
+    ).fetchall()
+
+
+def _run_drills(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
+    """Turn the player's qualifying mistakes with one clear solution into drills (plan 043)."""
+    # Read again now that it runs, as `_run_lenses` does: a queued job absorbs later saves.
+    settings = Settings.load()
+    engine_path = find_engine(settings)
+    if engine_path is None:
+        raise EngineMissing()
+    key = drills.check_key(settings, engine_path)
+    candidates = _drill_candidates(conn, settings, key)
+    margin = float(settings.get("training.unique_margin"))
+    today = dt.date.today()
+    added = not_unique = 0
+    failed: list[list[int]] = []
+    last_error: Exception | None = None
+    progress(0, len(candidates), None)
+    with Evaluator(settings, conn, engine_path=engine_path,
+                   multipv=int(settings.get("training.drill_multipv"))) as evaluator:
+        for index, (game_id, ply, fen) in enumerate(candidates, start=1):
+            try:
+                board = chess.Board(fen)
+                result = evaluator.evaluate_lines(board)
+            except sqlite3.Error:
+                raise
+            except Exception as error:
+                # One position the engine cannot answer (or a bad stored FEN) must not keep every later
+                # candidate from its drill: it gets no check row, so a later run tries it again.
+                logger.exception("drills: game %s ply %s could not be evaluated", game_id, ply)
+                failed.append([game_id, ply])
+                last_error = error
+                evaluator.close()  # a crashed engine is started again for the next candidate
+                progress(index, len(candidates), None)
+                continue
+            if result.line_scores is None:
+                # A partial engine answer proves nothing about a unique solution: no check row, tried again later.
+                logger.warning("drills: game %s ply %s got no line scores", game_id, ply)
+                failed.append([game_id, ply])
+                progress(index, len(candidates), None)
+                continue
+            scores = result.line_scores
+            best = result.lines[0][0] if result.lines and result.lines[0] else None
+            if best is not None and drills.unique_solution(scores, board.turn, board.legal_moves.count(), margin):
+                drills.add_drill(conn, game_id, ply, "auto", best, today)
+                added += 1
+            else:
+                not_unique += 1
+            conn.execute("INSERT OR IGNORE INTO drill_checks (game_id, ply, check_key) VALUES (?, ?, ?)",
+                         (game_id, ply, key))
+            conn.commit()
+            progress(index, len(candidates), None)
+    if candidates and len(failed) == len(candidates) and last_error is not None:
+        # Every candidate failing is the engine's fault (it cannot start, say), not the positions'.
+        raise last_error
+    return {"candidates": len(candidates), "added": added, "not_unique": not_unique, "failed": failed}
+
+
+def queue_drills(conn: sqlite3.Connection | None = None) -> int | None:
+    """Queue one `drills` job; the job id, or None on a busy database."""
+    try:
+        return queue("drills", {}, conn)
+    except sqlite3.Error:
+        logger.exception("could not queue the drills job")
+        return None
+
+
+def training_values(settings: Settings) -> dict[str, Any]:
+    """The `training.*` values: a saved change of any of them queues a `drills` job."""
+    return {key: settings.get(key) for key, field in settings.fields.items() if field.group == "training"}
+
+
+def queue_drills_if_changed(before: dict[str, Any], settings: Settings,
+                            conn: sqlite3.Connection | None = None) -> int | None:
+    """Queue a `drills` job when a training setting differs from `before` and an engine is found."""
+    if training_values(settings) == before or find_engine(settings) is None:
+        return None
+    return queue_drills(conn)
+
+
+def queue_drills_on_start(conn: sqlite3.Connection | None = None) -> int | None:
+    """At the app's start, queue a `drills` job only when an engine is found and a candidate move has
+    neither a drill nor a check row under the current key. Never starts the engine, never raises."""
+    try:
+        settings = Settings.load()
+        engine_path = find_engine(settings)
+        if engine_path is None:
+            return None
+        key = drills.check_key(settings, engine_path)
+        own = conn is None
+        conn = conn if conn is not None else db_module.connect()
+        try:
+            waiting = bool(_drill_candidates(conn, settings, key))
+        finally:
+            if own:
+                conn.close()
+        if not waiting:
+            return None
+        return queue_drills()
+    except Exception:
+        logger.exception("could not check for moves to drill")
+        return None
+
+
 RUNNERS: dict[str, Callable[[dict, sqlite3.Connection, Settings, Progress], dict]] = {
+    "drills": _run_drills,
     "explain": _run_explain,
     "lenses": _run_lenses,
     "analyze": _run_analyze,
@@ -736,6 +857,9 @@ def _execute(
         _finish(conn, job_id, "done", None, stats)
         if job["kind"] in ("analyze", "lenses"):
             queue_explain(conn)
+        if job["kind"] == "analyze":
+            # Newly analysed moves may make drills.
+            queue_drills(conn)
     finally:
         beating.set()
         beat.join()

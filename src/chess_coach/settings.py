@@ -20,7 +20,7 @@ from chess_coach.ai import models as ai_models
 
 FILE_NAME = "settings.json"
 BAD_SUFFIX = ".bad"
-TYPES = ("int", "float", "bool", "str", "choice", "secret", "multichoice")
+TYPES = ("int", "float", "bool", "str", "choice", "secret", "multichoice", "intlist")
 
 
 class SettingsError(ValueError):
@@ -71,6 +71,21 @@ class Field:
                     raise SettingsError(f"{self.key}: expected values from {allowed}, got {item!r}")
             if len(set(value)) != len(value):
                 raise SettingsError(f"{self.key}: a value is repeated in {value!r}")
+        elif self.type == "intlist":
+            if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+                raise SettingsError(f"{self.key}: expected a list of whole numbers, got {value!r}")
+            value = list(value)
+            if not value:
+                raise SettingsError(f"{self.key}: expected at least one number")
+            for item in value:
+                if isinstance(item, bool) or not isinstance(item, int):
+                    raise SettingsError(f"{self.key}: expected whole numbers, got {item!r}")
+                if self.minimum is not None and item < self.minimum:
+                    raise SettingsError(f"{self.key}: {item} is below the minimum {self.minimum}")
+                if self.maximum is not None and item > self.maximum:
+                    raise SettingsError(f"{self.key}: {item} is above the maximum {self.maximum}")
+            if any(later <= earlier for earlier, later in zip(value, value[1:])):
+                raise SettingsError(f"{self.key}: expected strictly increasing numbers, got {value!r}")
         else:
             raise SettingsError(f"{self.key}: unknown field type {self.type!r}")
 
@@ -106,6 +121,11 @@ class Field:
             value = matches[0] if matches else text
         elif self.type == "multichoice":
             value = [part.strip() for part in text.split(",") if part.strip()]
+        elif self.type == "intlist":
+            try:
+                value = [int(part.strip()) for part in text.split(",")]
+            except ValueError:
+                raise SettingsError(f"{self.key}: expected comma-separated whole numbers, got {text!r}") from None
         else:
             value = text
         return self.validate(value)
@@ -368,6 +388,27 @@ FIELDS: list[Field] = [
     # The mistakes explorer: items per page of its error list.
     Field(key="mistakes.page_size", type="int", default=50, group="mistakes", label="settings.mistakes.page_size",
           minimum=1, maximum=500),
+    # Training (plan 043): the Leitner boxes' intervals in days, how close to the best move an answer
+    # must be, when a position has one clear solution, which moves become drills, the box caps after
+    # hints, the engine lines the drills job asks for, the dashboard's time estimate and the queue length.
+    Field(key="training.boxes", type="intlist", default=[1, 3, 7, 21], group="training",
+          label="settings.training.boxes", minimum=1, maximum=365),
+    Field(key="training.answer_tolerance", type="float", default=10, group="training",
+          label="settings.training.answer_tolerance", minimum=0, maximum=50),
+    Field(key="training.unique_margin", type="float", default=10, group="training",
+          label="settings.training.unique_margin", minimum=0, maximum=50),
+    Field(key="training.min_quality", type="choice", default="mistake", group="training",
+          label="settings.training.min_quality", choices=("inaccuracy", "mistake", "blunder")),
+    Field(key="training.hint_cap_some", type="int", default=2, group="training",
+          label="settings.training.hint_cap_some", minimum=1, maximum=10),
+    Field(key="training.hint_cap_all", type="int", default=1, group="training",
+          label="settings.training.hint_cap_all", minimum=1, maximum=10),
+    Field(key="training.drill_multipv", type="int", default=2, group="training",
+          label="settings.training.drill_multipv", minimum=2, maximum=5),
+    Field(key="training.seconds_per_position", type="int", default=40, group="training",
+          label="settings.training.seconds_per_position", minimum=5, maximum=600),
+    Field(key="training.queue_size", type="int", default=6, group="training",
+          label="settings.training.queue_size", minimum=1, maximum=100),
     Field(key="app.first_run_done", type="bool", default=False, group="app", label="settings.app.first_run_done"),
     Field(key="app.auto_sync_on_start", type="bool", default=True, group="app", label="settings.app.auto_sync_on_start"),
     Field(key="app.start_with_windows", type="bool", default=False, group="app", label="settings.app.start_with_windows"),

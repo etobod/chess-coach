@@ -16,6 +16,8 @@ stored `ok` coach review under its real cache key; no network is used. For the
 mistakes explorer, the first player middlegame inaccuracy gets an
 `other_middlegame` row and the first player phase-transition key moment without a
 row gets a plan note with an `ok` `aimless_plan` review (both in the fourth game).
+Alice gets four drills on her flagged moves, then other moves off the best move (`DRILLS`), and every other drill
+candidate a check row under the current check key, so no drills job is queued.
 """
 
 from __future__ import annotations
@@ -266,6 +268,40 @@ def store_plan_review(conn, settings) -> None:
     raise SystemExit("the seed has no player phase-transition key moment without a mistakes row")
 
 
+# The seeded drills (plan 043), on the player's flagged moves first, then other moves off the best move: (box, reviews, days until due).
+# Two are due today (one never reviewed, one sent back to box 1), one later, one in the last box.
+DRILLS = ((1, 0, 0), (1, 1, 0), (2, 2, 3), (4, 4, 21))
+
+
+def store_drills(conn, settings, engine_path: Path) -> None:
+    """Alice's drills without the engine, and a check row for every other candidate move under the
+    current check key, so serving the folder queues no drills job and the counts stay fixed."""
+    from datetime import date
+
+    from chess_coach import drills, jobs
+
+    today = date.today()
+    rows = conn.execute(
+        "SELECT m.game_id, m.ply, m.best_move_uci FROM moves m JOIN games g ON g.id = m.game_id"
+        " WHERE m.color = g.color AND m.best_move_uci IS NOT NULL AND m.best_move_uci != m.uci"
+        " ORDER BY m.quality IS NULL, g.id, m.ply LIMIT ?",
+        (len(DRILLS),),
+    ).fetchall()
+    if len(rows) < len(DRILLS):
+        raise SystemExit(f"the seed has {len(rows)} player moves off the best move, {len(DRILLS)} needed for the drills")
+    for (game_id, ply, best), (box, reviews, days) in zip(rows, DRILLS):
+        drill_id = drills.add_drill(conn, game_id, ply, "auto", best, today)
+        conn.execute(
+            "UPDATE drills SET box = ?, reviews = ?, due_on = ?, last_reviewed_on = ? WHERE id = ?",
+            (box, reviews, (today + timedelta(days=days)).isoformat(),
+             None if reviews == 0 else (today - timedelta(days=1)).isoformat(), drill_id),
+        )
+    key = drills.check_key(settings, engine_path)
+    for game_id, ply, _ in jobs._drill_candidates(conn, settings, key):
+        conn.execute("INSERT INTO drill_checks (game_id, ply, check_key) VALUES (?, ?, ?)", (game_id, ply, key))
+    conn.commit()
+
+
 def seed(folder: Path) -> int:
     if folder.exists():
         shutil.rmtree(folder)
@@ -280,7 +316,8 @@ def seed(folder: Path) -> int:
 
     scores = json.loads((FIXTURES / "seed_scores.json").read_text(encoding="utf-8"))
     settings = Settings.load()
-    settings.set("engine.path", str(write_engine(folder, score_table(scores))))
+    engine_path = write_engine(folder, score_table(scores))
+    settings.set("engine.path", str(engine_path))
     settings.set("app.auto_sync_on_start", False)
     settings.set("app.first_run_done", True)
     settings.set("tablebase.enabled", False)
@@ -328,6 +365,7 @@ def seed(folder: Path) -> int:
         store_review(conn, settings)
         store_other_row(conn, settings)
         store_plan_review(conn, settings)
+        store_drills(conn, settings, engine_path)
     finally:
         conn.close()
     return len(ids)

@@ -8,6 +8,7 @@ app's port, and every `POST` must carry the CSRF token kept in the session.
 from __future__ import annotations
 
 import contextlib
+from datetime import date
 import logging
 import os
 import secrets
@@ -17,16 +18,19 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+import chess
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from chess_coach import db, games, i18n, jobs, notes, paths, profiles, repertoire
+from chess_coach import db, drills, games, i18n, jobs, notes, paths, profiles, repertoire
+from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
+from chess_coach.engine.setup import find_engine
 from chess_coach.web import (accounts, dashboard_view, games_view, jobs_view, mistakes_view, openings_view,
-                             settings_view)
+                             settings_view, train_view)
 from chess_coach.settings import Settings, SettingsError
 
 logger = logging.getLogger(__name__)
@@ -97,6 +101,10 @@ async def _csrf_guard(request: Request) -> None:
         raise _Refused()
 
 
+def _fen_before(conn: sqlite3.Connection, game_id: int, ply: int) -> str:
+    return conn.execute("SELECT fen_before FROM moves WHERE game_id = ? AND ply = ?", (game_id, ply)).fetchone()[0]
+
+
 class _Refused(Exception):
     """A request the guards refuse."""
 
@@ -144,6 +152,9 @@ async def _lifespan(app: FastAPI):
     # A new version may change the prompt: mistakes without an explanation for it are explained
     # without waiting for a new analysis; with none waiting, no job is queued.
     jobs.queue_explain_on_start()
+    # Analysed games with moves not yet checked for drills (games from before plan 043, or a new
+    # engine or training key) get a drills job; it never starts the engine and never raises.
+    jobs.queue_drills_on_start()
     yield
 
 
@@ -233,6 +244,7 @@ def create_app(
         try:
             view = dashboard_view.view(conn, profile.id, request.query_params, settings,
                                        i18n.translator(settings.get("ui.language")))
+            view["training"] = train_view.training_block(conn, profile.id, settings)
         finally:
             conn.close()
         return page(request, "dashboard.html", "dashboard", view=view)
@@ -368,15 +380,137 @@ def create_app(
         if fragment:
             # An item link swaps only the selected panel; the list follows out of band.
             response = templates.TemplateResponse(request, "mistakes_fragment.html",
-                                                  {**_look(settings), "view": view, "board": board_look(settings)})
+                                                  {**_look(settings), "view": view, "board": board_look(settings),
+                                                   "csrf_token": csrf_token(request)})
         else:
             response = page(request, "mistakes.html", "mistakes", view=view, board=board_look(settings))
         # The same URL answers a fragment or a page, so caches must keep them apart.
         response.headers["Vary"] = "HX-Request, HX-History-Restore-Request"
         return response
 
+    @app.post("/mistakes/train")
+    async def mistakes_train(request: Request) -> Response:
+        form = await request.form()
+        try:
+            game_id = int(str(form.get("game_id", "")).strip())
+            ply = int(str(form.get("ply", "")).strip())
+        except ValueError:
+            return PlainTextResponse("Bad Request", status_code=400)
+        # An undecided position may start the engine: off the event loop.
+        return await run_in_threadpool(mistakes_train_sync, request, game_id, ply)
+
+    def mistakes_train_sync(request: Request, game_id: int, ply: int) -> Response:
+        """Add the selected mistake to the drills when it is eligible; the panel for htmx, else a 303."""
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        conn = db.connect()
+        try:
+            if mistakes_view.panel(conn, profile.id, settings, game_id, ply) is None:
+                return PlainTextResponse("Not Found", status_code=404)
+            add_to_training(conn, settings, game_id, ply)
+            selected = mistakes_view.panel(conn, profile.id, settings, game_id, ply)
+        finally:
+            conn.close()
+        if request.headers.get("HX-Request") == "true":
+            return templates.TemplateResponse(request, "_mistakes_panel.html", {
+                **_look(settings), "view": {"selected": selected}, "board": board_look(settings),
+                "csrf_token": csrf_token(request)})
+        return RedirectResponse(f"/mistakes?item={game_id}-{ply}", status_code=303)
+
+    def add_to_training(conn: sqlite3.Connection, settings: Settings, game_id: int, ply: int) -> str:
+        """The move's eligibility, deciding an `unknown` one with the engine when it is found;
+        an `ok` move becomes a `manual` drill."""
+        result = drills.eligibility(conn, game_id, ply, settings)
+        best = None
+        if result == "ok":
+            stored = drills.stored_lines(conn, _fen_before(conn, game_id, ply))
+            best = stored["lines"][0][0] if stored else None
+        elif result == "unknown":
+            engine_path = find_engine(settings)
+            if engine_path is None:
+                return result
+            fen = _fen_before(conn, game_id, ply)
+            try:
+                with Evaluator(settings, conn, engine_path=engine_path,
+                               multipv=int(settings.get("training.drill_multipv"))) as evaluator:
+                    found = evaluator.evaluate_lines(chess.Board(fen))
+            except (EngineMissing, EngineFailed):
+                logger.exception("add to training: game %s ply %s could not be evaluated", game_id, ply)
+                return result
+            result = drills.decide(fen, found.lines, found.line_scores, settings)
+            best = found.lines[0][0] if result == "ok" else None
+        if result == "ok" and best:
+            # The local date, as the drills job uses for `due_on`.
+            drills.add_drill(conn, game_id, ply, "manual", best, date.today())
+        return result
+
+    @app.post("/train/{drill_id}/answer")
+    async def train_answer(request: Request, drill_id: int) -> Response:
+        form = await request.form()
+        move = form.get("move")
+        hints = form.get("hints", "0")
+        # The check may start the engine and search two positions: off the event loop.
+        return await run_in_threadpool(train_answer_sync, request, drill_id, move if isinstance(move, str) else "",
+                                       hints if isinstance(hints, str) else "")
+
+    def train_answer_sync(request: Request, drill_id: int, move: str, hints_text: str) -> Response:
+        """Check one answer to a drill and schedule the drill; JSON for the page script, else the page."""
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        try:
+            hints = int(hints_text.strip())
+        except ValueError:
+            return PlainTextResponse("Bad Request", status_code=400)
+        if not 0 <= hints <= 3:
+            return PlainTextResponse("Bad Request", status_code=400)
+        conn = db.connect()
+        try:
+            drill = drills.get_drill(conn, drill_id, profile.id)
+            if drill is None:
+                return PlainTextResponse("Not Found", status_code=404)
+            engine_path = find_engine(settings)
+            evaluator = None if engine_path is None else Evaluator(settings, conn, engine_path=engine_path)
+            try:
+                result = drills.check_answer(conn, drill, move, settings, evaluator)
+            except ValueError:
+                return PlainTextResponse("Bad Request", status_code=400)
+            finally:
+                if evaluator is not None:
+                    evaluator.close()
+            # The local date, as the drills job and seed use for `due_on`.
+            today = date.today()
+            result.update(drills.record_answer(conn, drill_id, result["correct"], hints, settings, today))
+        finally:
+            conn.close()
+        if "application/json" in request.headers.get("accept", ""):
+            return JSONResponse(result)
+        return train_response(request, settings, profile.id, answer=result, drill_id=drill_id)
+
+    def train_response(request: Request, settings: Settings, profile_id: int,
+                       answer: dict[str, Any] | None = None, drill_id: int | None = None) -> HTMLResponse:
+        """The /train page; after a form answer, with that drill's result."""
+        conn = db.connect()
+        try:
+            view = train_view.view(conn, profile_id, request.query_params, settings,
+                                   i18n.translator(settings.get("ui.language")), answer=answer, drill_id=drill_id)
+        finally:
+            conn.close()
+        return page(request, "train.html", "train", view=view, board=board_look(settings))
+
+    @app.get("/train", response_class=HTMLResponse)
+    def train_page(request: Request) -> HTMLResponse:
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return page(request, "empty.html", "train")
+        return train_response(request, settings, profile.id)
+
     for key, href in NAV:
-        if key not in ("settings", "dashboard", "jobs", "games", "openings", "mistakes"):
+        if key not in ("settings", "dashboard", "jobs", "games", "openings", "mistakes", "train"):
             app.add_api_route(href, placeholder(key), methods=["GET"], response_class=HTMLResponse)
 
     def profile_choices() -> list[tuple[str, str]]:
@@ -447,6 +581,7 @@ def create_app(
         before = (settings.get("ui.theme"), settings.get("ui.language"))
         lenses_before = jobs.lenses_values(settings)
         explain_before = jobs.explain_values(settings)
+        training_before = jobs.training_values(settings)
         t = i18n.translator(settings.get("ui.language"))
         form = await request.form()
         choices = profile_choices()
@@ -460,6 +595,8 @@ def create_app(
         jobs.queue_lenses_if_changed(lenses_before, settings)
         # A new key, budget, model or language explains the analysed games' mistakes again.
         jobs.queue_explain_if_changed(explain_before, settings)
+        # A changed training setting checks the candidate moves again, when an engine is found.
+        jobs.queue_drills_if_changed(training_before, settings)
         t = i18n.translator(settings.get("ui.language"))
         section = settings_view.group_view(settings, group, t, profile_keys=choices, saved=True)
         changed_look = before != (settings.get("ui.theme"), settings.get("ui.language"))

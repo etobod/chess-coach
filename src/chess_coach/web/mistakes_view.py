@@ -7,6 +7,8 @@ from datetime import date, datetime, timezone
 from typing import Any, Callable, Mapping
 from urllib.parse import urlencode
 
+from chess_coach import drills
+from chess_coach.engine.evaluate import find_engine
 from chess_coach.lenses import dashboard, dictionary, mistakes
 from chess_coach.settings import Settings
 from chess_coach.web import dashboard_view
@@ -17,6 +19,9 @@ TABS = (ALL, *mistakes.LENSES)
 PATH = "/mistakes"
 PHASES = ("opening", "middlegame", "endgame")
 MINUS = dashboard_view.MINUS
+TRAIN_PATH = "/mistakes/train"
+# Eligibility results that keep the Add to training button disabled whether or not an engine is found.
+BLOCKED = ("already", "nothing_to_drill", "not_unique")
 # The glyph of a quality badge.
 GLYPHS = {"inaccuracy": "?!", "mistake": "?", "blunder": "??"}
 
@@ -163,5 +168,22 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
         "prev": _href({**base, "page": listing["page"] - 1}) if listing["page"] > 1 else None,
         "next": _href({**base, "page": listing["page"] + 1}) if listing["page"] < listing["pages"] else None,
     }
-    context["selected"] = _selected(mistakes.detail(conn, profile_id, settings, *selected))
+    context["selected"] = panel(conn, profile_id, settings, *selected)
     return context
+
+
+def training(conn: sqlite3.Connection, settings: Settings, game_id: int, ply: int) -> dict[str, Any]:
+    """The Add to training button of a move: its eligibility result and whether it is disabled.
+    `unknown` stays enabled only when an engine is found to decide it; the engine is never started."""
+    result = drills.eligibility(conn, game_id, ply, settings)
+    disabled = result in BLOCKED or (result == "unknown" and find_engine(settings) is None)
+    return {"result": result, "disabled": disabled, "action": TRAIN_PATH, "game_id": game_id, "ply": ply}
+
+
+def panel(conn: sqlite3.Connection, profile_id: int, settings: Settings, game_id: int,
+          ply: int) -> dict[str, Any] | None:
+    """The selected panel of one player move, with its Add to training button; None when it is not one."""
+    found = _selected(mistakes.detail(conn, profile_id, settings, game_id, ply))
+    if found is not None:
+        found["training"] = training(conn, settings, game_id, ply)
+    return found

@@ -675,3 +675,88 @@ def test_explain_queued_on_settings_save(data_dir):
     result = CliRunner().invoke(cli_app, ["settings", "set", "ai.model", other])
     assert result.exit_code == 0, result.output
     assert [state for _, state in _explain_jobs()] == ["done", "done", "queued"]
+
+
+# ------------------------------------- plan 043 M2 K3: the Training section
+
+# API assumptions (plan 043 M2 fixes the route, the group `training`, its field keys
+# and the error key `settings.error.increasing_list`):
+# - the training fields are posted together, as their group form submits them, to
+#   `/settings/training`;
+# - a `{name}` placeholder in a catalogue value may be filled in on the page, so only
+#   the literal text around placeholders is looked for.
+
+TRAINING_URL = "/settings/training"
+TRAINING_KEYS = {
+    "training.boxes", "training.answer_tolerance", "training.unique_margin", "training.min_quality",
+    "training.hint_cap_some", "training.hint_cap_all", "training.drill_multipv",
+    "training.seconds_per_position", "training.queue_size",
+}
+
+
+def _english(key):
+    catalogue = json.loads(
+        resources.files("chess_coach").joinpath("locales").joinpath("en.json").read_text(encoding="utf-8")
+    )
+    return catalogue[key]
+
+
+def _literal_parts(value):
+    return [part.strip() for part in re.split(r"\{[^}]*\}", value) if part.strip()]
+
+
+def _page_text(html):
+    elements = _tree(html)
+    root = next((e for e in elements if e["tag"] == "body"), None)
+    return _text(root) if root is not None else " ".join(html.split())
+
+
+def _post_training(client, html, boxes):
+    elements = _tree(html)
+    form = _form_of(elements, _control(elements, "training.boxes"))
+    assert form is not None, "training.boxes is not inside a form"
+    values = _form_values(elements, form)
+    values["training.boxes"] = [boxes]
+    return _post(client, TRAINING_URL, html, values)
+
+
+def test_training_section(data_dir):
+    from chess_coach.settings import FIELDS
+
+    _add_profile("chesscom", "alice")
+    settings = Settings.load()
+    settings.set("ui.language", "en")
+    settings.save()
+    client = _client(data_dir)
+
+    page = client.get(SETTINGS_URL)
+    assert page.status_code == 200
+    elements = _tree(page.text)
+
+    # The Training section: its group heading and every training field, in one form in <main>.
+    assert {field.key for field in FIELDS if field.group == "training"} == TRAINING_KEYS
+    for part in _literal_parts(_english("settings.group.training")):
+        assert part in _page_text(page.text), part
+    boxes_form = _form_of(elements, _control(elements, "training.boxes"))
+    for key in sorted(TRAINING_KEYS):
+        control = _control(elements, key)
+        assert any(elements[a]["tag"] == "main" for a in _ancestors(elements, control)), key
+        assert _form_of(elements, control) == boxes_form, key
+    assert not _has_field_error(page.text, "training.boxes")
+
+    # A strictly increasing list is saved.
+    saved = _post_training(client, page.text, "2, 5, 12")
+    assert saved.status_code in (200, 303), saved.status_code
+    assert Settings.load().get("training.boxes") == [2, 5, 12]
+
+    # A decreasing list is refused: nothing saved, the field error with the catalogue text.
+    page = client.get(SETTINGS_URL)
+    assert page.status_code == 200
+    message = _literal_parts(_english("settings.error.increasing_list"))
+    assert message, "settings.error.increasing_list has no literal text"
+    refused = _post_training(client, page.text, "5, 2")
+    assert Settings.load().get("training.boxes") == [2, 5, 12]
+    assert _has_field_error(refused.text, "training.boxes"), refused.text
+    shown = _page_text(refused.text)
+    for part in message:
+        assert part in shown, (part, shown)

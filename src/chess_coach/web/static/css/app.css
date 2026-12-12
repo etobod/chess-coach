@@ -5758,6 +5758,618 @@ code {
   gap: var(--cc-space-2);
 }
 
+/* Add to training: the quiet partner of Open in game */
+.mx-train {
+  display: contents;
+}
+
+.mx-train__button {
+  background: transparent;
+}
+
+.mx-train__button:disabled {
+  border-color: var(--cc-border);
+  color: var(--cc-text-faint);
+  cursor: not-allowed;
+}
+
+.mx-train__button:disabled:hover {
+  border-color: var(--cc-border);
+}
+
+/* Already in training: a settled state, not a refusal */
+.mx-train__button--done:disabled {
+  gap: var(--cc-space-2);
+  border-color: transparent;
+  background: var(--cc-good-soft);
+  color: var(--cc-good);
+  cursor: default;
+}
+
+.mx-train__button--done:disabled:hover {
+  border-color: transparent;
+}
+
+.mx-train__check {
+  flex: none;
+  width: var(--cc-icon-sm);
+  height: var(--cc-icon-sm);
+}
+
+.mx-panel__reason {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+/* ---------- Dashboard training block ---------- */
+
+/* Training above Recent games, the two sharing recent games' share of the row */
+.dash__side {
+  flex: var(--cc-dash-recent-grow) 1 var(--cc-dash-recent-min);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.dash__side > .dash__recent {
+  flex: 1 1 auto;
+}
+
+.dash-train {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-3) var(--cc-space-4);
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.dash-train__mark {
+  flex: none;
+  width: var(--cc-dash-train-mark);
+  height: var(--cc-dash-train-mark);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-accent-soft);
+  color: var(--cc-accent);
+  display: grid;
+  place-items: center;
+}
+
+.dash-train__icon {
+  width: var(--cc-dash-train-icon);
+  height: var(--cc-dash-train-icon);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--cc-line-w);
+}
+
+.dash-train__text {
+  flex: 1 1 var(--cc-dash-train-text-min);
+  min-width: 0;
+}
+
+.dash-train__title {
+  margin: 0;
+  font-size: var(--cc-fs-md);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.dash-train__note {
+  margin: var(--cc-space-1) 0 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.dash-train__start {
+  flex: none;
+}
+
+/* ---------- Train ---------- */
+
+/* One column on a phone: tiles, then the board and the answer, the queue last (the rail lends its children
+   to the page column); the rail beside the board from 48rem; rail, board and answer side by side from 80rem */
+.train {
+  padding: var(--cc-space-5) 0 var(--cc-space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-4);
+}
+
+.train [hidden] {
+  display: none;
+}
+
+.train__rail {
+  display: contents;
+}
+
+.train__head { order: 1; }
+.train-tiles { order: 2; }
+.train__play,
+.train-empty { order: 3; }
+.train__side { order: 4; }
+.train-queue { order: 5; }
+.train__boxes { order: 6; }
+
+@media (min-width: 48rem) {
+  .train {
+    display: grid;
+    grid-template-columns: minmax(var(--cc-train-rail-min), var(--cc-train-rail-max)) minmax(0, var(--cc-train-board-max));
+    grid-template-rows: auto 1fr;
+    align-items: start;
+    justify-content: center;
+  }
+
+  .train__rail {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    display: flex;
+    flex-direction: column;
+    gap: var(--cc-space-3);
+  }
+
+  .train__play,
+  .train-empty {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .train__side {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}
+
+@media (min-width: 80rem) {
+  .train {
+    grid-template-columns:
+      minmax(var(--cc-train-rail-min), var(--cc-train-rail-max))
+      minmax(0, var(--cc-train-board-max))
+      minmax(var(--cc-train-side-min), 1fr);
+    grid-template-rows: auto;
+    justify-content: start;
+  }
+
+  .train__rail {
+    grid-row: 1;
+  }
+
+  .train__side {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}
+
+.train__title {
+  margin: 0;
+  font-size: var(--cc-fs-2xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+  letter-spacing: var(--cc-tracking-tight);
+}
+
+.train__lead {
+  margin: var(--cc-space-1) 0 0;
+  max-width: var(--cc-read-measure);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+/* Three counts in one strip: due in brass, learned in green */
+.train-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--cc-space-2);
+  padding: var(--cc-space-3);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  text-align: center;
+}
+
+.train-tile {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.train-tile__value {
+  font-size: var(--cc-fs-xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+  font-variant-numeric: tabular-nums;
+}
+
+.train-tile--due .train-tile__value {
+  color: var(--cc-accent);
+}
+
+.train-tile--learned .train-tile__value {
+  color: var(--cc-good);
+}
+
+.train-tile__label {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-2xs);
+  overflow-wrap: anywhere;
+}
+
+.train-queue {
+  padding: var(--cc-space-2);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.train-queue__title {
+  margin: 0;
+  padding: var(--cc-space-1) var(--cc-space-2) var(--cc-space-2);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-bold);
+}
+
+.train-queue__rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.train-queue__row {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+  min-height: var(--cc-train-row-h);
+  padding: var(--cc-space-1) var(--cc-space-2);
+  border-radius: var(--cc-radius-sm);
+  color: var(--cc-text);
+  font-size: var(--cc-fs-sm);
+  text-decoration: none;
+}
+
+.train-queue__row:hover {
+  background: var(--cc-surface-2);
+}
+
+.train-queue__row[aria-current="true"] {
+  background: var(--cc-surface-3);
+}
+
+/* Status dot: brass for a position coming back (as the Due today tile), a hollow ring for one never solved */
+.train-queue__dot {
+  flex: none;
+  box-sizing: border-box;
+  width: var(--cc-train-dot);
+  height: var(--cc-train-dot);
+  border-radius: var(--cc-radius-pill);
+}
+
+.train-queue__dot--due {
+  background: var(--cc-accent);
+}
+
+.train-queue__dot--new {
+  border: var(--cc-line-w) solid var(--cc-text-muted);
+}
+
+.train-queue__move {
+  flex: none;
+  font-family: var(--cc-font-mono);
+  font-weight: var(--cc-fw-medium);
+}
+
+.train-queue__opponent {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--cc-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.train-queue__interval {
+  flex: none;
+  margin-left: auto;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.train__boxes {
+  margin: 0;
+  color: var(--cc-text-faint);
+  font-size: var(--cc-fs-xs);
+  line-height: var(--cc-lh);
+}
+
+/* Centre: the prompt, the board, the typed answer */
+.train__play {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.train-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-1) var(--cc-space-3);
+  padding: var(--cc-space-3);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.train-prompt__side {
+  flex: none;
+  width: var(--cc-train-swatch);
+  height: var(--cc-train-swatch);
+  border: var(--cc-border-w) solid var(--cc-border-strong);
+  border-radius: var(--cc-radius-xs);
+  background: var(--cc-eval-white);
+}
+
+.train-prompt__side--black {
+  background: var(--cc-eval-black);
+}
+
+.train-prompt__title {
+  margin: 0;
+  font-size: var(--cc-fs-md);
+  font-weight: var(--cc-fw-bold);
+}
+
+.train-prompt__context {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.train__board {
+  width: 100%;
+  max-width: var(--cc-train-board-max);
+}
+
+.cm-chessboard.cc-board .board.input-enabled .square {
+  cursor: pointer;
+}
+
+.cm-chessboard.cc-board .train-squares {
+  pointer-events: none;
+}
+
+.cm-chessboard.cc-board .train-squares__selected {
+  fill: var(--cc-board-selected);
+}
+
+.cm-chessboard.cc-board .train-squares__hint {
+  fill: none;
+  stroke: var(--cc-accent);
+}
+
+.train-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-1);
+}
+
+.train-form__label {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.train-form__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cc-space-2);
+}
+
+.train-form__input {
+  flex: 1 1 var(--cc-train-input-min);
+  min-width: 0;
+  min-height: var(--cc-hit);
+  font-size: var(--cc-fs-md);
+}
+
+.train-form__message {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.train-form__message:empty {
+  display: none;
+}
+
+/* Right: the answer's state, then the hints */
+.train__side {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.train-state {
+  padding: var(--cc-space-4);
+  border-top: var(--cc-card-edge) solid transparent;
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+}
+
+.train-state--wrong {
+  border-top-color: var(--cc-blunder);
+}
+
+.train-state--right {
+  border-top-color: var(--cc-good);
+}
+
+.train-state__part {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--cc-space-2);
+}
+
+.train-state__title {
+  margin: 0;
+  font-size: var(--cc-fs-md);
+  font-weight: var(--cc-fw-bold);
+}
+
+.train-state__title--wrong {
+  color: var(--cc-blunder-text);
+}
+
+.train-state__title--right {
+  color: var(--cc-good);
+}
+
+/* The answered move as an annotator writes it in the margin: large, in the score's typeface, with its ? or ! */
+.train-verdict {
+  margin: 0;
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-3xl);
+  font-weight: var(--cc-fw-medium);
+  line-height: var(--cc-lh-tight);
+  overflow-wrap: anywhere;
+}
+
+.train-verdict--wrong {
+  color: var(--cc-blunder-text);
+}
+
+.train-verdict--right {
+  color: var(--cc-good);
+}
+
+.train-state__text {
+  margin: 0;
+  max-width: var(--cc-read-measure);
+  line-height: var(--cc-lh-read);
+}
+
+.train-state__move {
+  font-family: var(--cc-font-mono);
+  font-weight: var(--cc-fw-medium);
+}
+
+.train-state__note {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.train-state__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cc-space-2);
+}
+
+.train-hints {
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.train-hints__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--cc-space-2);
+}
+
+.train-hints__title {
+  margin: 0;
+  font-size: var(--cc-fs-md);
+  font-weight: var(--cc-fw-bold);
+}
+
+.train-hints__used {
+  margin-left: auto;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.train-hints__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: hint;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+}
+
+.train-hints__list:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.train-hints__item {
+  counter-increment: hint;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cc-space-3);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+  overflow-wrap: anywhere;
+}
+
+.train-hints__item::before {
+  content: counter(hint);
+  flex: none;
+  width: var(--cc-train-hint-mark);
+  height: var(--cc-train-hint-mark);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-accent-soft);
+  color: var(--cc-accent);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-bold);
+  display: grid;
+  place-items: center;
+}
+
+.train-hints__more {
+  align-self: flex-start;
+}
+
+.train-hints__cost {
+  margin: 0;
+  color: var(--cc-text-faint);
+  font-size: var(--cc-fs-xs);
+}
+
+.train-empty {
+  max-width: var(--cc-read-measure);
+  padding: var(--cc-space-6);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--cc-space-3);
+}
+
+.train-empty__title {
+  margin: 0;
+  font-size: var(--cc-fs-xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.train-empty__text {
+  margin: 0;
+  color: var(--cc-text-muted);
+  line-height: var(--cc-lh-read);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .games__results {
     transition: none;

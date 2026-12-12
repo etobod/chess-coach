@@ -37,7 +37,22 @@
     <p class="mx-panel__line" data-played-line>{% set parts = [] %}{% if s.san %}{% set _ = parts.append(t('mistakes.panel.played', move=s.move or s.san)) %}{% endif %}{% if s.best_san %}{% set _ = parts.append(t('mistakes.panel.best', move=s.best_san)) %}{% endif %}{% if s.drop %}{% set _ = parts.append(t('mistakes.panel.drop', value=s.drop)) %}{% endif %}{% if s.time %}{% set _ = parts.append(t('mistakes.panel.time', value=s.time)) %}{% endif %}{{ parts | join(' · ') }}</p>
     <div class="mx-panel__actions">
       <a class="button button--primary mx-panel__open" href="{{ s.open_href }}" data-open-in-game>{{ t('mistakes.panel.open') }}</a>
+      {% set tr = s.training %}
+      {% if tr %}
+      {% set reason_id = 'mx-train-reason' %}
+      {% set show_reason = tr.disabled and tr.result != 'already' %}
+      <form class="mx-train" method="post" action="{{ tr.action }}" hx-post="{{ tr.action }}" hx-target="#mistakes-panel" hx-swap="outerHTML" hx-disabled-elt="find button">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="game_id" value="{{ tr.game_id }}">
+        <input type="hidden" name="ply" value="{{ tr.ply }}">
+        <button type="submit" class="button button--outline mx-train__button{% if tr.result == 'already' %} mx-train__button--done{% endif %}" data-reason="{{ tr.result }}"{% if tr.disabled %} disabled{% endif %}{% if show_reason %} aria-describedby="{{ reason_id }}"{% endif %}>{% if tr.result == 'already' %}<svg class="mx-train__check" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>{{ t('mistakes.panel.train_done') }}{% else %}{{ t('mistakes.panel.train') }}{% endif %}</button>
+      </form>
+      {% endif %}
     </div>
+    {% if tr and show_reason %}
+    {% set rk = 'mistakes.panel.train_reason.' ~ tr.result %}
+    <p class="mx-panel__reason" id="{{ reason_id }}" data-train-reason="{{ tr.result }}">{{ t(rk) }}</p>
+    {% endif %}
   </div>
   {% endif %}
 </section>

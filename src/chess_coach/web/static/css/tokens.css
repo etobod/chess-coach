@@ -346,6 +346,24 @@
   /* one column below 48rem (the board above the list), two from 48rem, three from 80rem (set in app.css) */
 }
 
+/* Train page and the dashboard training block (theme-independent) */
+:root {
+  --cc-train-rail-min: 220px;     /* tiles, queue and the repetition line, beside the board from 48rem */
+  --cc-train-rail-max: 280px;
+  --cc-train-board-max: 580px;    /* the drill board, as in the mockup */
+  --cc-train-side-min: 300px;     /* the answer and hints column, the third column from 80rem */
+  --cc-train-row-h: 40px;         /* a row of today's queue */
+  --cc-train-dot: 8px;            /* the status dot before a queued move */
+  --cc-train-swatch: 14px;        /* the side-to-play square in the prompt bar */
+  --cc-train-hint-mark: 22px;     /* the numbered disc of a revealed hint */
+  --cc-train-hint-square: 0.12;   /* the hinted square's frame: a share of the square; read by train.js */
+  --cc-train-input-min: 120px;    /* the typed-move field before the Answer button wraps under it */
+  --cc-dash-train-mark: 48px;     /* the target disc of the dashboard training block */
+  --cc-dash-train-icon: 24px;
+  --cc-dash-train-text-min: 180px; /* the block's two lines before Start training wraps under them */
+  /* one column below 48rem (tiles, board, answer, queue), rail beside the board from 48rem, three columns from 80rem (set in app.css) */
+}
+
 [data-theme="light"] {
   color-scheme: light;
 

@@ -111,6 +111,28 @@
     {% if tr.summary %}<p class="dash__trend-summary" data-trend-summary>{{ tr.summary }}</p>{% endif %}
   </section>
 
+  <div class="dash__side">
+  {#- Polish needs three plural forms (one, few, many); English uses the same text for few and many. -#}
+  {%- macro plural(key, n) -%}
+  {%- set m10 = n % 10 -%}{%- set m100 = n % 100 -%}
+  {{- t(key ~ ('.one' if n == 1 else ('.few' if 2 <= m10 <= 4 and not (12 <= m100 <= 14) else '.many')), count=n) -}}
+  {%- endmacro %}
+  {% set tb = view.training %}
+  {% if tb %}
+  <section class="dash-train" data-training-block aria-labelledby="dash-train-title"{% if tb.due == 0 %} data-empty="none_due"{% endif %}>
+    <span class="dash-train__mark" aria-hidden="true"><svg class="dash-train__icon" viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg></span>
+    <div class="dash-train__text">
+      {% if tb.due %}
+      <h2 id="dash-train-title" class="dash-train__title" data-due-count>{{ plural('dashboard.training.due', tb.due) }}</h2>
+      <p class="dash-train__note" data-minutes>{{ plural('dashboard.training.minutes', tb.minutes) }}</p>
+      {% else %}
+      <h2 id="dash-train-title" class="dash-train__title">{{ t('dashboard.training.none') }}</h2>
+      <p class="dash-train__note">{{ t('dashboard.training.none_note') }}</p>
+      {% endif %}
+    </div>
+    <a class="button {{ 'button--primary' if tb.due else 'button--outline' }} dash-train__start" href="{{ tb.href }}">{{ t('dashboard.training.start') if tb.due else t('dashboard.training.open') }}</a>
+  </section>
+  {% endif %}
   <section class="dash__recent" aria-labelledby="dash-recent">
     <div class="dash__recent-head">
       <h2 id="dash-recent" class="dash__panel-title">{{ t('dashboard.recent.title') }}</h2>
@@ -130,6 +152,7 @@
       {% endfor %}
     </ul>
   </section>
+  </div>
   </div>
   {% endif %}
 </div>

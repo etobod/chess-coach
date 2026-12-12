@@ -52,7 +52,7 @@ def _duration(start: str | None, end: str | None) -> str:
 
 
 def _title(job: dict[str, Any], by_id: dict[int, profiles.Profile], t: Translate) -> str:
-    if job["kind"] in ("setup_engine", "lenses", "explain"):
+    if job["kind"] in ("setup_engine", "lenses", "explain", "drills"):
         # Not tied to one account.
         return t(f"jobs.kind.{job['kind']}")
     profile = by_id.get(job["params"].get("profile_id"))
@@ -77,6 +77,8 @@ def _result(job: dict[str, Any], t: Translate) -> str:
         return t("jobs.result.analyze_speed", games=stats.get("games", 0), seconds=f"{speed:.2f}")
     if job["kind"] == "lenses":
         return t("jobs.result.lenses", games=stats.get("games", 0), mistakes=stats.get("mistakes", 0))
+    if job["kind"] == "drills":
+        return t("jobs.result.drills", added=stats.get("added", 0), candidates=stats.get("candidates", 0))
     if job["kind"] == "explain":
         if stats.get("stopped") == "no_key":
             return t("jobs.result.explain_no_key")
