@@ -353,6 +353,18 @@ FIELDS: list[Field] = [
           minimum=50, maximum=5000),
     Field(key="notes.trend_plies", type="int", default=6, group="notes", label="settings.notes.trend_plies",
           minimum=1, maximum=40),
+    # The dashboard: how many of the costliest mistake categories its weakness profile shows.
+    Field(key="dashboard.top_categories", type="int", default=3, group="dashboard",
+          label="settings.dashboard.top_categories", minimum=1, maximum=20),
+    # The dashboard's window: its figures cover the games of the last this many days.
+    Field(key="dashboard.window_days", type="int", default=90, group="dashboard",
+          label="settings.dashboard.window_days", minimum=1, maximum=3650),
+    # The dashboard's trend: how many weeks, the current one last.
+    Field(key="dashboard.trend_weeks", type="int", default=12, group="dashboard",
+          label="settings.dashboard.trend_weeks", minimum=1, maximum=104),
+    # The dashboard's recent games: how many of the newest it lists.
+    Field(key="dashboard.recent_games", type="int", default=5, group="dashboard",
+          label="settings.dashboard.recent_games", minimum=1, maximum=50),
     Field(key="app.first_run_done", type="bool", default=False, group="app", label="settings.app.first_run_done"),
     Field(key="app.auto_sync_on_start", type="bool", default=True, group="app", label="settings.app.auto_sync_on_start"),
     Field(key="app.start_with_windows", type="bool", default=False, group="app", label="settings.app.start_with_windows"),

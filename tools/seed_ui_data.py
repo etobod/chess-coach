@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import chess.pgn
@@ -29,17 +30,25 @@ import chess.pgn
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 USERNAME = "alice"
-# The fixture games, with what their PGN headers do not say.
+# The fixture games, with what their PGN headers do not say. Each is played `days_ago` days before the
+# seed runs, at PLAYED_HOUR UTC: inside the dashboard window, one per Monday-started week.
 GAMES = (
-    {"file": "blunder_game.pgn", "played_at": "2026-11-20T18:00:00Z", "eco": "C50", "opening": "Italian Game",
+    {"file": "blunder_game.pgn", "days_ago": 15, "eco": "C50", "opening": "Italian Game",
      "player_rating": 1500, "opponent_rating": 1460, "termination": "resign"},
-    {"file": "mate_game.pgn", "played_at": "2026-11-21T18:00:00Z", "eco": "C23", "opening": "Bishop's Opening",
+    {"file": "mate_game.pgn", "days_ago": 8, "eco": "C23", "opening": "Bishop's Opening",
      "player_rating": 1508, "opponent_rating": 1622, "termination": "mate"},
-    {"file": "black_blunder_game.pgn", "played_at": "2026-11-22T18:00:00Z", "eco": "C50", "opening": "Italian Game",
+    {"file": "black_blunder_game.pgn", "days_ago": 1, "eco": "C50", "opening": "Italian Game",
      "player_rating": 1504, "opponent_rating": 1480, "termination": "resign"},
 )
 # `mate_game.pgn` leaves it by the player's 2.Bc4, `blunder_game.pgn` by the opponent's 3...Qg5.
+PLAYED_HOUR = 18
 WHITE_REPERTOIRE = "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 *\n"
+
+
+def played_at(days_ago: int) -> str:
+    """The ISO time `days_ago` days before today (UTC), at PLAYED_HOUR."""
+    day = datetime.now(timezone.utc).date() - timedelta(days=days_ago)
+    return f"{day.isoformat()}T{PLAYED_HOUR:02d}:00:00Z"
 
 
 def fen_key(board: chess.Board) -> str:
@@ -215,7 +224,7 @@ def seed(folder: Path) -> int:
             row = GameRow(
                 source_game_id=headers.get("Site", spec["file"]).rsplit("/", 1)[-1],
                 url=headers.get("Site"),
-                played_at=spec["played_at"],
+                played_at=played_at(spec["days_ago"]),
                 color="white" if white else "black",
                 result="win" if won else ("draw" if outcome == "1/2-1/2" else "loss"),
                 termination=spec["termination"],

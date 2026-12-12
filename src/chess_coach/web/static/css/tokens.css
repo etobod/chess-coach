@@ -306,6 +306,32 @@
   /* the tree's rows turn into cards below 40rem of its own width (a container query cannot read a property) */
 }
 
+/* Dashboard (theme-independent) */
+:root {
+  --cc-dash-card-min: 280px;      /* a weakness card: three in a row on a laptop, one on a phone */
+  --cc-dash-tile-min: 150px;      /* a key-number tile: two by two on a phone, four in a row from a tablet */
+  --cc-dash-result-w: 6em;        /* fallback result column where subgrid is missing; with subgrid the column hugs the widest badge */
+  --cc-chip-pad-y: 2px;           /* the lens chip on a weakness card */
+  --cc-lh-card-title: 1.3;        /* a weakness card's category name */
+  --cc-lh-figure: 1;              /* the large figures on a weakness card */
+  /* recent games stack their columns below 40rem of window width (set in app.css) */
+}
+
+/* Dashboard trend chart and sparklines (theme-independent) */
+:root {
+  --cc-dash-chart-h: 180px;       /* the weekly bars; the SVG viewBox is 600 x 160 */
+  --cc-dash-spark-h: 28px;        /* a tile's sparkline; its viewBox is 120 x 28 */
+  --cc-dash-spark-stroke: 2px;
+  --cc-dash-spark-dot: 6px;       /* the single point of a one-week sparkline, round at any tile width */
+  --cc-dash-spark-dash: 2px 4px;  /* the flat dotted guide of a sparkline with no trend yet */
+  --cc-dash-key: 10px;            /* a legend swatch */
+  --cc-dash-trend-min: 520px;     /* the chart beside the recent games when both fit */
+  --cc-dash-recent-min: 320px;
+  --cc-dash-trend-grow: 3;        /* chart and recent games share the row 3 : 2 */
+  --cc-dash-recent-grow: 2;
+  /* every other week label hides below 48rem of window width, the last one always stays (set in app.css) */
+}
+
 [data-theme="light"] {
   color-scheme: light;
 

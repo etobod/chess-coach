@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}{{ t('dashboard.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+<div class="dash" data-dashboard>
+  <header class="dash__head">
+    <div class="dash__heading">
+      <h1 class="dash__title">{{ t('dashboard.title') }}</h1>
+      <p class="dash__lead">{{ view.subtitle }}</p>
+    </div>
+    <nav class="dash__classes" aria-label="{{ t('dashboard.class.label') }}" data-time-class-toggle>
+      {% for choice in view.classes %}
+      <a class="dash__class" href="{{ choice.href }}"{% if choice.current %} aria-current="page"{% endif %}>{{ choice.label }}</a>
+      {% endfor %}
+    </nav>
+  </header>
+
+  {% if view.empty %}
+  <p class="dash__empty" data-dashboard-empty>{{ view.empty }}</p>
+  {% else %}
+  <section class="dash__weakness" aria-labelledby="dash-weakness">
+    <div class="dash__section-head">
+      <h2 id="dash-weakness" class="dash__section-title">{{ t('dashboard.weakness.title', count=view.top) }}</h2>
+      {% if view.agreement %}
+      <p class="dash__agreement" data-plan-agreement>{{ view.agreement }}</p>
+      {% endif %}
+    </div>
+    {% if view.cards %}
+    <div class="dash__cards">
+      {% for card in view.cards %}
+      <article class="weak{% if card.token %} weak--{{ card.token }}{% endif %}" data-weakness-card>
+        <div class="weak__top">
+          <span class="weak__rank" data-rank>#{{ card.rank }}</span>
+          <span class="weak__lens" data-lens="{{ card.lens }}">{% set k = 'lens.' ~ card.lens %}{{ t(k) }}</span>
+        </div>
+        <h3 class="weak__title" data-category="{{ card.category }}">{% set k = 'category.' ~ card.category %}{{ t(k) }}</h3>
+        <div class="weak__figures">
+          <div class="weak__figure">
+            <div class="weak__number weak__number--cost" data-rating-points>{{ card.rating_points }}</div>
+            <div class="weak__caption">{{ t('dashboard.card.rating_points') }}</div>
+          </div>
+          <div class="weak__figure">
+            <div class="weak__number">{{ card.win_pct }}</div>
+            <div class="weak__caption">{{ t('dashboard.card.win_pct') }}</div>
+          </div>
+        </div>
+        <p class="weak__text" data-card-text>{{ card.text }}</p>
+        <div class="weak__foot">
+          <span class="weak__base" data-base>{{ t('dashboard.card.base', count=card.games) }}</span>
+          <a class="button button--small weak__link" href="{{ card.href }}">{{ t('dashboard.card.open') }}</a>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="dash__note" data-no-costs>{{ t('dashboard.no_costs') }}</p>
+    {% endif %}
+  </section>
+
+  <section class="dash__tiles" aria-label="{{ t('dashboard.tiles.label') }}">
+    {% for tile in view.tiles %}
+    <div class="tile dash__tile" data-key-number="{{ tile.name }}">
+      <div class="tile__label dash__tile-label"><span data-label>{{ tile.label }}</span><span class="dash__help" title="{{ tile.help }}" aria-label="{{ tile.help }}" role="img">i</span></div>
+      <div class="dash__tile-row">
+        <span class="tile__value" data-value>{{ tile.value }}</span>
+        {% if tile.delta %}<span class="dash__delta {{ tile.delta.meaning }}" data-delta>{{ tile.delta.text }}</span>{% endif %}
+      </div>
+      {% set tr = view.trend %}
+      <svg class="dash__spark dash__spark--{{ tile.delta.meaning if tile.delta else 'muted' }}" data-sparkline="{{ tile.name }}" viewBox="0 0 {{ tr.spark_width }} {{ tr.spark_height }}" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        {% for points in tile.spark %}
+        {% if ' ' in points %}<polyline points="{{ points }}" fill="none" vector-effect="non-scaling-stroke"/>{% else %}{% set xy = points.split(',') %}{% if tile.spark | length == 1 %}<line class="dash__spark-flat" x1="0" y1="{{ xy[1] }}" x2="{{ tr.spark_width }}" y2="{{ xy[1] }}" vector-effect="non-scaling-stroke"/>{% endif %}<path class="dash__spark-dot" d="M{{ xy[0] }},{{ xy[1] }}h0" vector-effect="non-scaling-stroke"/>{% endif %}
+        {% endfor %}
+      </svg>
+      <div class="tile__note" data-base>{{ tile.note }}</div>
+    </div>
+    {% endfor %}
+  </section>
+
+  {% set tr = view.trend %}
+  <div class="dash__lower">
+  <section class="dash__trend" aria-labelledby="dash-trend">
+    <div class="dash__trend-head">
+      <h2 id="dash-trend" class="dash__panel-title">{{ t('dashboard.trend.heading') }}</h2>
+      <span class="dash__trend-base" data-trend-base>{{ tr.base }}</span>
+    </div>
+    <ul class="dash__legend">
+      {% for lens in ('tactics', 'opening', 'plans', 'endgames') %}
+      {% set k = 'lens.' ~ lens %}
+      <li class="dash__legend-item dash__legend-item--{{ 'openings' if lens == 'opening' else lens }}">{{ t(k) }}</li>
+      {% endfor %}
+    </ul>
+    <div class="dash__chart">
+      <span class="dash__axis" aria-hidden="true"><span>{{ tr.max }}</span><span>0</span></span>
+      <svg class="dash__trend-svg" data-trend-chart viewBox="0 0 {{ tr.width }} {{ tr.height }}" preserveAspectRatio="none" role="img" aria-label="{{ t('dashboard.trend.heading') }}">
+        <line class="dash__grid" x1="0" y1="0.5" x2="{{ tr.width }}" y2="0.5" vector-effect="non-scaling-stroke"/>
+        <line class="dash__grid" x1="0" y1="{{ tr.height / 2 }}" x2="{{ tr.width }}" y2="{{ tr.height / 2 }}" vector-effect="non-scaling-stroke"/>
+        <line class="dash__grid dash__grid--base" x1="0" y1="{{ tr.height - 0.5 }}" x2="{{ tr.width }}" y2="{{ tr.height - 0.5 }}" vector-effect="non-scaling-stroke"/>
+        {% for bar in tr.bars %}
+        <g data-week="{{ bar.start.isoformat() }}">
+          {% if bar.title %}<title>{{ bar.title }}</title>
+          <rect class="dash__hit" x="{{ bar.x }}" y="0" width="{{ bar.width }}" height="{{ tr.height }}"/>{% endif %}
+          {% for seg in bar.segments %}
+          <rect class="dash__seg dash__seg--{{ seg.token }}" x="{{ bar.x }}" y="{{ seg.y }}" width="{{ bar.width }}" height="{{ '%.2f' % seg.height }}"/>
+          {% endfor %}
+        </g>
+        {% endfor %}
+      </svg>
+      <div class="dash__weeks" aria-hidden="true">
+        {% for bar in tr.bars %}<span>{{ bar.label }}</span>{% endfor %}
+      </div>
+    </div>
+    {% if tr.summary %}<p class="dash__trend-summary" data-trend-summary>{{ tr.summary }}</p>{% endif %}
+  </section>
+
+  <section class="dash__recent" aria-labelledby="dash-recent">
+    <div class="dash__recent-head">
+      <h2 id="dash-recent" class="dash__panel-title">{{ t('dashboard.recent.title') }}</h2>
+      <a class="dash__all" href="/games">{{ t('dashboard.recent.all') }}</a>
+    </div>
+    <ul class="dash__games">
+      {% for game in view.recent %}
+      {% set result_key = 'dashboard.result.' ~ game.result %}
+      <li class="recent" data-recent-game>
+        <a class="recent__link" href="{{ game.href }}">
+          <span class="recent__result recent__result--{{ game.result }}">{{ t(result_key) }}</span>
+          <span class="recent__who">{{ game.opponent_name or '' }}{% if game.opponent_rating %} <span class="recent__rating">({{ game.opponent_rating }})</span>{% endif %}</span>
+          <span class="recent__opening">{{ game.opening_name or '' }}</span>
+          <span class="recent__errors recent__errors--{% if not game.analysed %}pending{% elif game.blunders %}blunder{% elif game.mistakes %}mistake{% else %}clean{% endif %}" data-errors>{{ game.errors }}</span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

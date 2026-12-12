@@ -321,3 +321,93 @@ def test_plan_agreement(conn):
     assert agreement.agreeing == 1
     # The number of distinct games the entries come from (a count, like CategoryCost.games).
     assert agreement.games == 2
+
+
+# ------------------------------------------------------------ window filters (plan 036 M1)
+
+
+def _dated_game(conn, source_id, played_at, time_class, result="loss", mistakes=(), analysed=True,
+                profile_id=1):
+    """A White game with a time class and a date; `mistakes` as (ply, category, win_before, win_drop)."""
+    game_id = conn.execute(
+        "INSERT INTO games (profile_id, source_game_id, played_at, color, result, time_class, pgn, analyzed_at,"
+        " analysis_engine_key) VALUES (?, ?, ?, 'white', ?, ?, '', ?, ?)",
+        (profile_id, source_id, played_at, result, time_class,
+         "2026-12-05T00:00:00Z" if analysed else None, "e" if analysed else None),
+    ).lastrowid
+    for ply, category, win_before, win_drop in mistakes:
+        quality = "blunder" if win_drop >= 30 else "mistake"
+        conn.execute(
+            "INSERT INTO moves (game_id, ply, color, san, uci, fen_before, win_before, win_after, win_drop, quality)"
+            " VALUES (?, ?, 'white', 'e4', 'e2e4', ?, ?, ?, ?, ?)",
+            (game_id, ply, START, win_before, win_before - win_drop, win_drop, quality),
+        )
+        conn.execute(
+            "INSERT INTO mistakes (game_id, ply, lens, category, severity, details_json) VALUES (?, ?, 'tactics', ?, ?, ?)",
+            (game_id, ply, category, quality, json.dumps({"win_drop": win_drop})),
+        )
+    conn.commit()
+    return game_id
+
+
+def _game_ids(games):
+    """The game ids of `analysed_games`, whether it returns ids or rows carrying an `id`."""
+    ids = []
+    for game in games:
+        if isinstance(game, int):
+            ids.append(game)
+        elif hasattr(game, "id"):
+            ids.append(game.id)
+        elif isinstance(game, tuple):
+            ids.append(game[0])
+        else:
+            ids.append(game["id"])
+    return ids
+
+
+def test_analysed_games_window(conn):
+    _dated_game(conn, "r-old", "2026-10-20T12:00:00Z", "rapid")
+    on_the_day = _dated_game(conn, "r-edge", "2026-11-01T00:00:00Z", "rapid")
+    middle = _dated_game(conn, "r-mid", "2026-11-15T12:00:00Z", "rapid")
+    newest = _dated_game(conn, "r-new", "2026-12-01T12:00:00Z", "rapid")
+    _dated_game(conn, "b-new", "2026-12-02T12:00:00Z", "blitz")
+    _dated_game(conn, "b-mid", "2026-11-10T12:00:00Z", "blitz")
+    # A rapid game in the window that is not analysed, and another profile's rapid game.
+    _dated_game(conn, "r-raw", "2026-11-20T12:00:00Z", "rapid", analysed=False)
+    _dated_game(conn, "x-new", "2026-12-03T12:00:00Z", "rapid", profile_id=2)
+
+    games = cost.analysed_games(conn, 1, since="2026-11-01", time_class="rapid")
+    assert _game_ids(games) == [newest, middle, on_the_day]
+
+    limited = cost.analysed_games(conn, 1, last=2, since="2026-11-01", time_class="rapid")
+    assert _game_ids(limited) == [newest, middle]
+
+
+def test_costs_window(conn):
+    # In the window (on or after 2026-11-01) and rapid: two games.
+    first = _dated_game(conn, "r1", "2026-11-10T12:00:00Z", "rapid", "loss", [(21, "hasty_move", 75.0, 40.0)])
+    second = _dated_game(conn, "r2", "2026-11-25T12:00:00Z", "rapid", "draw", [(15, "hasty_move", 50.0, 25.0)])
+    # Rapid but before the window.
+    before = _dated_game(conn, "r0", "2026-10-01T12:00:00Z", "rapid", "loss", [(17, "bad_exchange", 60.0, 35.0)])
+    # In the window but blitz.
+    blitz = _dated_game(conn, "b1", "2026-11-20T12:00:00Z", "blitz", "loss",
+                        [(19, "missed_own_chance", 50.0, 25.0)])
+    # One current review per game: agreeing in three of them.
+    for game_id, agrees in ((first, 1), (second, 0), (before, 1), (blitz, 1)):
+        _note(conn, game_id, 41)
+        _review(conn, game_id, 41, "none", agrees, "2026-12-01T11:00:00Z")
+    settings = Settings()
+
+    windowed = cost.category_costs(conn, 1, settings, since="2026-11-01", time_class="rapid")
+    assert set(windowed) == {"hasty_move"}
+    assert (windowed["hasty_move"].mistakes, windowed["hasty_move"].games) == (2, 2)
+    assert windowed["hasty_move"].win_pct_lost == pytest.approx(65.0)
+    agreement = cost.plan_agreement(conn, 1, since="2026-11-01", time_class="rapid")
+    assert (agreement.judged, agreement.agreeing, agreement.games) == (2, 1, 2)
+
+    everything = cost.category_costs(conn, 1, settings)
+    assert set(everything) == {"hasty_move", "bad_exchange", "missed_own_chance"}
+    assert (everything["hasty_move"].games, everything["bad_exchange"].games,
+            everything["missed_own_chance"].games) == (2, 1, 1)
+    all_agreement = cost.plan_agreement(conn, 1)
+    assert (all_agreement.judged, all_agreement.agreeing, all_agreement.games) == (4, 3, 4)

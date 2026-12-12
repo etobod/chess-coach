@@ -376,3 +376,51 @@ def test_ai_explain_per_run(data_dir):
     settings.set("ai.explain_per_run", 500)
     settings.save()
     assert _values(_load())["ai.explain_per_run"] == 500
+
+
+def _dashboard_setting(key, default, low, high):
+    """A `dashboard.*` setting: its default, group, bounds, invalid values and labels in en and pl."""
+    from pathlib import Path
+
+    import chess_coach
+
+    settings = _load()
+    assert key in settings.fields, key
+    assert _values(settings)[key] == default, key
+    field = settings.field(key)
+    assert (field.group, field.type, field.minimum, field.maximum) == ("dashboard", "int", low, high), key
+    for bad in (low - 1, high + 1, str(default), 2.5, True):
+        with pytest.raises(SettingsError):
+            settings.set(key, bad)
+    with pytest.raises(SettingsError):
+        settings.set_text(key, "many")
+    assert _values(settings)[key] == default, key
+    settings.set(key, low)
+    settings.set(key, high)
+    settings.save()
+    assert _values(_load())[key] == high, key
+    locales = Path(chess_coach.__file__).parent / "locales"
+    for language in ("en", "pl"):
+        catalogue = json.loads((locales / f"{language}.json").read_text(encoding="utf-8"))
+        assert catalogue.get(field.label), (language, field.label)
+        assert catalogue.get("settings.group.dashboard"), language
+
+
+def test_dashboard_settings_m1(data_dir):
+    """Plan 036 M1 K5: how many mistake categories the dashboard's weakness profile shows."""
+    _dashboard_setting("dashboard.top_categories", 3, 1, 20)
+
+
+def test_dashboard_settings_m2(data_dir):
+    """Plan 036 M2 K8: the days of the dashboard's window."""
+    _dashboard_setting("dashboard.window_days", 90, 1, 3650)
+
+
+def test_dashboard_settings_m3(data_dir):
+    """Plan 036 M3 K6: the weeks of the dashboard's trend."""
+    _dashboard_setting("dashboard.trend_weeks", 12, 1, 104)
+
+
+def test_dashboard_settings_m5(data_dir):
+    """Plan 036 M5 K10: how many recent games the dashboard lists."""
+    _dashboard_setting("dashboard.recent_games", 5, 1, 50)

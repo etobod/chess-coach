@@ -25,7 +25,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
 from chess_coach import db, games, i18n, jobs, notes, paths, profiles, repertoire
-from chess_coach.web import accounts, games_view, jobs_view, openings_view, settings_view
+from chess_coach.web import accounts, dashboard_view, games_view, jobs_view, openings_view, settings_view
 from chess_coach.settings import Settings, SettingsError
 
 logger = logging.getLogger(__name__)
@@ -224,7 +224,17 @@ def create_app(
         # The first visit, with no account yet, starts on the welcome screen.
         if not Settings.load().get("app.first_run_done") and not _known_profiles():
             return RedirectResponse("/welcome", status_code=303)
-        return page(request, "empty.html", "dashboard")
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return page(request, "empty.html", "dashboard")
+        conn = db.connect()
+        try:
+            view = dashboard_view.view(conn, profile.id, request.query_params, settings,
+                                       i18n.translator(settings.get("ui.language")))
+        finally:
+            conn.close()
+        return page(request, "dashboard.html", "dashboard", view=view)
 
     @app.get("/games", response_class=HTMLResponse)
     def games_page(request: Request) -> HTMLResponse:

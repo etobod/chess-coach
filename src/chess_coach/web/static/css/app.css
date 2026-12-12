@@ -4554,6 +4554,696 @@ code {
   font-size: var(--cc-fs-xs);
 }
 
+/* ---------- Dashboard ---------- */
+
+.dash {
+  padding: var(--cc-space-5) 0 var(--cc-space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-4);
+}
+
+.dash__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--cc-space-3);
+}
+
+.dash__heading {
+  flex: 1 1 var(--cc-jobs-intro-min);
+  min-width: 0;
+}
+
+.dash__title {
+  margin: 0;
+  font-size: var(--cc-fs-2xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+  letter-spacing: var(--cc-tracking-tight);
+}
+
+.dash__lead {
+  margin: var(--cc-space-1) 0 0;
+  color: var(--cc-text-muted);
+}
+
+/* Time class: links in one track, the current one raised (the openings colour switch's twin) */
+.dash__classes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  padding: var(--cc-track-pad);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.dash__class {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--cc-control-h);
+  padding: 0 var(--cc-space-3);
+  border-radius: var(--cc-radius-sm);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-medium);
+  text-decoration: none;
+}
+
+.dash__class:hover {
+  color: var(--cc-text);
+}
+
+.dash__class[aria-current="page"] {
+  background: var(--cc-surface-3);
+  color: var(--cc-text);
+}
+
+.dash__empty {
+  margin: 0;
+  max-width: var(--cc-read-measure);
+  padding: var(--cc-space-6);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+/* Weakness profile */
+.dash__weakness {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.dash__section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--cc-space-1) var(--cc-space-4);
+}
+
+.dash__section-title {
+  margin: 0;
+  text-wrap: balance;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.dash__agreement {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.dash__note {
+  margin: 0;
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  color: var(--cc-text-muted);
+}
+
+.dash__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(var(--cc-dash-card-min), 100%), 1fr));
+  gap: var(--cc-space-3);
+}
+
+/* A card's lens colour: its top edge and its rating-points figure; `other` stays neutral */
+.weak {
+  min-width: 0;
+  padding: var(--cc-space-4);
+  border-top: var(--cc-card-edge) solid var(--cc-border-strong);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.weak__top {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+}
+
+.weak__rank {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-bold);
+  font-variant-numeric: tabular-nums;
+}
+
+.weak__lens {
+  padding: var(--cc-chip-pad-y) var(--cc-space-2);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-surface-3);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-medium);
+}
+
+.weak__title {
+  margin: 0;
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-card-title);
+}
+
+.weak__figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cc-space-3) var(--cc-space-5);
+}
+
+.weak__figure {
+  min-width: 0;
+}
+
+.weak__number {
+  font-size: var(--cc-fs-3xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-figure);
+  font-variant-numeric: tabular-nums;
+}
+
+.weak--tactics {
+  border-top-color: var(--cc-cat-tactics);
+}
+
+.weak--openings {
+  border-top-color: var(--cc-cat-openings);
+}
+
+.weak--plans {
+  border-top-color: var(--cc-cat-plans);
+}
+
+.weak--endgames {
+  border-top-color: var(--cc-cat-endgames);
+}
+
+.weak--tactics .weak__number--cost {
+  color: var(--cc-cat-tactics);
+}
+
+.weak--openings .weak__number--cost {
+  color: var(--cc-cat-openings);
+}
+
+.weak--plans .weak__number--cost {
+  color: var(--cc-cat-plans);
+}
+
+.weak--endgames .weak__number--cost {
+  color: var(--cc-cat-endgames);
+}
+
+.weak__caption {
+  margin-top: var(--cc-space-1);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.weak__text {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.weak__foot {
+  margin-top: auto;
+  padding-top: var(--cc-space-2);
+  border-top: var(--cc-border-w) solid var(--cc-border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-3);
+}
+
+.weak__base {
+  color: var(--cc-text-faint);
+  font-size: var(--cc-fs-xs);
+}
+
+.weak__link {
+  margin-left: auto;
+  background: var(--cc-surface-3);
+}
+
+.weak__link:hover {
+  border-color: var(--cc-border-strong);
+}
+
+/* Key numbers: separate tiles, two by two on a phone, four in a row from a tablet */
+.dash__tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(var(--cc-dash-tile-min), 100%), 1fr));
+  gap: var(--cc-space-3);
+}
+
+/* Label, value, sparkline and note sit on shared rows, so values line up when a label wraps */
+.dash__tile {
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  row-gap: var(--cc-space-2);
+  align-items: end;
+  border-radius: var(--cc-radius-md);
+}
+
+.dash__tile .tile__label {
+  align-self: start;
+  min-height: var(--cc-none);
+}
+
+.dash__tile .tile__note {
+  align-self: start;
+}
+
+.dash__spark {
+  display: block;
+  width: 100%;
+  height: var(--cc-dash-spark-h);
+  overflow: visible;
+  color: var(--cc-text-muted);
+}
+
+.dash__spark polyline {
+  stroke: currentColor;
+  stroke-width: var(--cc-dash-spark-stroke);
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+/* One week only: a round dot (a zero-length stroke keeps its shape in the stretched SVG) on a faint dotted guide */
+.dash__spark-dot {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--cc-dash-spark-dot);
+  stroke-linecap: round;
+}
+
+.dash__spark-flat {
+  stroke: var(--cc-border-strong);
+  stroke-width: var(--cc-border-w);
+  stroke-dasharray: var(--cc-dash-spark-dash);
+}
+
+.dash__spark--good {
+  color: var(--cc-good);
+}
+
+.dash__spark--bad {
+  color: var(--cc-blunder);
+}
+
+.dash__tile-label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cc-space-2);
+}
+
+.dash__help {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: var(--cc-icon-sm);
+  height: var(--cc-icon-sm);
+  border: var(--cc-border-w) solid var(--cc-border-strong);
+  border-radius: var(--cc-radius-pill);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-2xs);
+  line-height: var(--cc-lh-figure);
+  cursor: help;
+}
+
+.dash__tile-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--cc-none) var(--cc-space-2);
+}
+
+.dash__delta {
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.dash__delta.good {
+  color: var(--cc-good);
+}
+
+.dash__delta.bad {
+  color: var(--cc-blunder-text);
+}
+
+.dash__delta.muted {
+  color: var(--cc-text-muted);
+}
+
+/* Trend chart and recent games share a row on a wide screen, the chart taking the larger part */
+.dash__lower {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: var(--cc-space-3);
+}
+
+.dash__trend {
+  flex: var(--cc-dash-trend-grow) 1 var(--cc-dash-trend-min);
+  min-width: 0;
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.dash__trend-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--cc-space-1) var(--cc-space-4);
+}
+
+.dash__trend-base {
+  color: var(--cc-text-faint);
+  font-size: var(--cc-fs-xs);
+}
+
+.dash__legend {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cc-space-1) var(--cc-space-4);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.dash__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+}
+
+.dash__legend-item::before {
+  content: "";
+  flex: none;
+  width: var(--cc-dash-key);
+  height: var(--cc-dash-key);
+  border-radius: var(--cc-radius-xs);
+  background: var(--cc-border-strong);
+}
+
+.dash__legend-item--tactics::before {
+  background: var(--cc-cat-tactics);
+}
+
+.dash__legend-item--openings::before {
+  background: var(--cc-cat-openings);
+}
+
+.dash__legend-item--plans::before {
+  background: var(--cc-cat-plans);
+}
+
+.dash__legend-item--endgames::before {
+  background: var(--cc-cat-endgames);
+}
+
+/* Axis numbers left of the bars, centred on the top and bottom grid lines; week labels under the bars */
+.dash__chart {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--cc-space-2);
+  row-gap: var(--cc-space-2);
+}
+
+.dash__axis {
+  grid-column: 1;
+  grid-row: 1;
+  height: calc(var(--cc-dash-chart-h) + var(--cc-fs-2xs));
+  margin-block: calc(var(--cc-fs-2xs) / -2);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--cc-text-faint);
+  font-size: var(--cc-fs-2xs);
+  line-height: var(--cc-lh-figure);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.dash__trend-svg {
+  grid-column: 2;
+  grid-row: 1;
+  display: block;
+  width: 100%;
+  height: var(--cc-dash-chart-h);
+  overflow: visible;
+}
+
+.dash__grid {
+  stroke: var(--cc-border);
+  stroke-width: var(--cc-border-w);
+}
+
+.dash__grid--base {
+  stroke: var(--cc-chart-axis);
+}
+
+.dash__hit {
+  fill: transparent;
+}
+
+/* A hairline of the panel colour between stacked segments */
+.dash__seg {
+  stroke: var(--cc-surface);
+  stroke-width: var(--cc-border-w);
+  vector-effect: non-scaling-stroke;
+}
+
+.dash__seg--tactics {
+  fill: var(--cc-cat-tactics);
+}
+
+.dash__seg--openings {
+  fill: var(--cc-cat-openings);
+}
+
+.dash__seg--plans {
+  fill: var(--cc-cat-plans);
+}
+
+.dash__seg--endgames {
+  fill: var(--cc-cat-endgames);
+}
+
+.dash__weeks {
+  grid-column: 2;
+  grid-row: 2;
+  display: flex;
+  color: var(--cc-text-faint);
+  font-size: var(--cc-fs-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.dash__weeks > span {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* Too narrow for a label under every bar: every other week keeps its slot but not its text.
+   The latest week always keeps its label; when it is an even one, its neighbour gives way instead. */
+@media (max-width: 47.99rem) {
+  .dash__weeks > span:nth-child(even):not(:last-child),
+  .dash__weeks > span:nth-child(odd):nth-last-child(2):not(:first-child) {
+    visibility: hidden;
+  }
+}
+
+.dash__trend-summary {
+  margin: 0;
+  max-width: var(--cc-read-measure);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+/* Recent games: one panel, one row per game */
+.dash__recent {
+  flex: var(--cc-dash-recent-grow) 1 var(--cc-dash-recent-min);
+  min-width: 0;
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.dash__recent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2);
+  padding: var(--cc-space-3) var(--cc-space-4);
+  border-bottom: var(--cc-border-w) solid var(--cc-border);
+}
+
+.dash__panel-title {
+  margin: 0;
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.dash__all {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--cc-hit);
+  font-size: var(--cc-fs-sm);
+}
+
+/* One shared grid for all rows (subgrid): the result column is as wide as the widest badge, so every name sits right beside its badge and the names still line up */
+.dash__games {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
+}
+
+.recent {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: var(--cc-dash-result-w) minmax(0, 1fr) auto;
+  grid-template-columns: subgrid;
+}
+
+.recent + .recent {
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.recent__link {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: var(--cc-dash-result-w) minmax(0, 1fr) auto;
+  grid-template-columns: subgrid;
+  grid-template-areas:
+    "result who errors"
+    "result opening errors";
+  align-items: center;
+  column-gap: var(--cc-space-3);
+  min-height: var(--cc-space-12);
+  padding: var(--cc-space-2) var(--cc-space-4);
+  color: var(--cc-text);
+  font-size: var(--cc-fs-sm);
+  text-decoration: none;
+}
+
+.recent__link:hover {
+  background: var(--cc-surface-2);
+}
+
+.recent__link:focus-visible {
+  outline-offset: calc(var(--cc-focus-offset) * -1);
+}
+
+.recent__result {
+  grid-area: result;
+  justify-self: start;
+  padding: var(--cc-chip-pad-y) var(--cc-space-2);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-3);
+  color: var(--cc-draw);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-bold);
+}
+
+.recent__result--win {
+  background: var(--cc-good-soft);
+  color: var(--cc-win);
+}
+
+.recent__result--loss {
+  background: var(--cc-blunder-soft);
+  color: var(--cc-loss);
+}
+
+.recent__who {
+  grid-area: who;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.recent__rating {
+  color: var(--cc-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.recent__opening {
+  grid-area: opening;
+  min-width: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.recent__errors {
+  grid-area: errors;
+  justify-self: end;
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-bold);
+  text-align: right;
+}
+
+.recent__errors--blunder {
+  color: var(--cc-blunder-text);
+}
+
+.recent__errors--mistake {
+  color: var(--cc-mistake);
+}
+
+.recent__errors--clean {
+  color: var(--cc-good);
+}
+
+.recent__errors--pending {
+  color: var(--cc-text-faint);
+  font-weight: var(--cc-fw-regular);
+}
+
+/* On a phone the error summary drops under the opening, so the name keeps the row */
+@media (max-width: 39.99rem) {
+  .dash__games {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .recent,
+  .recent__link {
+    grid-template-columns: var(--cc-dash-result-w) minmax(0, 1fr);
+    grid-template-columns: subgrid;
+  }
+
+  .recent__link {
+    grid-template-areas:
+      "result who"
+      "result opening"
+      "result errors";
+    align-items: start;
+  }
+
+  .recent__errors {
+    justify-self: start;
+    text-align: left;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .games__results {
     transition: none;

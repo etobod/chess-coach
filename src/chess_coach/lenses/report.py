@@ -53,12 +53,21 @@ def _has_clock(game: GameFacts) -> bool:
     return any(ply.time_spent is not None for ply in _player(game))
 
 
+def punished_drop(error_drop: float | None, answer_drop: float | None, settings: Settings) -> bool | None:
+    """Whether an answer losing `answer_drop` win% kept what an error losing `error_drop` gave: it is
+    punished when the answer gives back less than `lenses.own_chance_share` of it. None (not judged)
+    when either has no win% drop. The one rule of the report and the dashboard."""
+    if error_drop is None or answer_drop is None:
+        return None
+    return answer_drop < float(settings.get("lenses.own_chance_share")) * error_drop
+
+
 def punished(error: PlyFacts, game: GameFacts, settings: Settings) -> bool | None:
     """Whether the other side's next move kept what `error` gave; None when there is no next move."""
     answer = game.by_ply().get(error.ply + 1)
-    if answer is None or answer.win_drop is None or error.win_drop is None:
+    if answer is None:
         return None
-    return answer.win_drop < float(settings.get("lenses.own_chance_share")) * error.win_drop
+    return punished_drop(error.win_drop, answer.win_drop, settings)
 
 
 def _unpunished(errors: list[tuple[PlyFacts, GameFacts]], settings: Settings) -> Stat:

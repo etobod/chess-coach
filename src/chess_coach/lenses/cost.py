@@ -41,24 +41,33 @@ def band_score(win_before: float, settings: Settings) -> float:
     return 0.5
 
 
-def analysed_games(conn: sqlite3.Connection, profile_id: int, last: int | None = None) -> list[tuple[int, str]]:
-    """(id, result) of the profile's analysed games, newest first; the newest `last` when given."""
-    sql = ("SELECT id, result FROM games WHERE profile_id = ? AND analyzed_at IS NOT NULL"
-           " ORDER BY played_at DESC, id DESC")
-    params: tuple = (profile_id,)
+def analysed_games(conn: sqlite3.Connection, profile_id: int, last: int | None = None,
+                   since: str | None = None, time_class: str | None = None) -> list[tuple[int, str]]:
+    """(id, result) of the profile's analysed games, newest first: those played on or after `since` (an ISO
+    date) and of `time_class` when given (None: every date, every class); the newest `last` of them when given."""
+    sql = "SELECT id, result FROM games WHERE profile_id = ? AND analyzed_at IS NOT NULL"
+    params: list = [profile_id]
+    if since is not None:
+        sql += " AND played_at >= ?"
+        params.append(since)
+    if time_class is not None:
+        sql += " AND time_class = ?"
+        params.append(time_class)
+    sql += " ORDER BY played_at DESC, id DESC"
     if last is not None:
         sql += " LIMIT ?"
-        params = (profile_id, last)
+        params.append(last)
     return [(row[0], row[1]) for row in conn.execute(sql, params).fetchall()]
 
 
-def plan_reviews(conn: sqlite3.Connection, profile_id: int, last: int | None = None) -> list[dict]:
+def plan_reviews(conn: sqlite3.Connection, profile_id: int, last: int | None = None,
+                 since: str | None = None, time_class: str | None = None) -> list[dict]:
     """The review that counts for each existing note of the profile's analysed games (the `last` window):
     the latest `ok` review written at or after the note's last edit, ties to the higher id. Each entry is
     `{game_id, ply, category, agrees}`; notes without such a review are left out. Category `none` and
     NULL stay in; callers filter them."""
     reviews = []
-    for game_id, _ in analysed_games(conn, profile_id, last):
+    for game_id, _ in analysed_games(conn, profile_id, last, since, time_class):
         rows = conn.execute(
             "SELECT n.ply, r.category, r.agrees FROM notes n JOIN note_reviews r ON r.id = ("
             " SELECT c.id FROM note_reviews c WHERE c.game_id = n.game_id AND c.ply = n.ply"
@@ -85,10 +94,11 @@ class PlanAgreement:
         return len(self.game_ids)
 
 
-def plan_agreement(conn: sqlite3.Connection, profile_id: int, last: int | None = None) -> PlanAgreement:
+def plan_agreement(conn: sqlite3.Connection, profile_id: int, last: int | None = None,
+                   since: str | None = None, time_class: str | None = None) -> PlanAgreement:
     """How often each plan category came up and how often the player's plan agrees with the engine."""
     known = dictionary.PLAN_CATEGORIES + ("none",)
-    reviews = [entry for entry in plan_reviews(conn, profile_id, last) if entry["category"] in known]
+    reviews = [entry for entry in plan_reviews(conn, profile_id, last, since, time_class) if entry["category"] in known]
     judged = [entry for entry in reviews if entry["agrees"] is not None]
     return PlanAgreement(
         reviews=reviews,
@@ -100,17 +110,18 @@ def plan_agreement(conn: sqlite3.Connection, profile_id: int, last: int | None =
 
 
 def category_costs(conn: sqlite3.Connection, profile_id: int, settings: Settings,
-                   last: int | None = None) -> dict[str, CategoryCost]:
+                   last: int | None = None, since: str | None = None,
+                   time_class: str | None = None) -> dict[str, CategoryCost]:
     """The cost of each category over the window. A current plan review with a plan category counts as an
     occurrence of it; on a ply with no mistakes row its move's drop is the category's and competes for the
     game's decisive mistake, while on a ply with a mistakes row that row keeps the drop (question 033, A)."""
     k = float(settings.get("lenses.cost_k"))
     costs: dict[str, CategoryCost] = {}
     plans: dict[int, list[dict]] = {}
-    for entry in plan_reviews(conn, profile_id, last):
+    for entry in plan_reviews(conn, profile_id, last, since, time_class):
         if entry["category"] in dictionary.PLAN_CATEGORIES:
             plans.setdefault(entry["game_id"], []).append(entry)
-    for game_id, result in analysed_games(conn, profile_id, last):
+    for game_id, result in analysed_games(conn, profile_id, last, since, time_class):
         rows = conn.execute(
             "SELECT mistakes.ply, mistakes.category, moves.win_before, moves.win_drop FROM mistakes"
             " LEFT JOIN moves ON moves.game_id = mistakes.game_id AND moves.ply = mistakes.ply"

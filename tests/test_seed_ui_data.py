@@ -42,7 +42,7 @@ def test_seed(tmp_path, monkeypatch):
     conn = sqlite3.connect(folder / "coach.sqlite3")
     try:
         third = conn.execute(
-            "SELECT id, played_at, eco, opening_name FROM games WHERE played_at LIKE '2026-11-22%'").fetchall()
+            "SELECT id, played_at, eco, opening_name FROM games WHERE color = 'black'").fetchall()
         assert len(third) == 1
         assert third[0][2:] == ("C50", "Italian Game")
         assert conn.execute("SELECT COUNT(*) FROM mistakes WHERE game_id = ?", (third[0][0],)).fetchone()[0] >= 1
@@ -107,6 +107,48 @@ def test_seed(tmp_path, monkeypatch):
     t = i18n.translator(settings.get("ui.language"))
     assert text in html
     assert t("game.explain.mark") in html
+
+
+def _utc_date(played_at):
+    from datetime import datetime, timezone
+
+    moment = datetime.fromisoformat(played_at.replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).date()
+
+
+def test_seed_relative_dates(tmp_path):
+    """Plan 036 M4 K1: the three games are played 15, 8 and 1 days before today, in order, in distinct weeks."""
+    from datetime import datetime, timedelta, timezone
+
+    folder = tmp_path / "ui-game"
+    before = datetime.now(timezone.utc).date()
+    result = _run(folder)
+    after = datetime.now(timezone.utc).date()
+    assert result.returncode == 0, result.stderr
+
+    # Source ids come from the fixtures' Site headers: blunder_game.pgn, mate_game.pgn, black_blunder_game.pgn.
+    order = ["blund001", "mate0001", "blund002"]
+    conn = sqlite3.connect(folder / "coach.sqlite3")
+    try:
+        rows = dict(conn.execute("SELECT source_game_id, played_at FROM games").fetchall())
+    finally:
+        conn.close()
+    assert sorted(rows) == sorted(order), rows
+
+    played = [rows[source] for source in order]
+    dates = [_utc_date(value) for value in played]
+    # The run may cross midnight UTC; the dates must match "today" taken on one side of it.
+    expected = [[today - timedelta(days=days) for days in (15, 8, 1)] for today in {before, after}]
+    assert dates in expected, (dates, expected)
+
+    moments = [datetime.fromisoformat(value.replace("Z", "+00:00")) for value in played]
+    moments = [m if m.tzinfo else m.replace(tzinfo=timezone.utc) for m in moments]
+    assert moments[0] < moments[1] < moments[2], played
+
+    weeks = [date.isocalendar()[:2] for date in dates]
+    assert len(set(weeks)) == 3, weeks
 
 
 def test_seed_spend(tmp_path, monkeypatch):
