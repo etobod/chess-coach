@@ -1,0 +1,43 @@
+{#- The selected mistake: the still board after the move and what the coach knows about it; the htmx swap target. -#}
+{% set s = view.selected %}
+<section id="mistakes-panel" class="mx-panel" data-selected-panel aria-label="{{ t('mistakes.panel.label') }}">
+  {% if s %}
+  <div class="board board--static mx-panel__board" data-board data-board-theme="{{ board.theme }}" data-coordinates="{{ board.coordinates }}" data-sprite="{{ board.sprite }}" data-fen="{{ s.fen }}" data-orientation="{{ s.orientation }}" data-label="{{ t('mistakes.panel.board') }}"{% if s.data_last_move %} data-last-move="{{ s.data_last_move }}"{% endif %}{% if s.data_arrow %} data-arrow="{{ s.data_arrow }}"{% endif %}{% if s.data_mark %} data-mark="{{ s.data_mark }}"{% endif %}>
+    <div class="board__surface"></div>
+    <noscript><p class="board__noscript">{{ t('game.noscript') }}</p></noscript>
+  </div>
+  <div class="mx-panel__card">
+    <div class="mx-panel__chips">
+      {% for chip in s.chips %}<span class="mx-chip{% if chip.token %} mx-chip--{{ chip.token }}{% endif %}" data-category="{{ chip.key }}" data-lens="{{ chip.lens }}">{% set lk = 'lens.' ~ chip.lens %}{% set ck = 'category.' ~ chip.key %}{{ t(lk) }} › {{ t(ck) }}</span>{% endfor %}
+      {% if s.phase %}<span class="mx-panel__phase" data-phase="{{ s.phase }}">{% set pk = 'mistakes.phase.' ~ s.phase %}{{ t('mistakes.phase.label', phase=t(pk) | lower) }}</span>{% endif %}
+    </div>
+    {% set ex = s.explanation %}
+    {% if ex %}
+    <div class="mx-panel__explanation" data-explanation>
+      {% if ex.status == 'ok' and ex.text %}
+      <p class="mx-panel__text" data-explanation-text>{{ ex.text }}</p>
+      <span class="facts__claude" data-claude-mark>{{ t('game.explain.mark') }}</span>
+      {% else %}
+      <p class="mx-panel__status" data-explanation-status="{{ ex.status }}">{% set k = 'game.explain.status.' ~ ex.status %}{{ t(k) }}</p>
+      {% endif %}
+    </div>
+    {% endif %}
+    {% set review = s.review %}
+    {% if review %}
+    <div class="mx-panel__review" data-note-review="{{ s.ply }}">
+      {% if review.status == 'ok' and review.text %}
+      <span class="note-review__agrees{% if not review.agrees %} note-review__agrees--differs{% endif %}" data-agrees="{{ 'true' if review.agrees else 'false' }}">{{ t('game.review.agrees') if review.agrees else t('game.review.differs') }}</span>
+      <p class="mx-panel__text" data-review-text>{{ review.text }}</p>
+      <span class="facts__claude" data-claude-mark>{{ t('game.explain.mark') }}</span>
+      {% else %}
+      <p class="mx-panel__status" data-review-status="{{ review.status }}">{% set k = 'game.review.status.' ~ review.status %}{{ t(k) }}</p>
+      {% endif %}
+    </div>
+    {% endif %}
+    <p class="mx-panel__line" data-played-line>{% set parts = [] %}{% if s.san %}{% set _ = parts.append(t('mistakes.panel.played', move=s.move or s.san)) %}{% endif %}{% if s.best_san %}{% set _ = parts.append(t('mistakes.panel.best', move=s.best_san)) %}{% endif %}{% if s.drop %}{% set _ = parts.append(t('mistakes.panel.drop', value=s.drop)) %}{% endif %}{% if s.time %}{% set _ = parts.append(t('mistakes.panel.time', value=s.time)) %}{% endif %}{{ parts | join(' · ') }}</p>
+    <div class="mx-panel__actions">
+      <a class="button button--primary mx-panel__open" href="{{ s.open_href }}" data-open-in-game>{{ t('mistakes.panel.open') }}</a>
+    </div>
+  </div>
+  {% endif %}
+</section>

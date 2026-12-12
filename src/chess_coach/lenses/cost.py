@@ -68,16 +68,21 @@ def plan_reviews(conn: sqlite3.Connection, profile_id: int, last: int | None = N
     NULL stay in; callers filter them."""
     reviews = []
     for game_id, _ in analysed_games(conn, profile_id, last, since, time_class):
-        rows = conn.execute(
-            "SELECT n.ply, r.category, r.agrees FROM notes n JOIN note_reviews r ON r.id = ("
-            " SELECT c.id FROM note_reviews c WHERE c.game_id = n.game_id AND c.ply = n.ply"
-            " AND c.status = 'ok' AND c.created_at >= n.updated_at ORDER BY c.created_at DESC, c.id DESC LIMIT 1)"
-            " WHERE n.game_id = ? ORDER BY n.ply",
-            (game_id,),
-        ).fetchall()
-        reviews += [{"game_id": game_id, "ply": ply, "category": category, "agrees": agrees}
-                    for ply, category, agrees in rows]
+        reviews += current_reviews(conn, game_id)
     return reviews
+
+
+def current_reviews(conn: sqlite3.Connection, game_id: int) -> list[dict]:
+    """The review that counts for each existing note of one game, by ply (see `plan_reviews`)."""
+    rows = conn.execute(
+        "SELECT n.ply, r.category, r.agrees FROM notes n JOIN note_reviews r ON r.id = ("
+        " SELECT c.id FROM note_reviews c WHERE c.game_id = n.game_id AND c.ply = n.ply"
+        " AND c.status = 'ok' AND c.created_at >= n.updated_at ORDER BY c.created_at DESC, c.id DESC LIMIT 1)"
+        " WHERE n.game_id = ? ORDER BY n.ply",
+        (game_id,),
+    ).fetchall()
+    return [{"game_id": game_id, "ply": ply, "category": category, "agrees": agrees}
+            for ply, category, agrees in rows]
 
 
 @dataclass

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Mapping
+from urllib.parse import urlencode
 
 from chess_coach import games
 from chess_coach.lenses import dashboard
@@ -16,9 +17,10 @@ DASH = "—"
 ALL = "all"
 # The toggle's first classes, as the mockup shows them; other enabled classes follow in TIME_CLASSES order.
 FIRST_CLASSES = ("rapid", "blitz", "bullet")
-# The page a weakness card links to, by its lens.
+# The page a weakness card links to, by its lens; the mistakes explorer opens filtered to the card.
 LENS_PAGES = {"tactics": "/mistakes", "plans": "/mistakes", "other": "/mistakes",
               "endgames": "/endgames", "opening": "/openings"}
+EXPLORER = "/mistakes"
 # The colour token of a lens on the card's edge; `other` has none and stays neutral.
 LENS_TOKENS = {"tactics": "tactics", "opening": "openings", "plans": "plans", "endgames": "endgames"}
 # Which way a key number's change is good: +1 higher, -1 lower, 0 neither (shown muted).
@@ -96,7 +98,15 @@ def _tiles(numbers: dashboard.KeyNumbers, t: Translate) -> list[dict[str, Any]]:
     return tiles
 
 
-def _cards(weakness: dashboard.Weakness, t: Translate) -> list[dict[str, Any]]:
+def _card_href(lens: str, category: str, chosen: str) -> str:
+    """The explorer filtered to the card's class, lens and category; the endgames and openings pages as they are."""
+    target = LENS_PAGES.get(lens, EXPLORER)
+    if target != EXPLORER:
+        return target
+    return f"{EXPLORER}?{urlencode({'time_class': chosen, 'lens': lens, 'category': category})}"
+
+
+def _cards(weakness: dashboard.Weakness, t: Translate, chosen: str) -> list[dict[str, Any]]:
     return [{
         "rank": rank,
         "category": entry.category,
@@ -106,7 +116,7 @@ def _cards(weakness: dashboard.Weakness, t: Translate) -> list[dict[str, Any]]:
         "win_pct": t("dashboard.unit.percent", value=_number(entry.win_pct_lost_per_game)),
         "games": entry.games,
         "text": t("dashboard.card.text", mistakes=entry.mistakes, decided=entry.decided_games),
-        "href": LENS_PAGES.get(entry.lens, "/mistakes"),
+        "href": _card_href(entry.lens, entry.category, chosen),
     } for rank, entry in enumerate(weakness.entries, start=1)]
 
 
@@ -156,7 +166,7 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
     if analysed:
         weakness = dashboard.weakness(conn, profile_id, settings, since, time_class)
         context.update({
-            "cards": _cards(weakness, t),
+            "cards": _cards(weakness, t, chosen),
             "agreement": _agreement(weakness.agreement, t),
             "tiles": _tiles(numbers, t),
             "recent": _recent(conn, profile_id, time_class, settings, t),

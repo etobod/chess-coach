@@ -303,7 +303,7 @@ def _key_moments(conn: sqlite3.Connection, game_id: int, settings: Settings, eng
         if ply not in moments and ply in by_ply:
             entry = by_ply[ply]
             moments[ply] = {"ply": ply, "kind": entry["quality"] or "note", "win_drop": entry["win_drop"]}
-    waiting = _waiting(conn, settings)
+    why = waiting(conn, settings)
     listed = []
     for ply in sorted(moments):
         if ply not in by_ply:
@@ -313,12 +313,12 @@ def _key_moments(conn: sqlite3.Connection, game_id: int, settings: Settings, eng
         by_ply[ply]["note"] = moment["note"]
         if moment["note"]:
             by_ply[ply]["note_review"] = _note_review(conn, settings, facts, ply, moment["note"], ply in current,
-                                                      waiting)
+                                                      why)
         listed.append(moment)
     return listed
 
 
-def _waiting(conn: sqlite3.Connection, settings: Settings) -> str:
+def waiting(conn: sqlite3.Connection, settings: Settings) -> str:
     """Why nothing is stored yet for a current input: `no_key`, `budget` or `pending`."""
     if not settings.get("ai.api_key"):
         return "no_key"
@@ -354,7 +354,7 @@ def note_review(conn: sqlite3.Connection, game_id: int, ply: int, text: str,
         return None
     facts = build_facts(conn, game_id, settings, engine_key)
     on_key_moment = ply in {moment["ply"] for moment in key_moments(facts, settings)}
-    return _note_review(conn, settings, facts, ply, text, on_key_moment, _waiting(conn, settings))
+    return _note_review(conn, settings, facts, ply, text, on_key_moment, waiting(conn, settings))
 
 
 def _explanations(conn: sqlite3.Connection, game_id: int, settings: Settings, engine_key: str,
@@ -376,16 +376,21 @@ def _explanations(conn: sqlite3.Connection, game_id: int, settings: Settings, en
     if not rows:
         return
     facts = build_facts(conn, game_id, settings, engine_key)
-    model, language = settings.get("ai.model"), explain.language(settings)
-    waiting = _waiting(conn, settings)
+    why = waiting(conn, settings)
     for ply, row in rows.items():
-        mistake = explain.mistake(row)
-        key = explain.input_hash(explain.dossier(facts, ply, mistake), explain.PROMPT_VERSION, model, language)
-        stored = conn.execute("SELECT status, text FROM explanations WHERE input_hash = ?", (key,)).fetchone()
-        status, text = (stored[0], stored[1]) if stored is not None else (waiting, None)
-        flagged[ply]["explanation"] = {
-            "category": mistake["category"], "status": status, "text": text if status == "ok" else None,
-        }
+        flagged[ply]["explanation"] = explanation(conn, settings, facts, ply, row, why)
+
+
+def explanation(conn: sqlite3.Connection, settings: Settings, facts: GameFacts, ply: int, row: tuple,
+                why: str) -> dict[str, Any]:
+    """`{category, status, text}` of one ply's mistakes row (`SELECT * FROM mistakes` order), from the game's
+    facts built once: the stored row's status and text under the current hash, or `why` (`waiting`) without one."""
+    mistake = explain.mistake(row)
+    key = explain.input_hash(explain.dossier(facts, ply, mistake), explain.PROMPT_VERSION, settings.get("ai.model"),
+                             explain.language(settings))
+    stored = conn.execute("SELECT status, text FROM explanations WHERE input_hash = ?", (key,)).fetchone()
+    status, text = (stored[0], stored[1]) if stored is not None else (why, None)
+    return {"category": mistake["category"], "status": status, "text": text if status == "ok" else None}
 
 
 def _edge(eval_text: str | None) -> float | None:

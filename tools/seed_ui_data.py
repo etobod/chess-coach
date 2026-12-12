@@ -1,4 +1,4 @@
-"""Fill a data folder with two analysed fixture games, for the UI checks.
+"""Fill a data folder with four analysed fixture games, for the UI checks.
 
 Usage: python -B tools/seed_ui_data.py <folder>
 
@@ -12,7 +12,10 @@ repertoire exits, and the opening tree keeps nodes of a single game. The player'
 first flagged move with a mistakes row gets one stored `ok` explanation under its
 real cache key, and one Claude call of the current month is recorded in
 `ai_usage`. The third game's largest-swing key moment gets a plan note with one
-stored `ok` coach review under its real cache key; no network is used.
+stored `ok` coach review under its real cache key; no network is used. For the
+mistakes explorer, the first player middlegame inaccuracy gets an
+`other_middlegame` row and the first player phase-transition key moment without a
+row gets a plan note with an `ok` `aimless_plan` review (both in the fourth game).
 """
 
 from __future__ import annotations
@@ -39,16 +42,20 @@ GAMES = (
      "player_rating": 1508, "opponent_rating": 1622, "termination": "mate"},
     {"file": "black_blunder_game.pgn", "days_ago": 1, "eco": "C50", "opening": "Italian Game",
      "player_rating": 1504, "opponent_rating": 1480, "termination": "resign"},
+    # Long enough to reach the middlegame: its first middlegame move is a key moment, its second an inaccuracy.
+    # Played earlier on the same day as the third game, so the third stays the newest.
+    {"file": "middlegame_game.pgn", "days_ago": 1, "hour": 12, "eco": "D55", "opening": "Queen's Gambit Declined",
+     "player_rating": 1510, "opponent_rating": 1530, "termination": "agreed"},
 )
 # `mate_game.pgn` leaves it by the player's 2.Bc4, `blunder_game.pgn` by the opponent's 3...Qg5.
 PLAYED_HOUR = 18
 WHITE_REPERTOIRE = "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 *\n"
 
 
-def played_at(days_ago: int) -> str:
-    """The ISO time `days_ago` days before today (UTC), at PLAYED_HOUR."""
+def played_at(days_ago: int, hour: int = PLAYED_HOUR) -> str:
+    """The ISO time `days_ago` days before today (UTC), at `hour`."""
     day = datetime.now(timezone.utc).date() - timedelta(days=days_ago)
-    return f"{day.isoformat()}T{PLAYED_HOUR:02d}:00:00Z"
+    return f"{day.isoformat()}T{hour:02d}:00:00Z"
 
 
 def fen_key(board: chess.Board) -> str:
@@ -65,7 +72,10 @@ def score_table(scores: dict) -> dict[str, list]:
         if len(moves) != len(entry["lines"]):
             raise ValueError(f"{name}: {len(moves)} moves but {len(entry['lines'])} score lines")
         for move, lines in zip(moves, entry["lines"]):
-            table[fen_key(board)] = lines
+            key = fen_key(board)
+            if table.get(key, lines) != lines:
+                raise ValueError(f"{name}: position {key} already has other score lines")
+            table[key] = lines
             board.push(move)
         if entry.get("final"):
             table[fen_key(board)] = entry["final"]
@@ -188,6 +198,74 @@ def store_review(conn, settings) -> None:
     conn.commit()
 
 
+
+def store_other_row(conn, settings) -> None:
+    """One `other_middlegame` mistakes row on the first player middlegame inaccuracy (below `lenses.min_quality`,
+    so the lenses left it without a row); existing rows are not touched."""
+    from chess_coach import notes
+    from chess_coach.lenses.facts import build_facts
+
+    for game_id, in conn.execute("SELECT id FROM games ORDER BY id").fetchall():
+        facts = build_facts(conn, game_id, settings, notes.engine_key(conn, game_id))
+        found = next((ply for ply in facts.player_plies()
+                      if ply.phase == "middlegame" and ply.quality == "inaccuracy"), None)
+        if found is None:
+            continue
+        # The details `lenses.run.choose` writes for an "other" row.
+        details = {"win_drop": found.win_drop, "phase": found.phase, "player_rating": facts.player_rating,
+                   "opponent_rating": facts.opponent_rating, "best_line": found.best_line,
+                   "reply_line": found.reply_line}
+        conn.execute(
+            "INSERT INTO mistakes (game_id, ply, lens, category, severity, details_json)"
+            " VALUES (?, ?, 'other', 'other_middlegame', 'inaccuracy', ?)",
+            (game_id, found.ply, json.dumps(details)),
+        )
+        conn.commit()
+        return
+    raise SystemExit("the seed has no player middlegame inaccuracy")
+
+
+PLAN_NOTE = "I wanted to keep the queens on and attack on the kingside before Black untangles."
+# The coach review of the plan-only note, per explanation language; it names only the dossier's moves.
+PLAN_REVIEW = {
+    "en": "Your plan has no target: dxc5 opens the c-file for Black's rook and no kingside piece is ready to attack.",
+    "pl": "Twój plan nie ma celu: dxc5 otwiera linię c dla czarnej wieży, a żadna figura nie jest gotowa do ataku.",
+}
+
+
+def store_plan_review(conn, settings) -> None:
+    """A note on the first player phase-transition key moment without a mistakes row, with a current `ok`
+    `aimless_plan` review under its real cache key, written after the note."""
+    from chess_coach import notes
+    from chess_coach.ai import explain, review
+    from chess_coach.lenses.facts import build_facts
+
+    for game_id, in conn.execute("SELECT id FROM games ORDER BY id").fetchall():
+        rows = {ply for ply, in conn.execute("SELECT ply FROM mistakes WHERE game_id = ?", (game_id,))}
+        moment = next((found for found in notes.game_key_moments(conn, game_id, settings)
+                       if found["kind"] in ("middlegame", "endgame") and found["ply"] not in rows), None)
+        if moment is None:
+            continue
+        ply = moment["ply"]
+        notes.save_note(conn, game_id, ply, PLAN_NOTE, settings)
+        facts = build_facts(conn, game_id, settings, notes.engine_key(conn, game_id))
+        facts_of_note = review.dossier(facts, ply, PLAN_NOTE, settings)
+        language, model = explain.language(settings), settings.get("ai.model")
+        words = PLAN_REVIEW[language]
+        problems = review.check(words, facts_of_note, language)
+        if problems:
+            raise SystemExit(f"the seeded plan review fails the fact check: {problems}")
+        conn.execute(
+            "INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model, prompt_version,"
+            " status, text) VALUES (?, ?, ?, 'aimless_plan', 0, ?, ?, ?, 'ok', ?)",
+            (explain.input_hash(facts_of_note, review.PROMPT_VERSION, model, language), game_id, ply, language,
+             model, review.PROMPT_VERSION, words),
+        )
+        conn.commit()
+        return
+    raise SystemExit("the seed has no player phase-transition key moment without a mistakes row")
+
+
 def seed(folder: Path) -> int:
     if folder.exists():
         shutil.rmtree(folder)
@@ -224,7 +302,7 @@ def seed(folder: Path) -> int:
             row = GameRow(
                 source_game_id=headers.get("Site", spec["file"]).rsplit("/", 1)[-1],
                 url=headers.get("Site"),
-                played_at=played_at(spec["days_ago"]),
+                played_at=played_at(spec["days_ago"], spec.get("hour", PLAYED_HOUR)),
                 color="white" if white else "black",
                 result="win" if won else ("draw" if outcome == "1/2-1/2" else "loss"),
                 termination=spec["termination"],
@@ -248,6 +326,8 @@ def seed(folder: Path) -> int:
         record_spend(conn, settings)
         store_note(conn, settings)
         store_review(conn, settings)
+        store_other_row(conn, settings)
+        store_plan_review(conn, settings)
     finally:
         conn.close()
     return len(ids)

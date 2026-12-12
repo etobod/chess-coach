@@ -1,0 +1,11 @@
+[Event "Rated rapid game"]
+[Site "https://lichess.org/middle01"]
+[Date "2026.12.01"]
+[White "alice"]
+[Black "yuri"]
+[Result "1/2-1/2"]
+[Variant "Standard"]
+[TimeControl "600+5"]
+[Termination "Normal"]
+
+1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Bg5 Be7 5. e3 O-O 6. Nf3 h6 7. Bh4 b6 8. cxd5 exd5 9. Bd3 Bb7 10. O-O Nbd7 11. Qc2 c5 12. Rad1 Rc8 13. dxc5 Nxc5 14. Bf5 Rc7 1/2-1/2

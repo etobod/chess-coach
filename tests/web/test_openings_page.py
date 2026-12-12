@@ -263,12 +263,16 @@ def test_white(data_dir):
     assert re.search(r"(?<!\d)1\.\s*e4\s+e5(?![\w])", label), label
     assert _games(rows["e2e4.e7e5"]) == "2"
 
-    # "Where you leave it": only the player's 2.Bc4, instead of 2.Nf3.
+    # "Where you leave it": the player's 2.Bc4 instead of 2.Nf3, and (plan 038 M5's fourth game) 1.d4
+    # instead of 1.e4; never the opponent's Qg5.
     exits = [_text(el) for el in _marked(root, "data-exit")]
-    assert len(exits) == 1, exits
-    assert "Bc4" in exits[0] and "Nf3" in exits[0], exits[0]
-    assert exits[0].index("Bc4") < exits[0].index("Nf3"), exits[0]
-    assert "Qg5" not in exits[0], exits[0]
+    assert len(exits) == 2, exits
+    bishop = [text for text in exits if "Bc4" in text]
+    assert len(bishop) == 1, exits
+    assert "Nf3" in bishop[0] and bishop[0].index("Bc4") < bishop[0].index("Nf3"), bishop[0]
+    pawn = [text for text in exits if "d4" in text]
+    assert len(pawn) == 1 and "e4" in pawn[0] and pawn[0].index("d4") < pawn[0].index("e4"), exits
+    assert not any("Qg5" in text for text in exits), exits
 
     # The repertoire card with the seed file's one line.
     card = _repertoire_card(root)
@@ -397,3 +401,21 @@ def test_empty(data_dir):
         assert _rows(root) == {}, (url, list(_rows(root)))
         assert not [el for el in _walk(root) if "data-fen" in el.attrs], url
         assert not _marked(root, "data-exit"), url
+
+
+def test_board_script(data_dir):
+    # Plan 038 M4 K3: the board script is the shared still board; the old file is gone.
+    # Assumption: the module script is a <script type="module"> whose `src` path
+    # (any query string ignored) is the script's URL.
+    _seed(data_dir)
+    client = _client(data_dir)
+
+    root = _get(client, URL)
+
+    modules = [urlsplit(el.attrs.get("src", "")).path for el in _walk(root)
+               if el.tag == "script" and el.attrs.get("type", "").lower() == "module"]
+    assert "/static/js/still_board.js" in modules, modules
+    assert "/static/js/openings_board.js" not in modules, modules
+
+    assert client.get("/static/js/still_board.js").status_code == 200
+    assert client.get("/static/js/openings_board.js").status_code == 404

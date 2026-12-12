@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}{{ t('mistakes.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+<div class="mx" data-mistakes>
+  <header class="mx__head">
+    <div class="mx__heading">
+      <h1 class="mx__title">{{ t('mistakes.title') }}</h1>
+      <p class="mx__lead" data-games-base>{{ t('mistakes.subtitle', count=view.games) }}</p>
+    </div>
+    <nav class="dash__classes mx__classes" aria-label="{{ t('dashboard.class.label') }}" data-time-class-toggle>
+      {% for choice in view.classes %}
+      <a class="dash__class" href="{{ choice.href }}"{% if choice.current %} aria-current="page"{% endif %}>{{ choice.label }}</a>
+      {% endfor %}
+    </nav>
+  </header>
+
+  <nav class="mx-tabs" aria-label="{{ t('mistakes.tabs.label') }}">
+    {% for tab in view.tabs %}
+    <a class="mx-tab{% if tab.current %} mx-tab--current{% endif %}" href="{{ tab.href }}" data-lens-tab="{{ tab.key }}"{% if tab.current %} aria-current="page"{% endif %}>
+      <span class="mx-tab__dot{% if tab.token %} mx-tab__dot--{{ tab.token }}{% endif %}" aria-hidden="true"></span>
+      <span data-tab-label>{% set k = 'mistakes.tab.all' if tab.key == 'all' else 'lens.' ~ tab.key %}{{ t(k) }}</span>
+      <span class="mx-tab__count" data-count>{{ tab.count }}</span>
+    </a>
+    {% endfor %}
+  </nav>
+
+  {% if view.empty %}
+  <p class="mx__empty" data-mistakes-empty>{{ view.empty }}</p>
+  {% else %}
+  <div class="mx__body">
+    <section class="mx-cats" aria-labelledby="mx-cats-title">
+      <div class="mx-cats__head">
+        <h2 id="mx-cats-title" class="mx-cats__title">{{ t('mistakes.categories.title') }}</h2>
+        <span class="mx-cats__unit">{{ t('mistakes.categories.cost') }}</span>
+      </div>
+      {% if view.clear_href %}<a class="mx-cats__clear" href="{{ view.clear_href }}" data-clear-category>{{ t('mistakes.categories.clear') }}</a>{% endif %}
+      <ul class="mx-cats__rows">
+        {% for row in view.rows %}
+        <li data-category-row="{{ row.key }}">
+          <a class="mx-cat{% if row.current %} mx-cat--current{% endif %}" href="{{ row.href }}"{% if row.current %} aria-current="true"{% endif %}>
+            <span class="mx-cat__top">
+              <span class="mx-cat__name">{% set k = ('lens.' if view.lens == 'all' else 'category.') ~ row.key %}{{ t(k) }}</span>
+              <span class="mx-cat__cost" data-cost title="{{ t('mistakes.categories.per_game') }}">{{ row.cost }}%</span>
+            </span>
+            <span class="mx-cat__bar" aria-hidden="true"><span class="mx-cat__fill{% if row.token %} mx-cat__fill--{{ row.token }}{% endif %}" style="width: {{ row.width }}%"></span></span>
+            <span class="mx-cat__base" data-row-errors>{{ t('mistakes.categories.base', count=row.mistakes, games=row.games) }}</span>
+          </a>
+        </li>
+        {% endfor %}
+      </ul>
+      <p class="mx-cats__note">{{ t('mistakes.categories.note', count=view.games) }}</p>
+    </section>
+
+    {% if view.empty_lens %}
+    <p class="mx__empty mx__empty--lens" data-mistakes-empty-lens>{{ t('mistakes.empty_lens') }} <a href="{{ view.all_href }}">{{ t('mistakes.empty_lens_link') }}</a></p>
+    {% else %}
+    {% include "_mistakes_list.html" %}
+    {% include "_mistakes_panel.html" %}
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% if view.list %}<script src="/static/js/still_board_logic.js"></script><script type="module" src="/static/js/still_board.js"></script>{% endif %}
+{% endblock %}

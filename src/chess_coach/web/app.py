@@ -25,7 +25,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
 from chess_coach import db, games, i18n, jobs, notes, paths, profiles, repertoire
-from chess_coach.web import accounts, dashboard_view, games_view, jobs_view, openings_view, settings_view
+from chess_coach.web import (accounts, dashboard_view, games_view, jobs_view, mistakes_view, openings_view,
+                             settings_view)
 from chess_coach.settings import Settings, SettingsError
 
 logger = logging.getLogger(__name__)
@@ -350,8 +351,32 @@ def create_app(
             return page(request, "empty.html", "openings")
         return page(request, "openings.html", "openings", view=view, board=board_look(settings))
 
+    @app.get("/mistakes", response_class=HTMLResponse)
+    def mistakes_page(request: Request) -> HTMLResponse:
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return page(request, "empty.html", "mistakes")
+        conn = db.connect()
+        try:
+            view = mistakes_view.view(conn, profile.id, request.query_params, settings,
+                                      i18n.translator(settings.get("ui.language")))
+        finally:
+            conn.close()
+        fragment = (request.headers.get("HX-Request") == "true" and request.headers.get("HX-Boosted") != "true"
+                    and request.headers.get("HX-History-Restore-Request") != "true")
+        if fragment:
+            # An item link swaps only the selected panel; the list follows out of band.
+            response = templates.TemplateResponse(request, "mistakes_fragment.html",
+                                                  {**_look(settings), "view": view, "board": board_look(settings)})
+        else:
+            response = page(request, "mistakes.html", "mistakes", view=view, board=board_look(settings))
+        # The same URL answers a fragment or a page, so caches must keep them apart.
+        response.headers["Vary"] = "HX-Request, HX-History-Restore-Request"
+        return response
+
     for key, href in NAV:
-        if key not in ("settings", "dashboard", "jobs", "games", "openings"):
+        if key not in ("settings", "dashboard", "jobs", "games", "openings", "mistakes"):
             app.add_api_route(href, placeholder(key), methods=["GET"], response_class=HTMLResponse)
 
     def profile_choices() -> list[tuple[str, str]]:

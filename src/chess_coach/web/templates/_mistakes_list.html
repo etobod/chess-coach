@@ -1,0 +1,25 @@
+{#- The error list; `oob` marks it for an out-of-band swap in the htmx fragment, so the marked item follows the selection. -#}
+<section id="mistakes-list" class="mx-list" data-error-list aria-label="{{ t('mistakes.list.label') }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <ol class="mx-list__items">
+    {% for item in view.list['items'] %}
+    <li>
+      <a class="mx-item{% if item.selected %} mx-item--current{% endif %}" href="{{ item.href }}" data-error-item="{{ item.key }}" hx-get="{{ item.href }}" hx-target="#mistakes-panel" hx-swap="outerHTML" hx-push-url="true"{% if item.selected %} aria-current="true"{% endif %}>
+        {% if item.glyph %}<span class="mx-badge mx-badge--{{ item.quality }}" data-quality="{{ item.quality }}" title="{% set k = 'mistakes.quality.' ~ item.quality %}{{ t(k) }}">{{ item.glyph }}</span>{% else %}<span class="mx-badge mx-badge--none" aria-hidden="true"></span>{% endif %}
+        <span class="mx-item__body">
+          <span class="mx-item__move">{{ item.move }} <span class="mx-item__best">· {% if item.best_san %}{{ t('mistakes.item.best', move=item.best_san) }}{% else %}{{ t('mistakes.item.best_none') }}{% endif %}</span></span>
+          <span class="mx-item__chips">{% for chip in item.chips %}<span class="mx-chip{% if chip.token %} mx-chip--{{ chip.token }}{% endif %}" data-category="{{ chip.key }}" data-lens="{{ chip.lens }}">{% set lk = 'lens.' ~ chip.lens %}{% set ck = 'category.' ~ chip.key %}{{ t(lk) }} › {{ t(ck) }}</span>{% endfor %}</span>
+          <span class="mx-item__meta" data-opponent>{{ t('mistakes.item.versus', opponent=item.opponent_name or '?', date=item.date) }}</span>
+        </span>
+        {% if item.drop %}<span class="mx-item__drop{% if item.quality %} mx-item__drop--{{ item.quality }}{% endif %}" data-drop>{{ item.drop }}</span>{% endif %}
+      </a>
+    </li>
+    {% endfor %}
+  </ol>
+  {% if view.list.prev or view.list.next %}
+  <nav class="mx-list__pages" aria-label="{{ t('mistakes.list.pages') }}">
+    {% if view.list.prev %}<a class="button button--outline button--small" href="{{ view.list.prev }}">{{ t('games.prev') }}</a>{% endif %}
+    <span class="mx-list__page">{{ t('mistakes.list.page', page=view.list.page, pages=view.list.pages) }}</span>
+    {% if view.list.next %}<a class="button button--outline button--small" href="{{ view.list.next }}">{{ t('games.next') }}</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>

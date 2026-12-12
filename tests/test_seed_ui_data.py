@@ -33,11 +33,11 @@ def test_seed(tmp_path, monkeypatch):
 
     first = _run(folder)
     assert first.returncode == 0, first.stderr
-    assert first.stdout.strip().splitlines()[-1] == "seeded 3 games"
+    assert first.stdout.strip().splitlines()[-1] == "seeded 4 games"
     assert not (folder / "leftover.txt").exists()
 
     games, blunders, lines = _state(folder)
-    assert len(games) == 3
+    assert len(games) == 4
     # The third game, the player as Black, has its own entry and a categorised mistake.
     conn = sqlite3.connect(folder / "coach.sqlite3")
     try:
@@ -109,6 +109,106 @@ def test_seed(tmp_path, monkeypatch):
     assert t("game.explain.mark") in html
 
 
+def test_seed_explorer_cases(tmp_path, monkeypatch):
+    """Plan 038 M5 K1: the seed holds an `other_*` row on a player middlegame inaccuracy, keeps its `ok`
+    explanation on its game page, and holds a current `ok` `aimless_plan` review on a player phase-transition
+    key moment with no mistakes row."""
+    folder = tmp_path / "ui-game"
+    result = _run(folder)
+    assert result.returncode == 0, result.stderr
+
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    from fastapi.testclient import TestClient
+
+    from chess_coach import db, i18n, notes
+    from chess_coach.ai import explain
+    from chess_coach.lenses import cost
+    from chess_coach.lenses.facts import build_facts
+    from chess_coach.settings import Settings
+    from chess_coach.web.app import create_app
+
+    settings = Settings.load()
+    conn = db.connect()
+    try:
+        profile_id = conn.execute(
+            "SELECT id FROM profiles WHERE source = 'lichess' AND username = 'alice'").fetchone()[0]
+
+        def facts_of(game_id):
+            engine_key = conn.execute(
+                "SELECT analysis_engine_key FROM games WHERE id = ?", (game_id,)).fetchone()[0]
+            facts = build_facts(conn, game_id, settings, engine_key)
+            return facts, {ply.ply: ply for ply in facts.plies}
+
+        # Case 1: an `other_*` mistakes row on a player middlegame ply whose quality is `inaccuracy`.
+        candidates = conn.execute(
+            "SELECT mk.game_id, mk.ply, mk.lens, mk.category, mv.quality FROM mistakes mk"
+            " JOIN moves mv ON mv.game_id = mk.game_id AND mv.ply = mk.ply"
+            " JOIN games g ON g.id = mk.game_id"
+            " WHERE g.profile_id = ? AND mk.category LIKE 'other\\_%' ESCAPE '\\' AND mv.quality = 'inaccuracy'",
+            (profile_id,)).fetchall()
+        middlegame_rows = []
+        for game_id, ply, lens, category, quality in candidates:
+            facts, plies = facts_of(game_id)
+            fact = plies[ply]
+            if fact.color == facts.color and fact.phase == "middlegame":
+                middlegame_rows.append((game_id, ply, lens, category, quality))
+        assert middlegame_rows, candidates
+        assert any(lens == "other" and category == "other_middlegame" and quality == "inaccuracy"
+                   for _, _, lens, category, quality in middlegame_rows), middlegame_rows
+
+        # Case 2: a current `ok` `aimless_plan` review on a player phase-transition key moment, no mistakes row.
+        found = []
+        for entry in cost.plan_reviews(conn, profile_id):
+            if entry["category"] != "aimless_plan":
+                continue
+            game_id, ply = entry["game_id"], entry["ply"]
+            if conn.execute("SELECT COUNT(*) FROM mistakes WHERE game_id = ? AND ply = ?",
+                            (game_id, ply)).fetchone()[0]:
+                continue
+            moments = {moment["ply"]: moment for moment in notes.game_key_moments(conn, game_id, settings)}
+            if ply not in moments or moments[ply]["kind"] not in ("middlegame", "endgame"):
+                continue
+            facts, plies = facts_of(game_id)
+            if plies[ply].color != facts.color:
+                continue
+            found.append((game_id, ply))
+        assert found, cost.plan_reviews(conn, profile_id)
+        game_id, ply = found[0]
+        # The review row itself: `ok`, of `aimless_plan`, written no earlier than the note it reviews.
+        review_row = conn.execute(
+            "SELECT r.status, r.category, r.text, r.created_at >= n.updated_at FROM note_reviews r"
+            " JOIN notes n ON n.game_id = r.game_id AND n.ply = r.ply"
+            " WHERE r.game_id = ? AND r.ply = ? AND r.status = 'ok' ORDER BY r.created_at DESC, r.id DESC",
+            (game_id, ply)).fetchone()
+        assert review_row is not None
+        status, category, text, current = review_row
+        assert (status, category, bool(current)) == ("ok", "aimless_plan", True)
+        assert text and text.strip()
+
+        # The seeded `ok` explanation stays under the real hash of its move's dossier.
+        stored = conn.execute(
+            "SELECT input_hash, game_id, ply, status, text, model, language FROM explanations WHERE status = 'ok'"
+        ).fetchall()
+        assert len(stored) == 1, stored
+        key, explained_game, explained_ply, status, explanation, model, language = stored[0]
+        assert explanation
+        row = conn.execute("SELECT id, game_id, ply, lens, category, severity, details_json FROM mistakes"
+                           " WHERE game_id = ? AND ply = ? ORDER BY id", (explained_game, explained_ply)).fetchone()
+        assert row is not None
+        facts, _ = facts_of(explained_game)
+        assert key == explain.input_hash(explain.dossier(facts, explained_ply, row), explain.PROMPT_VERSION,
+                                         model, language)
+    finally:
+        conn.close()
+
+    page = TestClient(create_app(folder), base_url="http://127.0.0.1:8765").get(f"/games/{explained_game}")
+    assert page.status_code == 200, page.status_code
+    html = page.text.replace("&#39;", "'").replace("&#34;", '"').replace("&quot;", '"').replace("&amp;", "&")
+    t = i18n.translator(settings.get("ui.language"))
+    assert explanation in html
+    assert t("game.explain.mark") in html
+
+
 def _utc_date(played_at):
     from datetime import datetime, timezone
 
@@ -119,7 +219,9 @@ def _utc_date(played_at):
 
 
 def test_seed_relative_dates(tmp_path):
-    """Plan 036 M4 K1: the three games are played 15, 8 and 1 days before today, in order, in distinct weeks."""
+    """Plan 036 M4 K1: the three games are played 15, 8 and 1 days before today, in order, in distinct weeks.
+
+    Plan 038 M5: the fourth game is played on the third game's day, earlier, so the third stays the newest."""
     from datetime import datetime, timedelta, timezone
 
     folder = tmp_path / "ui-game"
@@ -130,12 +232,13 @@ def test_seed_relative_dates(tmp_path):
 
     # Source ids come from the fixtures' Site headers: blunder_game.pgn, mate_game.pgn, black_blunder_game.pgn.
     order = ["blund001", "mate0001", "blund002"]
+    fourth = "middle01"
     conn = sqlite3.connect(folder / "coach.sqlite3")
     try:
         rows = dict(conn.execute("SELECT source_game_id, played_at FROM games").fetchall())
     finally:
         conn.close()
-    assert sorted(rows) == sorted(order), rows
+    assert sorted(rows) == sorted([*order, fourth]), rows
 
     played = [rows[source] for source in order]
     dates = [_utc_date(value) for value in played]
@@ -149,6 +252,8 @@ def test_seed_relative_dates(tmp_path):
 
     weeks = [date.isocalendar()[:2] for date in dates]
     assert len(set(weeks)) == 3, weeks
+    assert _utc_date(rows[fourth]) == dates[2]
+    assert datetime.fromisoformat(rows[fourth].replace("Z", "+00:00")) < moments[2], rows
 
 
 def test_seed_spend(tmp_path, monkeypatch):
@@ -193,8 +298,10 @@ def test_seed_note(tmp_path, monkeypatch):
     settings = Settings.load()
     conn = db.connect()
     try:
-        stored = conn.execute("SELECT game_id, ply, text FROM notes").fetchall()
+        # Plan 038 M5 adds a second note, the plan-only case, on the fourth game.
+        stored = conn.execute("SELECT game_id, ply, text FROM notes WHERE game_id = 3").fetchall()
         assert len(stored) == 1, stored
+        assert conn.execute("SELECT game_id FROM notes WHERE game_id != 3").fetchall() == [(4,)]
         game_id, ply, text = stored[0]
         assert (game_id, ply) == (3, 6)
         assert text.strip()
@@ -232,8 +339,11 @@ def test_seed_review(tmp_path, monkeypatch):
     settings = Settings.load()
     conn = db.connect()
     try:
-        rows = conn.execute("SELECT game_id, ply, input_hash, status, text FROM note_reviews").fetchall()
+        # Plan 038 M5 adds a second review, of the plan-only note on the fourth game.
+        rows = conn.execute("SELECT game_id, ply, input_hash, status, text FROM note_reviews WHERE game_id = 3"
+                            ).fetchall()
         assert len(rows) == 1, rows
+        assert conn.execute("SELECT game_id FROM note_reviews WHERE game_id != 3").fetchall() == [(4,)]
         game_id, ply, key, status, text = rows[0]
         assert (game_id, ply, status) == (3, 6, "ok")
         note = notes.notes_of(conn, game_id)[ply]

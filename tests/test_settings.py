@@ -424,3 +424,32 @@ def test_dashboard_settings_m3(data_dir):
 def test_dashboard_settings_m5(data_dir):
     """Plan 036 M5 K10: how many recent games the dashboard lists."""
     _dashboard_setting("dashboard.recent_games", 5, 1, 50)
+
+
+def test_mistakes_settings(data_dir):
+    """Plan 038 M1 K7: the page size of the mistakes explorer's list, its group and labels."""
+    from pathlib import Path
+
+    import chess_coach
+
+    key = "mistakes.page_size"
+    settings = _load()
+    assert key in settings.fields
+    assert _values(settings)[key] == 50
+    field = settings.field(key)
+    assert (field.group, field.type, field.minimum, field.maximum) == ("mistakes", "int", 1, 500)
+    for bad in (0, 501, "50", 2.5, True):
+        with pytest.raises(SettingsError):
+            settings.set(key, bad)
+    with pytest.raises(SettingsError):
+        settings.set_text(key, "many")
+    assert _values(settings)[key] == 50
+    settings.set(key, 1)
+    settings.set(key, 500)
+    settings.save()
+    assert _values(_load())[key] == 500
+    locales = Path(chess_coach.__file__).parent / "locales"
+    for language in ("en", "pl"):
+        catalogue = json.loads((locales / f"{language}.json").read_text(encoding="utf-8"))
+        assert catalogue.get(field.label), (language, field.label)
+        assert catalogue.get("settings.group.mistakes"), language

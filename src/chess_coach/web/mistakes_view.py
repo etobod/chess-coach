@@ -1,0 +1,167 @@
+"""The mistakes explorer page: lens tabs, the categories panel, the error list and the selected mistake."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import date, datetime, timezone
+from typing import Any, Callable, Mapping
+from urllib.parse import urlencode
+
+from chess_coach.lenses import dashboard, dictionary, mistakes
+from chess_coach.settings import Settings
+from chess_coach.web import dashboard_view
+
+Translate = Callable[..., str]
+ALL = dashboard_view.ALL
+TABS = (ALL, *mistakes.LENSES)
+PATH = "/mistakes"
+PHASES = ("opening", "middlegame", "endgame")
+MINUS = dashboard_view.MINUS
+# The glyph of a quality badge.
+GLYPHS = {"inaccuracy": "?!", "mistake": "?", "blunder": "??"}
+
+
+def read_lens(query: Mapping[str, str]) -> str:
+    """`?lens=`: a known tab, or All."""
+    value = query.get("lens")
+    return value if value in TABS else ALL
+
+
+def read_category(query: Mapping[str, str]) -> str | None:
+    """`?category=`: a dictionary key, or None."""
+    value = query.get("category")
+    return value if value in dictionary.CATEGORIES else None
+
+
+def read_page(query: Mapping[str, str]) -> int:
+    try:
+        return max(1, int(query.get("page") or "1"))
+    except ValueError:
+        return 1
+
+
+def read_item(query: Mapping[str, str]) -> tuple[int, int] | None:
+    """`?item=<game_id>-<ply>`, or None when it is missing or malformed."""
+    game, _, ply = (query.get("item") or "").partition("-")
+    if not all(part.isascii() and part.isdigit() for part in (game, ply)):
+        return None
+    try:
+        return int(game), int(ply)
+    except ValueError:
+        return None
+
+
+def _href(params: Mapping[str, Any]) -> str:
+    """The page's address with the given parameters, the empty ones left out."""
+    kept = {key: value for key, value in params.items() if value not in (None, "")}
+    return f"{PATH}?{urlencode(kept)}" if kept else PATH
+
+
+def _lost(value: float) -> str:
+    """Win% lost to one decimal, so a column lines up, with a real minus; a zero loss has none."""
+    text = f"{abs(value):.1f}"
+    return f"{MINUS}{text}" if text.strip("0.") else text
+
+
+def _drop(value: float | None) -> str | None:
+    return None if value is None else _lost(value)
+
+
+def _chips(categories: list[dict[str, str]]) -> list[dict[str, Any]]:
+    return [{**category, "token": dashboard_view.LENS_TOKENS.get(category["lens"])} for category in categories]
+
+
+def _row(item: dict[str, Any], params: Mapping[str, Any], selected: tuple[int, int]) -> dict[str, Any]:
+    key = f"{item['game_id']}-{item['ply']}"
+    return {
+        **item,
+        "key": key,
+        "href": _href({**params, "item": key}),
+        "glyph": GLYPHS.get(item["quality"]),
+        "chips": _chips(item["categories"]),
+        "drop": _drop(item["win_drop"]),
+        "date": (item["played_at"] or "")[:10],
+        "selected": (item["game_id"], item["ply"]) == selected,
+    }
+
+
+def _selected(found: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The board holder's data attributes and the panel's figures of `mistakes.detail`."""
+    if found is None:
+        return None
+    marker = found["marker"]
+    return {
+        **found,
+        "data_last_move": "".join(found["last_move"]) if found["last_move"] else None,
+        "data_arrow": "".join(found["arrow"]) if found["arrow"] else None,
+        "data_mark": f"{marker['square']}:{marker['quality']}" if marker else None,
+        "glyph": GLYPHS.get(found["quality"]),
+        "chips": _chips(found["categories"]),
+        "phase": found["phase"] if found["phase"] in PHASES else None,
+        "drop": _drop(found["win_drop"]),
+        "time": None if found["time_spent"] is None else dashboard_view._number(found["time_spent"]),
+        "open_href": f"{found['game_href']}&{urlencode({'back': '/games'})}",
+    }
+
+
+def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], settings: Settings,
+         t: Translate, today: date | None = None) -> dict[str, Any]:
+    """The page's context over the dashboard's window; `today` is the UTC date by default."""
+    today = today or datetime.now(timezone.utc).date()
+    chosen = dashboard_view.read_class(query, settings)
+    time_class = None if chosen == ALL else chosen
+    days = int(settings.get("dashboard.window_days"))
+    since, _ = dashboard.window(today, days)
+    lens = read_lens(query)
+    category = read_category(query)
+    if category is not None and lens == ALL:
+        lens = dictionary.CATEGORIES[category]
+    mismatch = category is not None and dictionary.CATEGORIES[category] != lens
+    lens_filter = None if lens == ALL else lens
+    found = mistakes.summary(conn, profile_id, settings, since, time_class, lens_filter)
+    base = {"time_class": chosen, "lens": lens_filter, "category": category}
+    context: dict[str, Any] = {
+        "classes": [{"value": value, "label": dashboard_view.class_label(value, t),
+                     "href": _href({"time_class": value, "lens": lens_filter}), "current": value == chosen}
+                    for value in dashboard_view.toggle_classes(settings)],
+        "games": found["games"],
+        "lens": lens,
+        "category": category,
+        "tabs": [{"key": key, "count": found["tabs"].get(key, 0), "token": dashboard_view.LENS_TOKENS.get(key),
+                  "href": _href({"time_class": chosen, "lens": None if key == ALL else key}),
+                  "current": key == lens}
+                 for key in TABS if key != "other" or found["tabs"].get(key, 0) > 0 or lens == key],
+        "empty": None, "empty_lens": False, "rows": [], "list": None, "selected": None,
+        "all_href": _href({"time_class": chosen}),
+        "clear_href": _href({"time_class": chosen, "lens": lens_filter}) if category else None,
+    }
+    if not found["tabs"].get(ALL):
+        context["empty"] = t("mistakes.empty", time_class=dashboard_view.class_label(chosen, t), days=days)
+        return context
+    context["rows"] = [{
+        **row,
+        "lens": row["key"] if lens == ALL else lens,
+        "token": dashboard_view.LENS_TOKENS.get(row["key"] if lens == ALL else lens),
+        "cost": _lost(row["cost_per_game"]),
+        "width": round(row["share"] * 100, 1),
+        "href": _href({"time_class": chosen, "lens": row["key"]}) if lens == ALL
+        else _href({"time_class": chosen, "lens": lens, "category": row["key"]}),
+        "current": lens != ALL and row["key"] == category,
+    } for row in found["rows"]]
+    listing = None if mismatch else mistakes.list_mistakes(conn, profile_id, settings, since, time_class,
+                                                         lens_filter, category, read_page(query))
+    if listing is None or not listing["items"]:
+        context["empty_lens"] = True
+        return context
+    asked = read_item(query)
+    keys = [(item["game_id"], item["ply"]) for item in listing["items"]]
+    selected = asked if asked in keys else keys[0]
+    params = {**base, "page": listing["page"] if listing["page"] > 1 else None}
+    context["list"] = {
+        "items": [_row(item, params, selected) for item in listing["items"]],
+        "total": listing["total"], "page": listing["page"], "pages": listing["pages"],
+        "prev": _href({**base, "page": listing["page"] - 1}) if listing["page"] > 1 else None,
+        "next": _href({**base, "page": listing["page"] + 1}) if listing["page"] < listing["pages"] else None,
+    }
+    context["selected"] = _selected(mistakes.detail(conn, profile_id, settings, *selected))
+    return context

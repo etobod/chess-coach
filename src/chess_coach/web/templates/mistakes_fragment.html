@@ -1,0 +1,3 @@
+{#- The htmx answer to an item link: the selected panel, plus the error list swapped out of band. -#}
+{% include "_mistakes_panel.html" %}
+{% with oob = true %}{% include "_mistakes_list.html" %}{% endwith %}

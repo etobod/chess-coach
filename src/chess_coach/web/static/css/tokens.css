@@ -58,6 +58,8 @@
   --cc-board-coord-on-light: #8a6a4d;
   --cc-board-coord-on-dark: #f3e6cf;
   --cc-board-last-move: rgba(155, 199, 0, 0.36);
+  --cc-board-last-move-tint: rgb(155, 199, 0);  /* --cc-board-last-move without its alpha... */
+  --cc-board-last-move-share: 36%;              /* ...and its alpha: together they give the tinted square's opaque colour */
   --cc-board-selected: rgba(20, 85, 30, 0.45);
   --cc-arrow-best: rgba(21, 120, 27, 0.82);
   --cc-arrow-preview: rgba(0, 48, 136, 0.72);
@@ -248,9 +250,10 @@
   --cc-board-green-coord-dark: #f5f7e8;
   --cc-board-grey-coord-light: #66625d;
   --cc-board-grey-coord-dark: #f4f2ef;
-  --cc-board-coord-min: 9px;      /* coordinates inside the board: scaled with it, within these bounds */
-  --cc-board-coord-fluid: 2.2cqi;
-  --cc-board-coord-halo: 0.3em; /* coordinates inside the board: the square-coloured ring that lifts them off a piece */
+  --cc-board-coord-min: 11px;     /* coordinates inside the board: scaled with it, within these bounds */
+  --cc-board-coord-fluid: 2.8cqi;
+  --cc-board-coord-max: var(--cc-fs-md);
+  --cc-board-coord-halo: 0.6em;   /* coordinates inside the board: a square-coloured plate that cuts them out of a piece's base */
 }
 
 /* Game page analysis: eval bar, win-chance graph, engine lines, engine facts (theme-independent) */
@@ -330,6 +333,17 @@
   --cc-dash-trend-grow: 3;        /* chart and recent games share the row 3 : 2 */
   --cc-dash-recent-grow: 2;
   /* every other week label hides below 48rem of window width, the last one always stays (set in app.css) */
+}
+
+/* Mistakes explorer (theme-independent) */
+:root {
+  --cc-mx-cats-w: 260px;          /* the categories column, from 80rem of window width */
+  --cc-mx-panel-w: 440px;         /* the board and its card, likewise; from 48rem the two halves share the row */
+  --cc-mx-bar-h: 6px;             /* a category's cost bar */
+  --cc-mx-badge-h: 24px;          /* the ?! / ? / ?? badge of an error */
+  --cc-mx-badge-min: 30px;
+  --cc-mx-drop-min: 4.5ch;        /* the win% drop column: the figures line up down the list like a ledger */
+  /* one column below 48rem (the board above the list), two from 48rem, three from 80rem (set in app.css) */
 }
 
 [data-theme="light"] {

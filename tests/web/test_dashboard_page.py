@@ -604,7 +604,8 @@ def test_trend_chart(data_dir):
         day = datetime.fromisoformat(value[:10]).date()
         monday = day - timedelta(days=day.weekday())
         busy.add(weeks - 1 - (this_monday - monday).days // 7)
-    assert len(played) == 3 and len(busy) == 3, (played, busy)
+    # Four games (plan 038 M5 adds one on the third game's day) in three weeks.
+    assert len(played) == 4 and len(busy) == 3, (played, busy)
 
     root = _get(_client(data_dir), URL)
 
@@ -635,3 +636,126 @@ def test_trend_chart(data_dir):
         [el.attrs for el in sparklines]
     for sparkline in sparklines:
         _svg(sparkline)
+
+
+# Card links (plan 038 M6 K11). Assumptions beyond those above:
+# - a weakness card's link is the one <a> (the card itself or inside it) whose `href` path is `/mistakes`,
+#   `/endgames` or `/openings`;
+# - the card's per-game figure (win% lost over the games where the category occurred) is the element
+#   carrying `data-per-game` inside the card, its value as its only number; its base is `data-base`;
+# - the mistakes page markup is the one assumed in tests/web/test_mistakes_page.py: tabs `data-lens-tab`
+#   (current one `aria-current="page"`), rows `data-category-row` with `data-cost` and `data-row-errors`
+#   ("N errors in G games"), items `data-error-item` with chips carrying `data-category`, the subtitle
+#   `data-games-base` ("based on N games", N the window's analysed games).
+CARD_TARGETS = {"tactics": "/mistakes", "plans": "/mistakes", "other": "/mistakes",
+                "endgames": "/endgames", "opening": "/openings"}
+
+
+def _card_link(card):
+    hrefs = {el.attrs.get("href", "") for el in [card, *_walk(card)]
+             if el.tag == "a" and urlsplit(el.attrs.get("href", "")).path in set(CARD_TARGETS.values())}
+    assert len(hrefs) == 1, (card.attrs, hrefs)
+    return hrefs.pop()
+
+
+def _card_lens_category(card):
+    return _inner(card, "data-lens").attrs["data-lens"], _inner(card, "data-category").attrs["data-category"]
+
+
+def _only_number(element):
+    numbers = _numbers(_text(element))
+    assert len(numbers) == 1, _text(element)
+    return float(numbers[0])
+
+
+def test_card_links(data_dir):
+    from chess_coach.lenses import dictionary
+
+    _seed(data_dir)
+    client = _client(data_dir)
+
+    root = _get(client, URL)
+    time_class = _current_class(root)
+    cards = _marked(root, "data-weakness-card")
+    followed = [card for card in cards if _card_lens_category(card)[0] in ("tactics", "plans")]
+    assert followed, [_card_lens_category(card) for card in cards]
+
+    analysed = _sql_one(data_dir, "SELECT COUNT(*) FROM games WHERE analyzed_at IS NOT NULL"
+                                  + ("" if time_class == "all" else " AND time_class = ?"),
+                        () if time_class == "all" else (time_class,))
+    for card in cards:
+        lens, category = _card_lens_category(card)
+        href = _card_link(card)
+        assert urlsplit(href).path == CARD_TARGETS[lens], (lens, href)
+        if CARD_TARGETS[lens] != "/mistakes":
+            continue
+        query = parse_qs(urlsplit(href).query)
+        assert query.get("time_class") == [time_class], href
+        assert query.get("lens") == [lens], href
+        assert query.get("category") == [category], href
+
+        # Following the link: only that category's items, the class, the lens and the row marked.
+        page = _get(client, href)
+        assert _current_class(page) == time_class
+        tabs = [el for el in _walk(page) if "data-lens-tab" in el.attrs]
+        assert [el.attrs["data-lens-tab"] for el in tabs if el.attrs.get("aria-current") == "page"] == [lens]
+        items = [el for el in _walk(page) if "data-error-item" in el.attrs]
+        assert items, href
+        for item in items:
+            chips = [el.attrs["data-category"] for el in _walk(item) if "data-category" in el.attrs]
+            assert category in chips, (href, chips)
+        rows = {el.attrs["data-category-row"]: el for el in _walk(page) if "data-category-row" in el.attrs}
+        assert category in rows, (category, list(rows))
+        row = rows[category]
+        assert any(_is_current(el) for el in [row, *_walk(row)]), row.attrs
+
+        # Each figure over its own base: the card over the games where the category occurred, the row over
+        # the window's analysed games; both stand for the same win% lost.
+        card_value, card_base = _only_number(_inner(card, "data-per-game")), _only_number(_inner(card, "data-base"))
+        row_value = _only_number(_inner(row, "data-cost"))
+        row_errors = [float(n) for n in _numbers(_text(_inner(row, "data-row-errors")))]
+        page_base = _only_number(_one(page, "data-games-base"))
+        assert page_base == analysed, (page_base, analysed)
+        assert len(row_errors) == 2 and row_errors[1] == card_base, (row_errors, card_base)
+        assert 1 <= card_base <= page_base, (card_base, page_base)
+        assert abs(card_value * card_base - row_value * page_base) <= 0.5 * (card_base + page_base), (
+            card_value, card_base, row_value, page_base)
+
+    # Endgames and opening cards: only those lenses left, so their cards show.
+    picked = {}
+    for lens in ("endgames", "opening"):
+        picked[lens] = sorted(key for key, value in dictionary.CATEGORIES.items() if value == lens)[0]
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        conn.execute("DELETE FROM mistakes WHERE lens NOT IN ('endgames', 'opening') OR lens IS NULL")
+        conn.execute("DELETE FROM note_reviews")
+        free = conn.execute(
+            "SELECT m.game_id, m.ply FROM moves m JOIN games g ON g.id = m.game_id"
+            " WHERE g.analyzed_at IS NOT NULL AND m.color = g.color"
+            " AND NOT EXISTS (SELECT 1 FROM mistakes mk WHERE mk.game_id = m.game_id AND mk.ply = m.ply)"
+            " ORDER BY m.game_id, m.ply LIMIT 2").fetchall()
+        assert len(free) == 2, free
+        for (game_id, ply), (lens, category) in zip(free, picked.items()):
+            conn.execute("UPDATE moves SET win_drop = 30.0, quality = 'mistake' WHERE game_id = ? AND ply = ?",
+                         (game_id, ply))
+            conn.execute(
+                "INSERT INTO mistakes (game_id, ply, lens, category, severity, details_json)"
+                " VALUES (?, ?, ?, ?, 'mistake', ?)",
+                (game_id, ply, lens, category, json.dumps({"phase": "endgame", "win_drop": 30.0})))
+        conn.commit()
+    finally:
+        conn.close()
+
+    root = _get(_client(data_dir), URL)
+    links = {_card_lens_category(card)[0]: _card_link(card) for card in _marked(root, "data-weakness-card")}
+    assert "endgames" in links and "opening" in links, links
+    assert urlsplit(links["endgames"]).path == "/endgames", links
+    assert urlsplit(links["opening"]).path == "/openings", links
+
+
+def _sql_one(data_dir, query, params=()):
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        return conn.execute(query, params).fetchone()[0]
+    finally:
+        conn.close()

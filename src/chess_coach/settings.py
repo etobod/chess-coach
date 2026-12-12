@@ -365,6 +365,9 @@ FIELDS: list[Field] = [
     # The dashboard's recent games: how many of the newest it lists.
     Field(key="dashboard.recent_games", type="int", default=5, group="dashboard",
           label="settings.dashboard.recent_games", minimum=1, maximum=50),
+    # The mistakes explorer: items per page of its error list.
+    Field(key="mistakes.page_size", type="int", default=50, group="mistakes", label="settings.mistakes.page_size",
+          minimum=1, maximum=500),
     Field(key="app.first_run_done", type="bool", default=False, group="app", label="settings.app.first_run_done"),
     Field(key="app.auto_sync_on_start", type="bool", default=True, group="app", label="settings.app.auto_sync_on_start"),
     Field(key="app.start_with_windows", type="bool", default=False, group="app", label="settings.app.start_with_windows"),
