@@ -506,3 +506,28 @@ def test_graph_points():
     # A ply without analysis gives no point value.
     assert _games.graph_points([_graph_ply(1, None, None)]) == [{"ply": 1, "win": None, "quality": None}]
     assert _games.graph_points([]) == []
+
+
+@pytest.mark.parametrize("analyzed", [True, False])
+def test_game_view_annotations(data_dir, analyzed):
+    """Plan 065 M2 (AC-03): the view carries the game's stored board marks, only the plies that have marks."""
+    from chess_coach import annotations
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    settings = _Settings()
+    conn = _db.connect()
+    try:
+        profile_id = conn.execute("INSERT INTO profiles (source, username) VALUES ('lichess', 'alice')").lastrowid
+        game_id = _insert_game(conn, profile_id, "g1", played_at="2026-12-01T10:00:00Z", time_class="blitz",
+                               result="win", analyzed=analyzed, qualities=(None,) * 4)
+        conn.commit()
+        assert _games.game_view(conn, game_id, settings)["annotations"] == {}
+
+        arrow = {"kind": "arrow", "orig": "e2", "dest": "e4", "colour": "info"}
+        circle = {"kind": "circle", "orig": "d5", "dest": "d5", "colour": "alert"}
+        annotations.save_marks(conn, game_id, 0, [arrow], settings)
+        annotations.save_marks(conn, game_id, 3, [circle], settings)
+
+        assert _games.game_view(conn, game_id, settings)["annotations"] == {0: [arrow], 3: [circle]}
+    finally:
+        conn.close()

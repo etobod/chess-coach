@@ -1,7 +1,8 @@
 // The game page: draws the board with cm-chessboard and wires the buttons, the move list and the analysis panels.
-// Which position to show comes from GameViewLogic (game_view_logic.js, loaded before this module).
+// Which position to show comes from GameViewLogic (game_view_logic.js, loaded before this module); the player's
+// own arrows and circles from AnnotationsLogic (annotations_logic.js, also loaded before).
 import {Chessboard, COLOR, BORDER_TYPE} from "../vendor/cm-chessboard/src/Chessboard.js"
-import {boardExtensions, boardLook} from "./board_overlays.js"
+import {Annotations, boardExtensions, boardLook} from "./board_overlays.js"
 
 const ASSETS = "/static/vendor/cm-chessboard/assets/"
 const SPRITE_TILE = 45 // the cburnett drawings are 45 units square
@@ -90,7 +91,11 @@ function positionWords(fen, words) {
 
 function start(root) {
     const Logic = window.GameViewLogic
-    const plies = JSON.parse(document.getElementById("game-data").textContent).plies || []
+    const Marks = window.AnnotationsLogic
+    const data = JSON.parse(document.getElementById("game-data").textContent)
+    const plies = data.plies || []
+    // The player's marks per position, {"<ply>": [{kind, orig, dest, colour}]}, as stored.
+    const annotations = data.annotations || {}
     const wordsData = document.getElementById("game-words")
     const words = wordsData ? JSON.parse(wordsData.textContent) : null
     const count = plies.length
@@ -135,6 +140,7 @@ function start(root) {
     const arrowsButton = root.querySelector('[data-toggle="arrows"]')
     const analysisButton = root.querySelector('[data-toggle="analysis"]')
     const keysButton = root.querySelector("[data-open-keys]")
+    const clearButton = root.querySelector("[data-clear-marks]")
     const keysDialog = root.querySelector("[data-shortcuts]")
     const announcer = root.querySelector("[data-announce]")
     const description = root.querySelector("[data-board-description]")
@@ -146,6 +152,7 @@ function start(root) {
     let arrowsOn = true
     let blind = false // "z": the analysis is hidden, to replay the game without hints
 
+    const look = boardLook(styles)
     const board = new Chessboard(surface, {
         position: Logic.shown(plies, index).fen,
         orientation: holder.dataset.orientation === "black" ? COLOR.black : COLOR.white,
@@ -157,7 +164,7 @@ function start(root) {
             pieces: {file: holder.dataset.sprite, tileSize: SPRITE_TILE},
             animationDuration: milliseconds(styles.getPropertyValue("--cc-board-move-duration"))
         },
-        extensions: boardExtensions(boardLook(styles))
+        extensions: [...boardExtensions(look), {class: Annotations, props: {share: look.ring}}]
     })
     board.view.svg.setAttribute("aria-label", holder.dataset.label)
     if (description) board.view.svg.setAttribute("aria-describedby", description.id)
@@ -179,8 +186,10 @@ function start(root) {
     }
 
     // The board's overlays for the current position: last move, best-move arrow, quality marker.
+    // The player's own marks are not touched here: they have their own arrow types (setAnnotations).
     function decorate() {
-        board.removeArrows()
+        board.removeArrows(ARROW.best)
+        board.removeArrows(ARROW.preview)
         if (previewing) {
             const shown = Logic.preview(plies, index, previewing.line, previewing.depth)
             board.setLastMove(null)
@@ -342,6 +351,7 @@ function start(root) {
         if (!shown) return
         previewing = {line: line, depth: depth}
         board.setPosition(shown.fen, false)
+        board.setAnnotations([]) // the player's marks belong to the game's position, not the line's
         if (badge) badge.hidden = false
         describe(shown.fen)
         decorate()
@@ -355,6 +365,7 @@ function start(root) {
         board.setPosition(fen, false)
         describe(fen)
         decorate()
+        drawMarks()
     }
 
     // Played from the start each time, so quick steps do not wait for the last sound to end.
@@ -375,6 +386,7 @@ function start(root) {
         board.setPosition(fen, step && animate())
         describe(fen)
         decorate()
+        drawMarks()
         mark()
         panels()
         remember()
@@ -409,6 +421,130 @@ function start(root) {
         decorate()
         if (words) say(on ? words.analysis_off : words.analysis_on)
     }
+
+    // The player's marks of the shown position, drawn on the board.
+    function drawMarks() {
+        const list = Marks.forPly(annotations, index)
+        board.setAnnotations(list)
+        if (clearButton) {
+            if (list.length) clearButton.removeAttribute("aria-disabled")
+            else clearButton.setAttribute("aria-disabled", "true")
+        }
+    }
+
+    // Saves go one at a time, so two quick changes cannot commit out of order; while one is on its way, only the
+    // latest list of each changed position waits, and it goes next. The page leaving sends what still waits; each
+    // save carries the page's id and a rising number, so the server skips one older than a save of this page it
+    // already applied to the position.
+    const gameId = root.dataset.gameId
+    const tokenMeta = document.querySelector('meta[name="csrf-token"]')
+    const waiting = new Map()
+    let sending = false
+    let seq = 0
+    const pageId = window.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)
+
+    function post(ply, entry) {
+        return fetch(`/games/${gameId}/annotations/${ply}`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "X-CSRF-Token": tokenMeta ? tokenMeta.content : ""},
+            body: JSON.stringify({marks: entry.list, seq: entry.seq, page: pageId}),
+            credentials: "same-origin",
+            keepalive: true
+        })
+    }
+
+    function saveFailed() {
+        if (words) say(words.marks_failed)
+    }
+
+    function sameMarks(one, other) {
+        const keys = (list) => list.map((m) => [m.kind, m.orig, m.dest, m.colour].join(" ")).sort().join("|")
+        return keys(one) === keys(other)
+    }
+
+    // The server answers the list it really stored; when no newer list of that position waits and the two
+    // differ, the board takes the stored list and the player hears that the save failed.
+    function checkStored(ply, stored) {
+        if (waiting.has(ply) || !Array.isArray(stored)) return
+        if (sameMarks(Marks.forPly(annotations, ply), stored)) return
+        if (stored.length) annotations[String(ply)] = stored
+        else delete annotations[String(ply)]
+        if (ply === index) drawMarks()
+        saveFailed()
+    }
+
+    function pump() {
+        if (sending || waiting.size === 0) return
+        const [ply, entry] = waiting.entries().next().value
+        waiting.delete(ply)
+        sending = true
+        post(ply, entry)
+            .then((response) => {
+                if (response.status !== 200) return saveFailed()
+                return response.json().then((body) => checkStored(ply, body && body.marks), () => {})
+            }, saveFailed)
+            .finally(() => {
+                sending = false
+                pump()
+            })
+    }
+
+    function saveMarks(ply, list) {
+        waiting.delete(ply) // a position's latest list goes after the others still waiting
+        seq += 1
+        waiting.set(ply, {list, seq})
+        pump()
+    }
+
+    window.addEventListener("pagehide", () => {
+        for (const [ply, entry] of waiting) post(ply, entry).catch(() => {})
+        waiting.clear()
+    })
+
+    // Replace the marks of the shown position: kept for the page, drawn and saved.
+    function setMarks(list) {
+        if (list.length) annotations[String(index)] = list
+        else delete annotations[String(index)]
+        drawMarks()
+        saveMarks(index, list)
+    }
+
+    // A right press and release on board squares toggles a circle (one square) or an arrow (two); the colour
+    // comes from Shift and Alt. A press or a release off the board draws nothing.
+    function squareOf(target) {
+        const square = target && target.closest ? target.closest("[data-square]") : null
+        return square && surface.contains(square) ? square.getAttribute("data-square") : null
+    }
+
+    // Every right press anywhere first forgets an earlier start, so a press off the board never reuses a square
+    // whose release was lost; a press on the board then records its square.
+    let pressed = null
+    document.addEventListener("pointerdown", (event) => {
+        if (event.button === 2) pressed = null
+    }, true)
+    surface.addEventListener("pointerdown", (event) => {
+        if (event.button === 2) pressed = squareOf(event.target)
+    })
+    document.addEventListener("pointerup", (event) => {
+        if (event.button !== 2) return
+        const start = pressed
+        pressed = null
+        const mark = Marks.mark(start, squareOf(event.target), Marks.colour(event))
+        if (!mark) return
+        if (previewing) endPreview()
+        setMarks(Marks.toggle(Marks.forPly(annotations, index), mark))
+    })
+    document.addEventListener("pointercancel", () => {
+        pressed = null
+    })
+
+    // "x" and the Clear marks button: every mark of the shown position goes.
+    function clearMarks() {
+        if (previewing) endPreview()
+        setMarks([])
+        if (words) say(words.marks_cleared)
+    }
+    if (clearButton) clearButton.addEventListener("click", clearMarks)
 
     function openKeys() {
         if (keysDialog && !keysDialog.open) keysDialog.showModal()
@@ -445,6 +581,7 @@ function start(root) {
         else if (result.action === "flip") flip()
         else if (result.action === "arrows") setArrows(!arrowsOn)
         else if (result.action === "analysis") setBlind(!blind)
+        else if (result.action === "clear") clearMarks()
         else if (result.action === "help") openKeys()
     })
     for (const move of moves) {
@@ -487,6 +624,7 @@ function start(root) {
 
     describe(Logic.shown(plies, index).fen)
     decorate()
+    drawMarks()
     mark()
     panels()
 }
@@ -502,6 +640,6 @@ document.addEventListener("htmx:beforeSwap", (event) => {
 })
 
 const root = document.querySelector("[data-game]")
-if (root && window.GameViewLogic) {
+if (root && window.GameViewLogic && window.AnnotationsLogic) {
     start(root)
 }

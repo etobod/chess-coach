@@ -12,7 +12,8 @@ repertoire exits, and the opening tree keeps nodes of a single game. The player'
 first flagged move with a mistakes row gets one stored `ok` explanation under its
 real cache key, and one Claude call of the current month is recorded in
 `ai_usage`. The third game's largest-swing key moment gets a plan note with one
-stored `ok` coach review under its real cache key; no network is used. For the
+stored `ok` coach review under its real cache key, and its position after 3...Qg5 a brass arrow and a red circle
+of the player's own board marks (`store_marks`); no network is used. For the
 mistakes explorer, the first player middlegame inaccuracy gets an
 `other_middlegame` row and the first player phase-transition key moment without a
 row gets a plan note with an `ok` `aimless_plan` review (both in the fourth game).
@@ -189,6 +190,23 @@ def store_note(conn, settings) -> None:
     swings = [moment for moment in notes.game_key_moments(conn, game_id, settings) if moment["win_drop"] is not None]
     moment = max(swings, key=lambda found: found["win_drop"])
     notes.save_note(conn, game_id, moment["ply"], NOTE, settings)
+
+
+# The player's own board marks on the third game after 3...Qg5 (ply 6): the knight's attack on the queen as a brass
+# arrow, the weak f7 square as a red circle.
+MARKS = (
+    {"kind": "arrow", "orig": "f3", "dest": "g5", "colour": "primary"},
+    {"kind": "circle", "orig": "f7", "dest": "f7", "colour": "alert"},
+)
+MARKS_PLY = 6
+
+
+def store_marks(conn, settings) -> None:
+    """The board marks `MARKS` on position `MARKS_PLY` of the third game."""
+    from chess_coach import annotations
+
+    game_id = conn.execute("SELECT id FROM games ORDER BY id LIMIT 1 OFFSET 2").fetchone()[0]
+    annotations.save_marks(conn, game_id, MARKS_PLY, list(MARKS), settings)
 
 
 # The coach review of the seeded note, per explanation language; it names only the dossier's moves and pieces.
@@ -453,6 +471,7 @@ def seed(folder: Path) -> int:
         record_spend(conn, settings)
         store_note(conn, settings)
         store_review(conn, settings)
+        store_marks(conn, settings)
         store_other_row(conn, settings)
         store_plan_review(conn, settings)
         store_drills(conn, settings, engine_path)

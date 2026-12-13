@@ -61,6 +61,12 @@
   --cc-board-selected: rgba(20, 85, 30, 0.45);
   --cc-arrow-best: rgba(21, 120, 27, 0.82);
   --cc-arrow-preview: rgba(0, 48, 136, 0.72);
+  /* The player's own marks (right-click): brass, red, sky blue, leaf green. Brighter than the engine's deep green
+     and navy, so a drawn arrow never passes for the engine's best move or a previewed line. */
+  --cc-annotation-primary: rgba(236, 156, 24, 0.86);
+  --cc-annotation-alert: rgba(214, 48, 44, 0.84);
+  --cc-annotation-info: rgba(52, 150, 232, 0.84);
+  --cc-annotation-extra: rgba(128, 196, 44, 0.86);
   --cc-piece-white: #faf8f3;
   --cc-piece-white-line: #1e1d1b;
   --cc-piece-black: #2a2826;
@@ -254,6 +260,7 @@
   --cc-board-coord-inset-file-x: 0.06; /* the file letter's distance from the square's right side */
   --cc-board-piece-scale: 0.92;        /* pieces on a board without a frame: a share of their square, as in the mockup */
   --cc-board-piece-offset: 0px 0px;    /* ...moved back to the middle; board_overlays.js sets it on each board from its square size */
+  --cc-annotation-ring: 0.14;          /* the player's circle: stroke as a share of half a square, the ring inside the square; read by board_overlays.js */
 }
 
 /* Game page analysis: eval bar, win-chance graph, engine lines, engine facts (theme-independent) */
@@ -457,6 +464,10 @@
   --cc-board-dark: #b48f6c;
   --cc-board-coord-on-light: #8a6a4d;
   --cc-board-coord-on-dark: #fbf2e2;
+  --cc-annotation-primary: rgba(222, 140, 4, 0.88);  /* a touch deeper: the light theme's board is paler */
+  --cc-annotation-alert: rgba(198, 36, 34, 0.86);
+  --cc-annotation-info: rgba(32, 134, 222, 0.86);
+  --cc-annotation-extra: rgba(108, 178, 24, 0.88);
 
   --cc-eval-white: #ffffff;
   --cc-eval-black: #57534d;

@@ -20,7 +20,7 @@ import chess
 import chess.pgn
 
 import chess_coach
-from chess_coach import games
+from chess_coach import annotations, games
 from chess_coach.i18n import t
 from chess_coach.lenses import dictionary, mistakes
 from chess_coach.lenses.facts import build_facts
@@ -125,10 +125,34 @@ def anki(conn: sqlite3.Connection, profile_id: int, settings: Settings, language
     return "\n".join(lines) + "\n"
 
 
+# The PGN colour letter of each colour of the player's own board marks.
+MARK_LETTERS = {"primary": "Y", "alert": "R", "info": "B", "extra": "G"}
+
+
+def _add_user_marks(node: chess.pgn.GameNode, marks: list[dict[str, str]],
+                    engine: set[tuple[str, str, str]]) -> None:
+    """Append the player's marks of the node's position to its comment as `[%cal …]` and `[%csl …]`, after the
+    engine's; a mark equal to one of the engine's `(letter, orig, dest)` is not written again."""
+    arrows, circles = [], []
+    for mark in marks:
+        letter = MARK_LETTERS[mark["colour"]]
+        if (letter, mark["orig"], mark["dest"]) in engine:
+            continue
+        if mark["kind"] == "arrow":
+            arrows.append(f"{letter}{mark['orig']}{mark['dest']}")
+        else:
+            circles.append(f"{letter}{mark['orig']}")
+    added = " ".join(([f"[%cal {','.join(arrows)}]"] if arrows else []) +
+                     ([f"[%csl {','.join(circles)}]"] if circles else []))
+    if added:
+        node.comment = f"{node.comment} {added}" if node.comment else added
+
+
 def pgn(conn: sqlite3.Connection, profile_id: int, settings: Settings) -> str:
     """Every analysed game of the profile, oldest first, with its original headers and comments; each player move
     with a quality gets its NAG, a comment with the quality and the win% drop and, when the best move differs,
-    a green arrow for it and a red square on the played move's target."""
+    a green arrow for it and a red square on the played move's target. The player's own board marks of each
+    position follow as their own `[%cal]`/`[%csl]` group (position 0 in the game's first comment)."""
     language = settings.get("ui.language")
     texts = []
     for game_id, color, stored in conn.execute(
@@ -140,20 +164,23 @@ def pgn(conn: sqlite3.Connection, profile_id: int, settings: Settings) -> str:
         rated = {row[0]: row[1:] for row in conn.execute(
             "SELECT ply, color, uci, best_move_uci, win_drop, quality FROM moves WHERE game_id = ?",
             (game_id,)).fetchall()}
+        marks = annotations.marks_of(conn, game_id)
+        _add_user_marks(game, marks.get(0, []), set())
         for ply, node in enumerate(game.mainline(), start=1):
+            engine: set[tuple[str, str, str]] = set()
             row = rated.get(ply)
-            if row is None:
-                continue
-            mover, uci, best_uci, drop, quality = row
-            if mover != color or quality not in NAGS:
-                continue
-            node.nags.add(NAGS[quality])
-            added = t(f"game.quality.{quality}", language)
-            if drop is not None:
-                added += f" −{drop:.1f} win%"
-            if best_uci and best_uci != uci and len(best_uci) >= 4:
-                added += f" [%cal G{best_uci[:4]}] [%csl R{node.move.uci()[2:4]}]"
-            node.comment = f"{node.comment} {added}" if node.comment else added
+            if row is not None and row[0] == color and row[4] in NAGS:
+                _, uci, best_uci, drop, quality = row
+                node.nags.add(NAGS[quality])
+                added = t(f"game.quality.{quality}", language)
+                if drop is not None:
+                    added += f" −{drop:.1f} win%"
+                if best_uci and best_uci != uci and len(best_uci) >= 4:
+                    target = node.move.uci()[2:4]
+                    added += f" [%cal G{best_uci[:4]}] [%csl R{target}]"
+                    engine = {("G", best_uci[:2], best_uci[2:4]), ("R", target, target)}
+                node.comment = f"{node.comment} {added}" if node.comment else added
+            _add_user_marks(node, marks.get(ply, []), engine)
         exporter = chess.pgn.StringExporter(headers=True, variations=True, comments=True)
         texts.append(game.accept(exporter))
     return "\n\n".join(texts) + ("\n" if texts else "")
@@ -188,7 +215,8 @@ def _decoded(text: str | None) -> Any:
 
 
 def profile_json(conn: sqlite3.Connection, profile_id: int, settings: Settings) -> str:
-    """The account's games (columns, PGN, moves, mistakes, notes) and drills as JSON; no setting is included."""
+    """The account's games (columns, PGN, moves, mistakes, notes, board marks) and drills as JSON; no setting is
+    included."""
     source, username = conn.execute("SELECT source, username FROM profiles WHERE id = ?", (profile_id,)).fetchone()
     exported = []
     for game in _rows(conn, "SELECT * FROM games WHERE profile_id = ? ORDER BY played_at, id", (profile_id,)):
@@ -199,6 +227,8 @@ def profile_json(conn: sqlite3.Connection, profile_id: int, settings: Settings) 
             mistake["details"] = _decoded(mistake.pop("details_json"))
         game["mistakes"] = found
         game["notes"] = _rows(conn, "SELECT * FROM notes WHERE game_id = ? ORDER BY ply", (game_id,))
+        game["annotations"] = _rows(conn, "SELECT * FROM annotations WHERE game_id = ?"
+                                          " ORDER BY ply, kind, orig, dest", (game_id,))
         exported.append(game)
     drills = _rows(conn, "SELECT d.* FROM drills d JOIN games g ON g.id = d.game_id WHERE g.profile_id = ?"
                          " ORDER BY d.id", (profile_id,))

@@ -373,6 +373,9 @@ FIELDS: list[Field] = [
           minimum=50, maximum=5000),
     Field(key="notes.trend_plies", type="int", default=6, group="notes", label="settings.notes.trend_plies",
           minimum=1, maximum=40),
+    # The most arrows and circles the player may draw on one position of the game board (B-35).
+    Field(key="notes.max_marks", type="int", default=64, group="notes", label="settings.notes.max_marks",
+          minimum=1, maximum=256),
     # The dashboard: how many of the costliest mistake categories its weakness profile shows.
     Field(key="dashboard.top_categories", type="int", default=3, group="dashboard",
           label="settings.dashboard.top_categories", minimum=1, maximum=20),

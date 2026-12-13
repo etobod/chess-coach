@@ -280,6 +280,10 @@ def test_pgn_games_headers_moves_clocks(conn):
 
 
 def test_pgn_marks_player_mistakes(conn):
+    # Plan 065 AC-11: on nodes without the player's own marks the engine's marks are unchanged. The seed's board
+    # marks (game 3, ply 6) are removed here; how they are written is test_pgn_user_marks.
+    conn.execute("DELETE FROM annotations")
+    conn.commit()
     profile_id = _alice(conn)
     stored = _stored_games(conn, profile_id)
 
@@ -417,3 +421,97 @@ def test_polish_texts(conn):
     english = {t(f"game.quality.{quality}", "en") for quality in NAGS}
     assert all(any(name in comment for name in polish) for comment in comments)
     assert not any(name in comment for comment in comments for name in english - polish)
+
+
+# ------------------------------------------------------------ plan 065 M5: the player's own board marks
+
+# Assumptions kept in one place (AC-11, AC-12 fix the format; the marks are stored through `annotations.save_marks`):
+# - the seed's third game is alice's Black game whose ply 6 (3...Qg5) is a rated player move off the best move,
+#   so its node carries the engine's `[%cal G<best>] [%csl R<target>]`;
+# - the colour letters are primary Y, alert R, info B, extra G.
+
+
+def _third_game(conn):
+    return conn.execute("SELECT id FROM games ORDER BY id LIMIT 1 OFFSET 2").fetchone()[0]
+
+
+def _exported_game(conn, profile_id, game_id):
+    # The export holds the analysed games in the order `_stored_games` reads them.
+    ids = [row[0] for row in _stored_games(conn, profile_id)]
+    assert game_id in ids, f"game {game_id} is not an analysed game of the profile"
+    exported = _games(exports.pgn(conn, profile_id, _settings()))
+    assert len(exported) == len(ids)
+    return exported[ids.index(game_id)]
+
+
+def _comments(game):
+    return [game.comment] + [node.comment for node in game.mainline()]
+
+
+def _mark(kind, orig, dest, colour):
+    return {"kind": kind, "orig": orig, "dest": dest, "colour": colour}
+
+
+def test_pgn_user_marks(conn):
+    from chess_coach import annotations
+
+    settings = _settings()
+    profile_id = _alice(conn)
+    game_id = _third_game(conn)
+    mover, uci, best = conn.execute("SELECT color, uci, best_move_uci FROM moves WHERE game_id = ? AND ply = 6",
+                                    (game_id,)).fetchone()
+    assert best and best[:4] != uci, "ply 6 of the third game is not off the best move"
+    target = uci[2:4]
+
+    # Without any mark: the export as before the plan.
+    for ply in annotations.marks_of(conn, game_id):
+        annotations.save_marks(conn, game_id, ply, [], settings)
+    before = _comments(_exported_game(conn, profile_id, game_id))
+    engine = f"[%cal G{best[:4]}] [%csl R{target}]"
+    assert before[6].endswith(engine), before[6]
+
+    annotations.save_marks(conn, game_id, 0, [_mark("circle", "e4", "e4", "info")], settings)
+    annotations.save_marks(conn, game_id, 1, [_mark("arrow", "d2", "d4", "extra"),
+                                              _mark("arrow", "b1", "c3", "alert")], settings)
+    annotations.save_marks(conn, game_id, 6, [
+        _mark("arrow", "f3", "g5", "primary"),
+        _mark("circle", "f7", "f7", "alert"),
+        _mark("arrow", best[:2], best[2:4], "extra"),     # the engine's green arrow: not written again
+        _mark("circle", target, target, "alert"),         # the engine's red square: not written again
+        _mark("circle", "h7", "h7", "info"),
+    ], settings)
+
+    after = _comments(_exported_game(conn, profile_id, game_id))
+
+    # Position 0: the game's first comment.
+    assert after[0] == (f"{before[0]} [%csl Be4]" if before[0] else "[%csl Be4]")
+    # Arrows in one `[%cal]`, sorted as stored (kind, orig, dest).
+    assert after[1] == (f"{before[1]} [%cal Rb1c3,Gd2d4]" if before[1] else "[%cal Rb1c3,Gd2d4]")
+    # After the engine's commands; marks equal to the engine's left out.
+    assert after[6] == f"{before[6]} [%cal Yf3g5] [%csl Rf7,Bh7]"
+    # Every node without user marks is unchanged.
+    assert [c for i, c in enumerate(after) if i not in (0, 1, 6)] == [
+        c for i, c in enumerate(before) if i not in (0, 1, 6)]
+
+
+def test_profile_json_annotations(conn):
+    from chess_coach import annotations
+
+    settings = _settings()
+    profile_id = _alice(conn)
+    game_id = _third_game(conn)
+    annotations.save_marks(conn, game_id, 6, [_mark("circle", "f7", "f7", "alert"),
+                                              _mark("arrow", "f3", "g5", "primary")], settings)
+    annotations.save_marks(conn, game_id, 2, [_mark("circle", "e5", "e5", "extra"),
+                                              _mark("arrow", "d7", "d5", "info")], settings)
+
+    data = json.loads(exports.profile_json(conn, profile_id, settings))
+
+    by_id = {game["id"]: game for game in data["games"]}
+    assert by_id[game_id]["annotations"] == [
+        {"game_id": game_id, "ply": 2, "kind": "arrow", "orig": "d7", "dest": "d5", "colour": "info"},
+        {"game_id": game_id, "ply": 2, "kind": "circle", "orig": "e5", "dest": "e5", "colour": "extra"},
+        {"game_id": game_id, "ply": 6, "kind": "arrow", "orig": "f3", "dest": "g5", "colour": "primary"},
+        {"game_id": game_id, "ply": 6, "kind": "circle", "orig": "f7", "dest": "f7", "colour": "alert"},
+    ]
+    assert all(game["annotations"] == [] for gid, game in by_id.items() if gid != game_id)

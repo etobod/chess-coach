@@ -376,3 +376,64 @@ def test_0015_motifs_job(tmp_path, data_dir, name, analysed, queued_lenses, expe
         assert [tuple(row) for row in _lenses_jobs(upgraded)] == expected
     finally:
         upgraded.close()
+
+
+def _insert_mark(conn, game_id, ply, kind, orig, dest, colour):
+    conn.execute("INSERT INTO annotations (game_id, ply, kind, orig, dest, colour) VALUES (?, ?, ?, ?, ?, ?)",
+                 (game_id, ply, kind, orig, dest, colour))
+
+
+def test_0016_annotations(tmp_path, data_dir):
+    """Plan 065 M1 AC-01: a database at 0015 gets the `annotations` table; deleting a game deletes its marks."""
+    path = tmp_path / "at_0015.sqlite3"
+    old = db.connect(path, migrations_dir=_migrations_until(tmp_path, 15))
+    try:
+        assert old.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert old.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'annotations'").fetchone()[0] == 0
+        old.execute("INSERT INTO profiles (id, source, username) VALUES (1, 'lichess', 'alice')")
+        for game in (1, 2):
+            old.execute("INSERT INTO games (id, profile_id, source_game_id, color, result, pgn)"
+                        " VALUES (?, 1, ?, 'white', 'win', '')", (game, f"g{game}"))
+        old.commit()
+    finally:
+        old.close()
+
+    upgraded = db.connect(path)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 16
+        columns = [row[1] for row in upgraded.execute("PRAGMA table_info(annotations)").fetchall()]
+        assert columns == ["game_id", "ply", "kind", "orig", "dest", "colour"]
+        key = sorted((row[5], row[1]) for row in upgraded.execute("PRAGMA table_info(annotations)") if row[5])
+        assert [name for _, name in key] == ["game_id", "ply", "kind", "orig", "dest"]
+
+        # Every allowed value is taken: both kinds, the four colours, the corner squares, ply 0.
+        _insert_mark(upgraded, 1, 0, "circle", "a1", "a1", "primary")
+        _insert_mark(upgraded, 1, 0, "arrow", "a1", "h8", "alert")
+        _insert_mark(upgraded, 1, 3, "circle", "h8", "h8", "info")
+        _insert_mark(upgraded, 1, 3, "arrow", "h1", "a8", "extra")
+        _insert_mark(upgraded, 2, 1, "circle", "e4", "e4", "primary")
+        upgraded.commit()
+
+        # Each broken rule is refused by the table itself.
+        for broken in [
+            (1, -1, "circle", "e4", "e4", "primary"),   # ply below 0
+            (1, 1, "square", "e4", "e4", "primary"),    # unknown kind
+            (1, 1, "circle", "e4", "e4", "green"),      # unknown colour
+            (1, 1, "arrow", "e4", "e9", "primary"),     # square off the board
+            (1, 1, "circle", "i4", "i4", "primary"),    # square off the board
+            (1, 1, "arrow", "e4", "e4", "primary"),     # an arrow on one square
+            (1, 1, "circle", "e4", "e5", "primary"),    # a circle on two squares
+            (1, 0, "circle", "a1", "a1", "alert"),      # the primary key twice
+            (99, 1, "circle", "e4", "e4", "primary"),   # an unknown game
+        ]:
+            with pytest.raises(sqlite3.IntegrityError):
+                _insert_mark(upgraded, *broken)
+            upgraded.rollback()
+
+        upgraded.execute("DELETE FROM games WHERE id = 1")
+        upgraded.commit()
+        assert [tuple(row) for row in upgraded.execute(
+            "SELECT game_id, ply, kind, orig, dest, colour FROM annotations").fetchall()] == [
+            (2, 1, "circle", "e4", "e4", "primary")]
+    finally:
+        upgraded.close()

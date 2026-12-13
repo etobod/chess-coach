@@ -7,7 +7,7 @@ var GameViewLogic = (function () {
   // Keys typed into these fields belong to the field.
   var FIELDS = ["INPUT", "TEXTAREA", "SELECT"];
   var MOVES = { ArrowLeft: "prev", ArrowRight: "next", Home: "first", End: "last" };
-  var TOGGLES = { f: "flip", a: "arrows", z: "analysis", "?": "help" };
+  var TOGGLES = { f: "flip", a: "arrows", z: "analysis", x: "clear", "?": "help" };
 
   function clamp(index, count) {
     return Math.max(0, Math.min(count, index));
@@ -72,7 +72,7 @@ var GameViewLogic = (function () {
     },
 
     // What a key does at position `index`: {action: "go", index} or a toggle ("flip", "arrows",
-    // "analysis", "help"); null for other keys and for keys typed into a form field.
+    // "analysis", "clear", "help"); null for other keys and for keys typed into a form field.
     key: function (key, target, index, plies, player) {
       if (target && (FIELDS.indexOf(String(target.tagName).toUpperCase()) >= 0 || target.isContentEditable)) {
         return null;

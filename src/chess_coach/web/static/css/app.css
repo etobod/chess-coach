@@ -2689,6 +2689,37 @@ code {
   fill: var(--cc-arrow-preview);
 }
 
+/* the player's own marks: one colour per mark, set on its arrow group or circle, used by the line, head and ring */
+.cm-chessboard.cc-board .annotation--primary {
+  --cc-mark: var(--cc-annotation-primary);
+}
+
+.cm-chessboard.cc-board .annotation--alert {
+  --cc-mark: var(--cc-annotation-alert);
+}
+
+.cm-chessboard.cc-board .annotation--info {
+  --cc-mark: var(--cc-annotation-info);
+}
+
+.cm-chessboard.cc-board .annotation--extra {
+  --cc-mark: var(--cc-annotation-extra);
+}
+
+.cm-chessboard.cc-board .annotation-arrow .arrow-line {
+  stroke: var(--cc-mark);
+}
+
+.cm-chessboard.cc-board .annotation-arrow .arrow-head {
+  fill: var(--cc-mark);
+}
+
+.cm-chessboard.cc-board .annotation-circle {
+  fill: none;
+  stroke: var(--cc-mark);
+  pointer-events: none;
+}
+
 .cm-chessboard.cc-board .quality-mark__disc {
   stroke: var(--cc-text-inverse);
   stroke-width: var(--cc-graph-ring);
@@ -2748,6 +2779,16 @@ code {
   flex: 1 0 100%;
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-1);
+}
+
+/* the tools come in two sets that never break apart: the view (Flip, Arrows, Analysis), then the marks
+   and the keys (Clear marks, ?); when the row is too narrow, the second set moves down whole */
+.board__toolset {
+  flex: none;
+  display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--cc-space-1);
 }

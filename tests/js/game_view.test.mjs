@@ -206,3 +206,17 @@ test("key moment link jumps to its ply", () => {
   assert.equal(logic.moment(link({ "data-moment-ply": "x", href: "?ply=x" }), 40), null);
   assert.equal(logic.moment(null, 40), null);
 });
+
+test("x clears the marks of the position", () => {
+  // Plan 065 M4 (AC-08): `x` is the action `clear`, also on a game without analysis, never in a form field.
+  const logic = loadLogic();
+  const body = { tagName: "BODY" };
+  const plain = [{ ply: 1, color: "white", quality: null }, { ply: 2, color: "black", quality: null }];
+
+  assert.equal(logic.key("x", body, 1, plain, "white").action, "clear");
+  assert.equal(logic.key("x", body, 0, [], "black").action, "clear");
+  for (const tagName of ["INPUT", "TEXTAREA", "SELECT"]) {
+    assert.equal(logic.key("x", { tagName }, 1, plain, "white"), null);
+  }
+  assert.equal(logic.key("x", { tagName: "DIV", isContentEditable: true }, 1, plain, "white"), null);
+});

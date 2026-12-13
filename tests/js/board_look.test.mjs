@@ -527,3 +527,44 @@ test("pieceOffset centres a scaled piece", () => {
   assertNear(logic.pieceOffset(45, 1), 0, "pieceOffset(45, 1)");
   assertNear(logic.pieceOffset(80, 0.92), 3.2, "pieceOffset(80, 0.92)");
 });
+
+// Plan 065 AC-16: the player's arrows and circles are drawn above the quality badge, so the badge never hides
+// them. In SVG a later sibling paints above an earlier one: inside `view.markersTopLayer` the Arrows group
+// (`g.arrows`) and the circles' group come after the badge's group, also once the board is redrawn. The
+// extensions are built in the game page's order: boardExtensions, then Annotations.
+test("player marks are drawn above the quality badge", async () => {
+  const { boardExtensions, Annotations } = await loadOverlays();
+  const board = fakeBoard({ orientation: "w", borderType: "none" });
+  const markersTopLayer = svgElement("g", { class: "markers-top-layer" });
+  board.view.svg.appendChild(markersTopLayer);
+  board.view.markersTopLayer = markersTopLayer;
+  board.props.assetsUrl = "/static/vendor/cm-chessboard/assets/";
+  const insets = { edge: 0.04, rankX: 0.05, fileX: 0.06 };
+  for (const entry of [...boardExtensions({ share: 0.2, insets, size: "11px", scale: 0.92 }),
+    { class: Annotations, props: { share: 0.1 } }]) {
+    new entry.class(board, entry.props);
+  }
+
+  board.setQualityMark({ square: "g5", quality: "blunder" });
+  board.setAnnotations([
+    { kind: "arrow", orig: "f3", dest: "g5", colour: "primary" },
+    { kind: "circle", orig: "g5", dest: "g5", colour: "alert" },
+  ]);
+
+  const check = (when) => {
+    const layers = markersTopLayer.childNodes;
+    const badge = layers.findIndex((el) => el.classList.contains("quality-mark"));
+    const arrows = layers.findIndex((el) => el.classList.contains("arrows"));
+    const circles = layers.findIndex((el) => el.querySelector("circle.annotation-circle"));
+    assert.ok(badge >= 0 && layers[badge].querySelector(".quality-mark__badge"), `${when}: no badge drawn`);
+    assert.ok(arrows >= 0 && layers[arrows].querySelector("g.annotation-arrow.annotation--primary"),
+      `${when}: the player's arrow is not in g.arrows`);
+    assert.ok(circles >= 0 && layers[circles].querySelector("circle.annotation--alert"),
+      `${when}: the player's circle is not drawn`);
+    assert.ok(arrows > badge, `${when}: the arrows are under the quality badge`);
+    assert.ok(circles > badge, `${when}: the circles are under the quality badge`);
+  };
+  check("drawn");
+  board.redraw();
+  check("redrawn");
+});

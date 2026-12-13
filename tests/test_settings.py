@@ -281,7 +281,7 @@ def test_notes_settings(data_dir):
     """Plan 029 M1 K5: the notes settings, their defaults, group and ranges."""
     settings = _load()
     expected = {"notes.key_moments": (3, 0, 10), "notes.min_swing_pct": (10, 1, 100),
-                "notes.max_chars": (500, 50, 5000)}
+                "notes.max_chars": (500, 50, 5000), "notes.max_marks": (64, 1, 256)}
     for key, (default, low, high) in expected.items():
         assert _values(settings)[key] == default, key
         assert settings.field(key).group == "notes", key

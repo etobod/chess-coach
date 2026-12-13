@@ -13,7 +13,7 @@ from typing import Any
 
 import chess
 
-from chess_coach import notes, winpct
+from chess_coach import annotations, notes, winpct
 from chess_coach.ai import explain, review, spend
 from chess_coach.engine import tablebase
 from chess_coach.lenses import motifs
@@ -284,7 +284,8 @@ def game_view(conn: sqlite3.Connection, game_id: int, settings: Settings) -> dic
     if analysed:
         _explanations(conn, game_id, settings, engine_key, plies, game["color"])
         key_moments = _key_moments(conn, game_id, settings, engine_key, plies)
-    return {"game": game, "plies": plies, "key_moments": key_moments}
+    return {"game": game, "plies": plies, "key_moments": key_moments,
+            "annotations": annotations.marks_of(conn, game_id)}
 
 
 def _key_moments(conn: sqlite3.Connection, game_id: int, settings: Settings, engine_key: str,

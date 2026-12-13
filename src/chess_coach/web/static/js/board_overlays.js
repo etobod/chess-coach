@@ -77,7 +77,7 @@ export class Coordinates extends Extension {
 }
 
 // The look of the board from the stylesheet's tokens: the quality mark's share, the coordinates' insets and size,
-// the pieces' scale.
+// the pieces' scale, the ring width of the player's circles.
 export function boardLook(styles) {
     const number = (name) => parseFloat(styles.getPropertyValue(name)) || 0
     return {
@@ -88,7 +88,8 @@ export function boardLook(styles) {
             fileX: number("--cc-board-coord-inset-file-x")
         },
         size: styles.getPropertyValue("--cc-board-coord-size").trim(),
-        scale: number("--cc-board-piece-scale")
+        scale: number("--cc-board-piece-scale"),
+        ring: number("--cc-annotation-ring")
     }
 }
 
@@ -100,6 +101,59 @@ export function boardExtensions(props = {}) {
         {class: QualityMark, props: {share: props.share}},
         {class: Coordinates, props: {insets: props.insets, size: props.size, scale: props.scale}}
     ]
+}
+
+// The player's own marks (B-35), on the game page only: arrows through the Arrows extension, each colour its own
+// arrow type, and circles drawn here as rings around their square, above the pieces. `setAnnotations(list)` replaces
+// every mark on the board and leaves the other arrows (best move, preview) alone. Must come after Arrows.
+export const ANNOTATION_COLOURS = ["primary", "alert", "info", "extra"]
+
+export class Annotations extends Extension {
+    constructor(chessboard, props = {}) {
+        super(chessboard)
+        this.share = props.share
+        this.circles = []
+        this.types = {}
+        for (const colour of ANNOTATION_COLOURS) {
+            this.types[colour] = {class: "annotation-arrow annotation--" + colour}
+        }
+        // Arrows and rings go above the quality badge, so the badge never hides an arrow's head.
+        const layer = chessboard.view.markersTopLayer
+        const arrows = layer.querySelector("g.arrows")
+        if (arrows) layer.appendChild(arrows)
+        this.group = Svg.addElement(layer, "g", {class: "annotations"})
+        this.registerExtensionPoint(EXTENSION_POINT.afterRedrawBoard, () => this.draw())
+        chessboard.setAnnotations = (list) => this.set(list || [])
+    }
+
+    set(list) {
+        const board = this.chessboard
+        for (const colour of ANNOTATION_COLOURS) board.removeArrows(this.types[colour])
+        this.circles = []
+        for (const mark of list) {
+            const type = this.types[mark.colour]
+            if (!type) continue
+            if (mark.kind === "arrow") board.addArrow(type, mark.orig, mark.dest)
+            else if (mark.kind === "circle") this.circles.push(mark)
+        }
+        this.draw()
+    }
+
+    draw() {
+        const view = this.chessboard.view
+        while (this.group.firstChild) {
+            this.group.removeChild(this.group.firstChild)
+        }
+        const half = Math.min(view.squareWidth, view.squareHeight) / 2
+        const stroke = half * this.share
+        for (const mark of this.circles) {
+            const point = view.squareToPoint(mark.orig)
+            Svg.addElement(this.group, "circle", {
+                cx: point.x + view.squareWidth / 2, cy: point.y + view.squareHeight / 2, r: half - stroke / 2,
+                "stroke-width": stroke, class: "annotation-circle annotation--" + mark.colour
+            })
+        }
+    }
 }
 
 // The quality glyph of a flagged move (?!, ?, ??) on a disc in the top corner of its destination square,

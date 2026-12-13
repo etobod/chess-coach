@@ -75,3 +75,53 @@ def test_blunder_rules_use_text_token():
                    for value in re.findall(r"(?<![\w-])color\s*:\s*([^;]+);", rule)]
         assert colours, f"{selector} sets no colour"
         assert colours[-1] == "var(--cc-blunder-text)", (selector, colours)
+
+
+# ------------------------------------------------------------ plan 065 M3 (AC-10): the player's board marks
+
+MARK_COLOURS = ("primary", "alert", "info", "extra")
+
+
+def _hue(rgb):
+    """The hue in degrees of an (r, g, b) colour."""
+    r, g, b = (value / 255 for value in rgb[:3])
+    high, low = max(r, g, b), min(r, g, b)
+    if high == low:
+        return 0.0
+    if high == r:
+        return (60 * (g - b) / (high - low)) % 360
+    if high == g:
+        return 60 * (b - r) / (high - low) + 120
+    return 60 * (r - g) / (high - low) + 240
+
+
+def test_annotation_tokens():
+    dark = _theme("dark")
+    for theme in sorted(THEMES):
+        tokens = _theme(theme)
+        # A theme block that does not set an engine arrow colour keeps the dark one.
+        engine = {name: _colour(tokens.get(name, dark[name])) for name in ("--cc-arrow-best", "--cc-arrow-preview")}
+        for colour in MARK_COLOURS:
+            name = f"--cc-annotation-{colour}"
+            assert name in tokens, f"{name} missing in the {theme} theme"
+            value = _colour(tokens[name])
+            for engine_name, engine_value in engine.items():
+                assert value != engine_value, (theme, name, engine_name)
+        primary = _colour(tokens["--cc-annotation-primary"])
+        # Green spans about 75 to 165 degrees.
+        assert not 75 <= _hue(primary) <= 165, (theme, primary)
+
+
+def test_annotation_rules_use_tokens():
+    text = re.sub(r"/\*.*?\*/", "", (CSS / "app.css").read_text(encoding="utf-8"), flags=re.S)
+    rules = re.findall(r"([^{}]+)\{([^{}]*)\}", text)
+    marked = [(selector.strip(), body) for selector, body in rules if "annotation" in selector]
+    assert marked, "app.css has no annotation rule"
+    literal = re.compile(r"#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(")
+    assert [selector for selector, body in marked if literal.search(body)] == []
+    for colour in MARK_COLOURS:
+        bodies = [body for selector, body in marked if f".annotation--{colour}" in selector]
+        assert bodies, f"no rule for .annotation--{colour}"
+        assert any(f"var(--cc-annotation-{colour})" in body for body in bodies), colour
+        assert not any(f"var(--cc-annotation-{other})" in body for body in bodies for other in MARK_COLOURS
+                       if other != colour), colour

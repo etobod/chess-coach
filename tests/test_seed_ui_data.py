@@ -599,3 +599,26 @@ def test_seed_motifs(tmp_path, monkeypatch):
         if f"/games/{game_id}?ply={ply}" in selected and "missed" in chips and "allowed" in chips:
             shown.append((game_id, ply))
     assert shown, both
+
+
+def test_seed_board_marks(tmp_path, monkeypatch):
+    """Plan 065 M6 (AC-15): `/games/3?ply=6` opens with a user arrow and a user circle in two colours."""
+    from fastapi.testclient import TestClient
+
+    from chess_coach.web.app import create_app
+
+    folder = tmp_path / "ui-game"
+    folder.mkdir()
+    assert _run(folder).returncode == 0
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+
+    page = TestClient(create_app(folder), base_url="http://127.0.0.1:8765").get("/games/3?ply=6")
+
+    assert page.status_code == 200, page.status_code
+    found = re.search(r'<script type="application/json" id="game-data">(.*?)</script>', page.text, re.S)
+    assert found, "no #game-data on the game page"
+    marks = json.loads(found.group(1))["annotations"].get("6", [])
+    arrows = [mark for mark in marks if mark["kind"] == "arrow"]
+    circles = [mark for mark in marks if mark["kind"] == "circle"]
+    assert arrows and circles, marks
+    assert any(arrow["colour"] != circle["colour"] for arrow in arrows for circle in circles), marks

@@ -29,7 +29,7 @@ from chess_coach.settings import Settings
 SEED_SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "seed_ui_data.py"
 API_KEY = "sk-ant-test-Backup0123456789"
 CONTACT = "player@example.com"
-COMPARED_TABLES = ("games", "moves", "mistakes", "notes", "drills")
+COMPARED_TABLES = ("games", "moves", "mistakes", "notes", "drills", "annotations")
 OTHER_FILES = ("engine/stockfish.exe", "engine/nnue/net.bin", "logs/coach.log", "web_session.key",
                "instance.json", "launcher.lock")
 

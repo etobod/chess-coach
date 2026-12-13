@@ -13,6 +13,7 @@ import logging
 import os
 import secrets
 import sqlite3
+import threading
 import weakref
 from collections.abc import Mapping
 from pathlib import Path
@@ -28,7 +29,8 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from chess_coach import backup, db, drills, exports, games, i18n, jobs, notes, paths, profiles, repertoire
+from chess_coach import (annotations, backup, db, drills, exports, games, i18n, jobs, notes, paths, profiles,
+                          repertoire)
 from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
 from chess_coach.engine.setup import find_engine
 from chess_coach.launcher import autostart
@@ -302,9 +304,13 @@ def create_app(
             return response
         board = {**board_look(settings), "sounds": games_view.SOUNDS if settings.get("ui.sounds") else None}
         graph = games_view.graph(games.graph_points(view["plies"]), games_view.GRAPH_WIDTH, games_view.GRAPH_HEIGHT)
-        return page(request, "game.html", "games", view=view, board=board, graph=graph,
-                    step=games_view.read_ply(query, len(view["plies"])), back_href=back,
-                    note_error=note_error, note_max_chars=int(settings.get("notes.max_chars")))
+        response = page(request, "game.html", "games", view=view, board=board, graph=graph,
+                        step=games_view.read_ply(query, len(view["plies"])), back_href=back,
+                        note_error=note_error, note_max_chars=int(settings.get("notes.max_chars")))
+        # The page carries the stored board marks: Back/Forward must not bring an old copy whose next
+        # toggle would save over newer marks.
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/games/{game_id}", response_class=HTMLResponse)
     def game_page(request: Request, game_id: int) -> HTMLResponse:
@@ -362,6 +368,53 @@ def create_app(
         if fragment:
             return note_response(request, settings, game_id, ply, text.strip(), saved=True)
         return RedirectResponse(f"/games/{game_id}?ply={ply}", status_code=303)
+
+    @app.post("/games/{game_id}/annotations/{ply}")
+    async def save_annotations(request: Request, game_id: int, ply: int) -> Response:
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        marks = body.get("marks") if isinstance(body, dict) else None
+        seq = body.get("seq") if isinstance(body, dict) else None
+        page_id = body.get("page") if isinstance(body, dict) else None
+        # The save may wait on a job's write lock: off the event loop.
+        return await run_in_threadpool(save_annotations_sync, game_id, ply, marks, seq, page_id)
+
+    # Each page names itself and numbers its saves; a save older than one the same page already had applied to
+    # the same position is skipped, so a save sent as the page leaves cannot be overwritten by an earlier one
+    # still on its way. Saves of other pages never skip each other: the last one to arrive wins.
+    marks_lock = threading.Lock()
+    marks_seq: dict[tuple[str, int, int], int] = {}
+
+    def save_annotations_sync(game_id: int, ply: int, marks: Any, seq: Any = None,
+                              page_id: Any = None) -> Response:
+        """Replace the board marks of one position; answer the stored list as JSON."""
+        settings = Settings.load()
+        with marks_lock:
+            conn = db.connect()
+            try:
+                if conn.execute("SELECT 1 FROM games WHERE id = ?", (game_id,)).fetchone() is None:
+                    return JSONResponse({"error": "Not Found"}, status_code=404)
+                try:
+                    if not isinstance(marks, list) or (seq is not None and (
+                            isinstance(seq, bool) or not isinstance(seq, int))) or (
+                            page_id is not None and not isinstance(page_id, str)):
+                        raise annotations.MarkError("bad_body")
+                    key = (page_id, game_id, ply) if seq is not None and page_id else None
+                    if key is not None and seq <= marks_seq.get(key, seq - 1):
+                        stored = annotations.marks_of(conn, game_id).get(ply, [])
+                    else:
+                        stored = annotations.save_marks(conn, game_id, ply, marks, settings)
+                        if key is not None:
+                            marks_seq[key] = seq
+                except annotations.MarkError as error:
+                    t = i18n.translator(settings.get("ui.language"))
+                    return JSONResponse({"error": t(error.key, limit=settings.get("notes.max_marks"))},
+                                        status_code=400)
+            finally:
+                conn.close()
+        return JSONResponse({"marks": stored})
 
     @app.get("/openings", response_class=HTMLResponse)
     def openings_page(request: Request) -> HTMLResponse:
