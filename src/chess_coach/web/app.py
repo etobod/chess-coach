@@ -30,7 +30,7 @@ from chess_coach import db, drills, games, i18n, jobs, notes, paths, profiles, r
 from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
 from chess_coach.engine.setup import find_engine
 from chess_coach.web import (accounts, dashboard_view, endgames_view, games_view, jobs_view, mistakes_view,
-                             openings_view, settings_view, train_view)
+                             openings_view, report_view, settings_view, train_view)
 from chess_coach.settings import Settings, SettingsError
 
 logger = logging.getLogger(__name__)
@@ -515,6 +515,20 @@ def create_app(
             conn.close()
         return page(request, "endgames.html", "endgames", view=view)
 
+    @app.get("/report", response_class=HTMLResponse)
+    def report_page(request: Request) -> HTMLResponse:
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return page(request, "empty.html", "report")
+        conn = db.connect()
+        try:
+            view = report_view.view(conn, profile.id, request.query_params, settings,
+                                    i18n.translator(settings.get("ui.language")))
+        finally:
+            conn.close()
+        return page(request, "report.html", "report", view=view)
+
     @app.get("/train", response_class=HTMLResponse)
     def train_page(request: Request) -> HTMLResponse:
         settings = Settings.load()
@@ -524,7 +538,8 @@ def create_app(
         return train_response(request, settings, profile.id)
 
     for key, href in NAV:
-        if key not in ("settings", "dashboard", "jobs", "games", "openings", "mistakes", "endgames", "train"):
+        if key not in ("settings", "dashboard", "jobs", "games", "openings", "mistakes", "endgames", "train",
+                       "report"):
             app.add_api_route(href, placeholder(key), methods=["GET"], response_class=HTMLResponse)
 
     def profile_choices() -> list[tuple[str, str]]:

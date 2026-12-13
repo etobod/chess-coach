@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}{{ t('weekly.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+{#- Polish needs three plural forms (one, few, many); English uses the same text for few and many. -#}
+{% macro plural(key, n) -%}
+{%- set m10 = n % 10 -%}{%- set m100 = n % 100 -%}
+{{- t(key ~ ('.one' if n == 1 else ('.few' if 2 <= m10 <= 4 and not (12 <= m100 <= 14) else '.many')), count=n, **kwargs) -}}
+{%- endmacro %}
+<div class="wr" data-weekly>
+  {% if view.empty == 'no_games' %}
+  <header class="wr__head">
+    <div class="wr__heading">
+      <h1 class="wr__title">{{ t('weekly.title') }}</h1>
+    </div>
+  </header>
+  <p class="wr__empty" data-empty="no_games">{{ t('weekly.empty.no_games') }}</p>
+  {% else %}
+  <header class="wr__head">
+    <div class="wr__heading">
+      <p class="wr__eyebrow" data-week-number>{{ t('weekly.eyebrow', week=view.week_number) }}</p>
+      <h1 class="wr__title" data-week-range>{{ view.range }}</h1>
+    </div>
+    <nav class="wr__nav" aria-label="{{ t('weekly.title') }}">
+      {% if view.previous %}
+      <a class="wr__arrow" href="{{ view.previous }}" aria-label="{{ t('weekly.previous') }}" title="{{ t('weekly.previous') }}" data-week-previous><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg></a>
+      {% else %}
+      <span class="wr__arrow wr__arrow--off" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 6l-6 6 6 6"></path></svg></span>
+      {% endif %}
+      {% if view.next %}
+      <a class="wr__arrow" href="{{ view.next }}" aria-label="{{ t('weekly.next') }}" title="{{ t('weekly.next') }}" data-week-next><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></a>
+      {% else %}
+      <span class="wr__arrow wr__arrow--off" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6l6 6-6 6"></path></svg></span>
+      {% endif %}
+    </nav>
+  </header>
+
+  {% if view.empty == 'no_week_games' %}
+  <p class="wr__empty" data-empty="no_week_games">{{ t('weekly.empty.no_week_games') }}</p>
+  {% else %}
+  {% set w = view.week %}
+  <section class="wr__panel" aria-labelledby="wr-week" data-your-week>
+    <h2 id="wr-week" class="wr__section-title">{{ t('weekly.week.title') }}</h2>
+    <div class="wr__tiles">
+      <div class="wr__tile" data-tile="games">
+        <div class="wr__number">{{ w.games }}</div>
+        <div class="wr__caption">{% set parts = [] %}{% for c in w.classes %}{% set _ = parts.append(t('weekly.week.class', count=c.count, time_class=c.label | lower)) %}{% endfor %}{{ t('weekly.week.games', classes=parts | join(', ')) }}</div>
+      </div>
+      <div class="wr__tile" data-tile="results">
+        <div class="wr__number">{{ w.wins }}–{{ w.draws }}–{{ w.losses }}</div>
+        <div class="wr__caption">{{ t('weekly.week.results') }}</div>
+      </div>
+      <div class="wr__tile" data-tile="rating">
+        {% if w.rating %}
+        <div class="wr__number wr__number--{{ w.rating.meaning }}">{{ w.rating.change }}</div>
+        <div class="wr__caption">{{ t('weekly.week.rating', time_class=w.rating.time_class | lower, first=w.rating.first, last=w.rating.last) }}</div>
+        {% else %}
+        <div class="wr__number">—</div>
+        <div class="wr__caption">{{ t('weekly.week.no_rating') }}</div>
+        {% endif %}
+      </div>
+      <div class="wr__tile" data-tile="errors">
+        <div class="wr__number">{{ w.errors }}</div>
+        <div class="wr__caption">{% if w.errors_average is not none %}{{ plural('weekly.week.errors_average', view.average_weeks, value=w.errors_average) }}{% else %}{{ t('weekly.week.errors') }}{% endif %}</div>
+      </div>
+      <div class="wr__tile" data-tile="trained">
+        <div class="wr__number">{{ w.answers }}</div>
+        <div class="wr__caption">{{ t('weekly.week.trained', days=w.days) }}</div>
+      </div>
+    </div>
+
+    <div class="wr__lost" data-lost>
+      {% if view.lost.parts %}
+      <p class="wr__lost-title">{{ t('weekly.lost.title', total=view.lost.total, based=plural('weekly.based_on', view.lost.games)) }}</p>
+      <div class="wr__lost-bar" role="img" aria-label="{{ t('weekly.lost.label') }}">
+        {% for part in view.lost.parts %}<span class="wr__lost-part wr__lens--{{ part.token or 'other' }}" style="width: {{ part.share }}%" data-lens="{{ part.lens }}"></span>{% endfor %}
+      </div>
+      <ul class="wr__legend">
+        {% for part in view.lost.parts %}
+        <li class="wr__legend-item"><span class="wr__swatch wr__lens--{{ part.token or 'other' }}" aria-hidden="true"></span>{{ t('weekly.lost.part', lens=part.label, share=part.share) }}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="wr__lost-title">{{ t('weekly.lost.none', based=plural('weekly.based_on', view.lost.games)) }}</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="wr__priorities" aria-labelledby="wr-priorities" data-priorities>
+    <h2 id="wr-priorities" class="wr__section-title">{{ t('weekly.priorities.title') }}</h2>
+    {% for p in view.priorities %}
+    <article class="wr__prio{% if p.token %} wr__prio--{{ p.token }}{% endif %}" data-priority="{{ p.category }}">
+      <div class="wr__prio-main">
+        <div class="wr__prio-head"><span class="wr__prio-n">{{ p.n }}</span><h3 class="wr__prio-title">{% set k = 'category.' ~ p.category %}{{ t(k) }}</h3></div>
+        <p class="wr__prio-why">{{ t('weekly.why' if p.has_points else 'weekly.why_win', mistakes=plural('weekly.mistakes', p.mistakes), games=plural('weekly.games', p.games), points=p.rating_points, win_pct=p.win_pct) }}</p>
+        <span class="wr__prio-base">{{ plural('weekly.based_on', p.week_games) }}</span>
+      </div>
+      <div class="wr__exercise">
+        <div class="wr__exercise-label">{{ t('weekly.exercise') }}</div>
+        <div class="wr__exercise-text">{% set k = 'weekly.exercise.' ~ p.exercise %}{{ t(k) }}</div>
+        <div class="wr__exercise-dose">{% if p.lens == 'tactics' %}{% if p.due %}{{ plural('weekly.dose.tactics', p.due, minutes=p.minutes) }}{% else %}{{ t('weekly.dose.tactics.none') }}{% endif %}{% else %}{{ plural('weekly.dose.review', p.mistakes) }}{% endif %}</div>
+        <a class="button button--primary button--small wr__cta" href="{{ p.href }}" data-exercise-link>{% set k = 'weekly.cta.' ~ p.exercise %}{{ t(k) }}</a>
+      </div>
+    </article>
+    {% else %}
+    <p class="wr__note" data-empty="no_priorities">{{ t('weekly.priorities.none') }}</p>
+    {% endfor %}
+  </section>
+
+  <section class="wr__panel" aria-labelledby="wr-ba" data-before-after>
+    {% set ba = view.before_after %}
+    <div class="wr__ba-head">
+      <h2 id="wr-ba" class="wr__section-title">{{ t('weekly.ba.title') }}</h2>
+      {% if ba %}
+      <span class="wr__ba-window" data-ba-window>{% set counts = plural('weekly.ba.counts', ba.after_games, before=ba.before_games) %}{% if ba.cut %}{{ t('weekly.ba.window_cut', before_weeks=plural('weekly.ba.weeks', ba.weeks), date=ba.start, counts=counts) }}{% else %}{{ t('weekly.ba.window', before_weeks=plural('weekly.ba.weeks', ba.weeks), date=ba.start, after_weeks=plural('weekly.ba.last_weeks', ba.weeks), counts=counts) }}{% endif %}</span>
+      {% endif %}
+    </div>
+    {% if ba %}
+    <div class="wr__ba-rows">
+      {% for row in ba.rows %}
+      <div class="wr__ba-row" data-ba-row="{{ row.key }}">
+        <div class="wr__ba-label">{% if row.key == 'seconds_per_move' and not row.time_class %}{{ t('weekly.ba.row.seconds_per_move.none') }}{% else %}{% set k = 'weekly.ba.row.' ~ row.key %}{{ t(k, move=row.move, time_class=(row.time_class or '') | lower) }}{% endif %}</div>
+        {% if row.has_data %}
+        <div class="wr__ba-bars">
+          <span class="wr__ba-side">{{ t('weekly.ba.before') }}</span><div class="wr__ba-track"><div class="wr__ba-fill wr__ba-fill--before" style="width: {{ row.before_width }}%"></div></div><span class="wr__ba-value">{{ row.before }}</span>
+          <span class="wr__ba-side">{{ t('weekly.ba.after') }}</span><div class="wr__ba-track"><div class="wr__ba-fill wr__ba-fill--{{ row.meaning }}" style="width: {{ row.after_width }}%"></div></div><span class="wr__ba-value wr__ba-value--after">{{ row.after }}</span>
+        </div>
+        {% set k = 'weekly.verdict.' ~ row.verdict %}
+        <div class="wr__ba-verdict wr__ba-verdict--{{ row.meaning }}" data-verdict="{{ row.verdict }}">{{ t(k, change=row.change) }}</div>
+        {% else %}
+        <div class="wr__ba-verdict wr__ba-verdict--muted" data-no-data>{{ t('weekly.ba.no_data') }}</div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="wr__note" data-ba-none>{{ t('weekly.ba.none') }}</p>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

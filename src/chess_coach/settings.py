@@ -391,6 +391,19 @@ FIELDS: list[Field] = [
     # The Endgames page (plan 046): a conversion-by-type bar below this percentage is drawn as weak.
     Field(key="endgames.weak_conversion_pct", type="int", default=55, group="endgames",
           label="settings.endgames.weak_conversion_pct", minimum=0, maximum=100),
+    # The weekly report page (plan 049): how many priorities it shows, the weeks the errors per game
+    # are averaged over, the weeks of the before/after training windows, and when a change counts as
+    # about the same (in % of the before value; for the eval after the opening, in pawns).
+    Field(key="report.priorities", type="int", default=3, group="report", label="settings.report.priorities",
+          minimum=1, maximum=10),
+    Field(key="report.average_weeks", type="int", default=4, group="report", label="settings.report.average_weeks",
+          minimum=1, maximum=52),
+    Field(key="report.compare_weeks", type="int", default=4, group="report", label="settings.report.compare_weeks",
+          minimum=1, maximum=52),
+    Field(key="report.same_pct", type="float", default=10, group="report", label="settings.report.same_pct",
+          minimum=0, maximum=100),
+    Field(key="report.same_eval_pawns", type="float", default=0.1, group="report",
+          label="settings.report.same_eval_pawns", minimum=0, maximum=5),
     # Training (plan 043): the Leitner boxes' intervals in days, how close to the best move an answer
     # must be, when a position has one clear solution, which moves become drills, the box caps after
     # hints, the engine lines the drills job asks for, the dashboard's time estimate and the queue length.

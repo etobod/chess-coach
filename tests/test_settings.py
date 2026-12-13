@@ -500,3 +500,36 @@ def test_training_defaults(data_dir):
     settings.set("training.boxes", [2, 5])
     settings.save()
     assert _load().get("training.boxes") == [2, 5]
+
+
+def test_report_settings(data_dir):
+    """Plan 049 AC-08: the weekly report's settings, their defaults and ranges, labelled in en and pl."""
+    from pathlib import Path
+
+    import chess_coach
+
+    expected = {
+        "report.priorities": (3, 1, 10),
+        "report.average_weeks": (4, 1, 52),
+        "report.compare_weeks": (4, 1, 52),
+        "report.same_pct": (10, 0, 100),
+        "report.same_eval_pawns": (0.1, 0, 5),
+    }
+    locales = Path(chess_coach.__file__).parent / "locales"
+    catalogues = {language: json.loads((locales / f"{language}.json").read_text(encoding="utf-8"))
+                  for language in ("en", "pl")}
+    settings = _load()
+    for key, (default, low, high) in expected.items():
+        assert key in settings.fields, key
+        assert _values(settings)[key] == pytest.approx(default), key
+        field = settings.field(key)
+        assert (field.group, field.minimum, field.maximum) == ("report", low, high), key
+        for bad in (low - 1, high + 1):
+            with pytest.raises(SettingsError):
+                settings.set(key, bad)
+        settings.set(key, low)
+        settings.set(key, high)
+        for language, catalogue in catalogues.items():
+            assert catalogue.get(field.label), (language, field.label)
+    for language, catalogue in catalogues.items():
+        assert catalogue.get("settings.group.report"), language

@@ -19,6 +19,8 @@ row gets a plan note with an `ok` `aimless_plan` review (both in the fourth game
 The fifth game, played 30 days ago, is a rook ending thrown from a winning eval (`endgame_game.pgn`).
 Alice gets four drills on her flagged moves, then other moves off the best move (`DRILLS`), and every other drill
 candidate a check row under the current check key, so no drills job is queued.
+Her drill answers (`store_answers`) give the weekly report a training start 12 days ago and three days trained
+in the last completed week.
 """
 
 from __future__ import annotations
@@ -307,6 +309,29 @@ def store_drills(conn, settings, engine_path: Path) -> None:
     conn.commit()
 
 
+# The seeded drill answers (plan 049): one ANSWER_START_DAYS days ago, the training start, so the 15- and 30-day
+# games fall before it and the 8-day game after; and one on each of these days (0 Monday) of the last completed
+# week, days the start can never fall on (on a Sunday the start is that week's Tuesday).
+ANSWER_START_DAYS = 12
+ANSWER_WEEKDAYS = (2, 4, 6)
+
+
+def store_answers(conn) -> None:
+    """Alice's drill answers, stored as the train page stores them (the local date)."""
+    from datetime import date
+
+    today = date.today()
+    last_monday = today - timedelta(days=today.weekday() + 7)
+    drill_ids = [row[0] for row in conn.execute("SELECT id FROM drills ORDER BY id").fetchall()]
+    days = [today - timedelta(days=ANSWER_START_DAYS)] + [last_monday + timedelta(days=d) for d in ANSWER_WEEKDAYS]
+    for index, day in enumerate(days):
+        conn.execute(
+            "INSERT INTO drill_answers (drill_id, answered_on, correct, hints) VALUES (?, ?, ?, ?)",
+            (drill_ids[index % len(drill_ids)], day.isoformat(), index % 2, index % 3),
+        )
+    conn.commit()
+
+
 def seed(folder: Path) -> int:
     if folder.exists():
         shutil.rmtree(folder)
@@ -371,6 +396,7 @@ def seed(folder: Path) -> int:
         store_other_row(conn, settings)
         store_plan_review(conn, settings)
         store_drills(conn, settings, engine_path)
+        store_answers(conn)
     finally:
         conn.close()
     return len(ids)

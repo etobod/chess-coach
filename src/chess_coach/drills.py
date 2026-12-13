@@ -95,16 +95,22 @@ def counts(conn, profile_id: int, today: date, boxes_count: int) -> dict[str, in
 
 
 def record_answer(conn, drill_id: int, correct: bool, hints: int, settings, today: date) -> dict:
-    """Schedule a due drill after an answer: its next box and due day.
+    """Store the answer in `drill_answers` and schedule a due drill: its next box and due day.
 
-    A drill not due (a Try again after an answer today) is left as it is, with `scheduled` false.
+    A drill not due (a Try again after an answer today) is left as it is, with `scheduled` false;
+    its answer is stored all the same.
     """
     row = conn.execute("SELECT box, due_on FROM drills WHERE id = ?", (drill_id,)).fetchone()
     if row is None:
         raise KeyError(drill_id)
     box, due_on = row
+    conn.execute(
+        "INSERT INTO drill_answers (drill_id, answered_on, correct, hints) VALUES (?, ?, ?, ?)",
+        (drill_id, today.isoformat(), 1 if correct else 0, int(hints)),
+    )
     boxes = settings.get("training.boxes")
     if due_on > today.isoformat():
+        conn.commit()
         return {"scheduled": False, "box": box, "interval_days": None}
     new = next_box(box, correct, hints, len(boxes), settings.get("training.hint_cap_some"),
                    settings.get("training.hint_cap_all"))
@@ -115,6 +121,32 @@ def record_answer(conn, drill_id: int, correct: bool, hints: int, settings, toda
     )
     conn.commit()
     return {"scheduled": True, "box": new, "interval_days": days}
+
+
+def answers(conn, profile_id: int, start: date, end: date) -> tuple[int, int]:
+    """The profile's drill answers dated in `[start, end)`: how many, and on how many distinct days."""
+    row = conn.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT a.answered_on) FROM drill_answers a"
+        " JOIN drills d ON d.id = a.drill_id JOIN games g ON g.id = d.game_id"
+        " WHERE g.profile_id = ? AND a.answered_on >= ? AND a.answered_on < ?",
+        (profile_id, start.isoformat(), end.isoformat()),
+    ).fetchone()
+    return row[0], row[1]
+
+
+def training_start(conn, profile_id: int) -> date | None:
+    """The day the profile started training: the earlier of its first stored drill answer and the
+    earliest `last_reviewed_on` of its drills (answers given before answers were stored); None without either."""
+    row = conn.execute(
+        "SELECT MIN(a.answered_on) FROM drill_answers a JOIN drills d ON d.id = a.drill_id"
+        " JOIN games g ON g.id = d.game_id WHERE g.profile_id = ?",
+        (profile_id,),
+    ).fetchone()
+    reviewed = conn.execute(f"SELECT MIN(d.last_reviewed_on) {_PROFILE_DRILLS}", (profile_id,)).fetchone()
+    found = [value for value in (row[0], reviewed[0]) if value]
+    if not found:
+        return None
+    return date.fromisoformat(min(found)[:10])
 
 
 def check_key(settings, engine_path) -> str:

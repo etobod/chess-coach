@@ -384,6 +384,21 @@
   /* type rows put the bar under the name below 24rem of their own width; thrown rows fold onto two lines below 36rem (set in app.css) */
 }
 
+/* Weekly report (theme-independent) */
+:root {
+  --cc-wr-max: 1080px;            /* the report column, as in the mockup */
+  --cc-wr-edge: 4px;              /* a priority card's lens-coloured left edge */
+  --cc-wr-tile-min: 130px;        /* a "your week" figure: five in a row on a laptop, two by two on a phone */
+  --cc-wr-lost-h: 14px;           /* the bar of where the week's win% went */
+  --cc-wr-lost-gap: 2px;          /* the seam between its parts */
+  --cc-wr-sliver: 4px;            /* a tiny share still shows its colour */
+  --cc-wr-prio-main-min: 340px;   /* a priority's reason beside its exercise box when both fit */
+  --cc-wr-exercise-min: 300px;
+  --cc-wr-ba-min: 220px;          /* one before/after block: four in a row on a laptop, one on a phone */
+  --cc-wr-ba-bar-h: 10px;
+  --cc-wr-ba-value-min: 52px;     /* the value column, so "7.9 s" and "−0.38" line up right */
+}
+
 [data-theme="light"] {
   color-scheme: light;
 

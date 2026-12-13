@@ -425,3 +425,47 @@ def test_eligibility(data_dir):
         conn.close()
 
     assert found == {1: "already", 3: "nothing_to_drill", 5: "not_unique", 7: "unknown", 9: "unknown", 11: "ok"}
+
+
+def test_answer_history(data_dir):
+    """Plan 049 AC-06: every answer, a Try again on a drill not due included, adds a drill_answers row with
+    the date, correctness and hints; deleting a game deletes its drills' answers."""
+    from datetime import date
+
+    from chess_coach import db
+    from chess_coach.drills import add_drill, record_answer
+    from chess_coach.settings import Settings
+
+    today = date(2026, 12, 12)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    settings = Settings.load()
+    conn = db.connect()
+    try:
+        conn.execute("INSERT INTO profiles (id, source, username, created_at) VALUES (1, 'lichess', 'alice', '2026-01-01')")
+        for game_id in (1, 2):
+            conn.execute(
+                "INSERT INTO games (id, profile_id, source_game_id, played_at, color, result, pgn, analyzed_at)"
+                " VALUES (?, 1, ?, '2026-11-01T00:00:00Z', 'white', 'loss', '', '2026-12-01T00:00:00Z')",
+                (game_id, f"g{game_id}"))
+            conn.execute(
+                "INSERT INTO moves (game_id, ply, color, san, uci, fen_before, win_before, win_after, win_drop,"
+                " quality) VALUES (?, 1, 'white', 'a3', 'a2a3', ?, 50.0, 20.0, 30.0, 'blunder')",
+                (game_id, START))
+        conn.commit()
+        first = add_drill(conn, 1, 1, "auto", "g1f3", today)
+        second = add_drill(conn, 2, 1, "auto", "g1f3", today)
+
+        # A right answer (rescheduled), then a wrong Try again with 2 hints the same day (not due).
+        assert record_answer(conn, first, True, 0, settings, today)["scheduled"] is True
+        assert record_answer(conn, first, False, 2, settings, today)["scheduled"] is False
+        record_answer(conn, second, True, 1, settings, date(2026, 12, 13))
+        rows = [tuple(row) for row in conn.execute(
+            "SELECT drill_id, answered_on, correct, hints FROM drill_answers ORDER BY id").fetchall()]
+        assert rows == [(first, "2026-12-12", 1, 0), (first, "2026-12-12", 0, 2), (second, "2026-12-13", 1, 1)]
+
+        conn.execute("DELETE FROM games WHERE id = 1")
+        conn.commit()
+        left = [tuple(row) for row in conn.execute("SELECT drill_id FROM drill_answers").fetchall()]
+        assert left == [(second,)]
+    finally:
+        conn.close()

@@ -484,3 +484,72 @@ def test_seed_endgame_summary(tmp_path, monkeypatch):
     finally:
         conn.close()
     assert source == ENDGAME_SOURCE
+
+
+def test_seed_answers(tmp_path, monkeypatch):
+    """Plan 049 M5: one answer 12 days before the seed runs, the training start, and answers on three days of the
+    last completed week; the drills keep their counts."""
+    from datetime import date, timedelta
+
+    folder = tmp_path / "ui-game"
+    before = date.today()
+    result = _run(folder)
+    after = date.today()
+    assert result.returncode == 0, result.stderr
+
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    from chess_coach import db, drills
+
+    conn = db.connect()
+    try:
+        profile_id = conn.execute("SELECT id FROM profiles WHERE username = 'alice'").fetchone()[0]
+        assert conn.execute("SELECT COUNT(*) FROM drills").fetchone()[0] == 4
+        answered = [date.fromisoformat(day) for day, in conn.execute(
+            "SELECT answered_on FROM drill_answers ORDER BY answered_on").fetchall()]
+        start = drills.training_start(conn, profile_id)
+        counts = {}
+        for today in {before, after}:
+            last_monday = today - timedelta(days=today.weekday() + 7)
+            # On a Sunday the start answer (12 days ago) falls in the last completed week too.
+            extra = 1 if last_monday <= today - timedelta(days=12) else 0
+            counts[today] = (drills.answers(conn, profile_id, last_monday, last_monday + timedelta(days=7)),
+                             (3 + extra, 3 + extra))
+    finally:
+        conn.close()
+    assert len(answered) == 4, answered
+    # The run may cross midnight; the seed day is today on one side of it.
+    assert any(answered[0] == today - timedelta(days=12) and start == answered[0] for today in {before, after})
+    assert any(found == expected for found, expected in counts.values()), counts
+
+
+def test_seed_before_after(tmp_path, monkeypatch):
+    """Plan 049 M5: before and after training over the seeded profile, for the week of the 8-day game, has four
+    rows; the seeded games have no clock times and the after game never reaches the eval ply."""
+    from datetime import datetime, timedelta, timezone
+
+    folder = tmp_path / "ui-game"
+    result = _run(folder)
+    assert result.returncode == 0, result.stderr
+
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    from chess_coach import db
+    from chess_coach.lenses import weekly
+    from chess_coach.settings import Settings
+
+    settings = Settings.load()
+    today = datetime.now(timezone.utc).date()
+    conn = db.connect()
+    try:
+        profile_id = conn.execute("SELECT id FROM profiles WHERE username = 'alice'").fetchone()[0]
+        found = weekly.before_after(conn, profile_id, settings, weekly.monday(today - timedelta(days=8)))
+    finally:
+        conn.close()
+    assert found is not None
+    assert (found.before_games, found.after_games) == (2, 1)
+    rows = {row.key: row for row in found.rows}
+    assert set(rows) == {"tactics_errors", "thrown_per_10", "eval_after_opening", "seconds_per_move"}
+    for key in ("seconds_per_move", "eval_after_opening"):
+        assert (rows[key].before, rows[key].after, rows[key].verdict) == (None, None, None), rows[key]
+    for key in ("tactics_errors", "thrown_per_10"):
+        assert rows[key].before is not None and rows[key].after is not None, rows[key]
+        assert rows[key].verdict in ("better", "worse", "same"), rows[key]
