@@ -559,3 +559,33 @@ def test_note_waiting_on_start(data_dir):
         assert jobs.queue_explain_on_start(conn) is not None
     finally:
         conn.close()
+
+
+# ------------------------------------------- plan 060: motif tags make no new request (AC-06)
+
+
+def test_explain_job_ignores_motifs(data_dir, fake_sdk):
+    _three_games()
+    _settings()
+    job, _ = _run_explain()
+    assert job["state"] == "done", job
+    calls = len(fake_sdk.sdk.calls)
+    stored = _explanations()
+    assert calls == 3 and len(stored) == 3, (calls, stored)
+
+    # The lenses add motif tags to every row after the explanations were stored.
+    conn = db.connect()
+    try:
+        for row_id, details in conn.execute("SELECT id, details_json FROM mistakes").fetchall():
+            data = json.loads(details)
+            data["motifs"] = {"missed": ["fork"], "allowed": ["mate"]}
+            conn.execute("UPDATE mistakes SET details_json = ? WHERE id = ?", (json.dumps(data), row_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    job, _ = _run_explain()
+
+    assert job["state"] == "done", job
+    assert len(fake_sdk.sdk.calls) == calls
+    assert _explanations() == stored

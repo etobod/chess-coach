@@ -9,6 +9,7 @@
   <div class="mx-panel__card">
     <div class="mx-panel__chips">
       {% for chip in s.chips %}<span class="mx-chip{% if chip.token %} mx-chip--{{ chip.token }}{% endif %}" data-category="{{ chip.key }}" data-lens="{{ chip.lens }}">{% set lk = 'lens.' ~ chip.lens %}{% set ck = 'category.' ~ chip.key %}{{ t(lk) }} › {{ t(ck) }}</span>{% endfor %}
+      {% for chip in s.motif_chips %}{% set motif_set_key = chip.set_key %}{% set motif_name_key = chip.name_key %}<span class="mx-chip mx-chip--tactics" data-motif="{{ chip.value }}">{{ t(motif_set_key, motif=t(motif_name_key)) }}</span>{% endfor %}
       {% if s.phase %}<span class="mx-panel__phase" data-phase="{{ s.phase }}">{% set pk = 'mistakes.phase.' ~ s.phase %}{{ t('mistakes.phase.label', phase=t(pk) | lower) }}</span>{% endif %}
     </div>
     {% set ex = s.explanation %}

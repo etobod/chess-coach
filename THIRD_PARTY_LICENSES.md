@@ -46,3 +46,4 @@ of their code is copied into this repository or shipped with it.
 |---|---|---|---|
 | pystray | the tray icon of the desktop launcher (`coach-app`) | LGPL-3.0 (installed as a separate package, never copied into the repository) | https://github.com/moses-palmer/pystray |
 | Pillow | the tray icon image and the icon builder `tools/build_icons.py` | HPND (MIT-CMU) | https://github.com/python-pillow/Pillow |
+| chess-detect | the tactical motif tags of mistakes (`src/chess_coach/lenses/motifs.py`) | MIT | https://github.com/aslyamov/chess_detect |

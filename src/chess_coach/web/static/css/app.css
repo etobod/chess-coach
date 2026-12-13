@@ -3297,6 +3297,14 @@ code {
   font-weight: var(--cc-fw-medium);
 }
 
+/* motif chips in their own row under the card head; the pill look is the panel chip rule */
+.facts__motifs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2);
+}
+
 .facts__claude {
   margin-left: auto;
   color: var(--cc-text-faint);
@@ -5563,12 +5571,33 @@ code {
   grid-area: panel;
 }
 
+/* the motif block sits right under the categories at every width */
+.mx-cats.mx-motifs {
+  grid-area: motifs;
+}
+
+.mx__body--motifs {
+  grid-template-areas:
+    "cats"
+    "motifs"
+    "panel"
+    "list";
+}
+
 @media (min-width: 48rem) {
   .mx__body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: auto 1fr;
     grid-template-areas:
       "cats panel"
+      "list panel";
+  }
+
+  .mx__body--motifs {
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas:
+      "cats panel"
+      "motifs panel"
       "list panel";
   }
 }
@@ -5578,6 +5607,13 @@ code {
     grid-template-columns: var(--cc-mx-cats-w) minmax(0, 1fr) var(--cc-mx-panel-w);
     grid-template-rows: auto;
     grid-template-areas: "cats list panel";
+  }
+
+  .mx__body--motifs {
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      "cats list panel"
+      "motifs list panel";
   }
 
   .mx__empty--lens {
@@ -5869,7 +5905,8 @@ code {
   line-height: var(--cc-lh-tight);
 }
 
-.mx-panel__chips .mx-chip {
+.mx-panel__chips .mx-chip,
+.facts__motifs .mx-chip {
   padding: var(--cc-chip-pad-y) var(--cc-space-2);
   border-radius: var(--cc-radius-pill);
   background: var(--cc-surface-3);

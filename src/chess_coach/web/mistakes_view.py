@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 from chess_coach import drills
 from chess_coach.engine.evaluate import find_engine
-from chess_coach.lenses import dashboard, dictionary, mistakes
+from chess_coach.lenses import dashboard, dictionary, mistakes, motifs
 from chess_coach.settings import Settings
 from chess_coach.web import dashboard_view
 
@@ -36,6 +36,12 @@ def read_category(query: Mapping[str, str]) -> str | None:
     """`?category=`: a dictionary key, or None."""
     value = query.get("category")
     return value if value in dictionary.CATEGORIES else None
+
+
+def read_motif(query: Mapping[str, str]) -> tuple[str, str] | None:
+    """`?motif=<set>:<key>`: a set of `motifs.SETS` and a key of `motifs.MOTIFS`, or None."""
+    tag_set, _, key = (query.get("motif") or "").partition(":")
+    return (tag_set, key) if tag_set in motifs.SETS and key in motifs.MOTIFS else None
 
 
 def read_page(query: Mapping[str, str]) -> int:
@@ -102,6 +108,7 @@ def _selected(found: dict[str, Any] | None) -> dict[str, Any] | None:
         "data_mark": f"{marker['square']}:{marker['quality']}" if marker else None,
         "glyph": GLYPHS.get(found["quality"]),
         "chips": _chips(found["categories"]),
+        "motif_chips": motifs.chips(found.get("motifs") or {}),
         "phase": found["phase"] if found["phase"] in PHASES else None,
         "drop": _drop(found["win_drop"]),
         "time": None if found["time_spent"] is None else dashboard_view._number(found["time_spent"]),
@@ -123,8 +130,11 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
         lens = dictionary.CATEGORIES[category]
     mismatch = category is not None and dictionary.CATEGORIES[category] != lens
     lens_filter = None if lens == ALL else lens
-    found = mistakes.summary(conn, profile_id, settings, since, time_class, lens_filter)
-    base = {"time_class": chosen, "lens": lens_filter, "category": category}
+    motif = read_motif(query)
+    motif_value = None if motif is None else ":".join(motif)
+    found = mistakes.summary(conn, profile_id, settings, since, time_class, lens_filter, category)
+    plain = {"time_class": chosen, "lens": lens_filter, "category": category}
+    base = {**plain, "motif": motif_value}
     context: dict[str, Any] = {
         "classes": [{"value": value, "label": dashboard_view.class_label(value, t),
                      "href": _href({"time_class": value, "lens": lens_filter}), "current": value == chosen}
@@ -139,6 +149,18 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
         "empty": None, "empty_lens": False, "rows": [], "list": None, "selected": None,
         "all_href": _href({"time_class": chosen}),
         "clear_href": _href({"time_class": chosen, "lens": lens_filter}) if category else None,
+        "motif": motif_value,
+        "motifs": [{
+            **row,
+            "value": f"{row['set']}:{row['key']}",
+            "set_key": f"motif.set.{row['set']}",
+            "name_key": f"motif.{row['key']}",
+            "cost": _lost(row["cost_per_game"]),
+            "width": round(row["share"] * 100, 1),
+            "href": _href({**plain, "motif": f"{row['set']}:{row['key']}"}),
+            "current": f"{row['set']}:{row['key']}" == motif_value,
+        } for row in found["motifs"]],
+        "clear_motif_href": _href(plain) if motif is not None else None,
     }
     if not found["tabs"].get(ALL):
         context["empty"] = t("mistakes.empty", time_class=dashboard_view.class_label(chosen, t), days=days)
@@ -154,7 +176,7 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
         "current": lens != ALL and row["key"] == category,
     } for row in found["rows"]]
     listing = None if mismatch else mistakes.list_mistakes(conn, profile_id, settings, since, time_class,
-                                                         lens_filter, category, read_page(query))
+                                                         lens_filter, category, read_page(query), motif)
     if listing is None or not listing["items"]:
         context["empty_lens"] = True
         return context

@@ -215,6 +215,11 @@
       <span class="facts__category" data-category="{{ ex.category }}">{% set category_key = 'category.' ~ ex.category %}{{ t(category_key) }}</span>
       {% if told %}<span class="facts__claude" data-claude-mark>{{ t('game.explain.mark') }}</span>{% endif %}
     </div>
+    {% if p.motifs %}
+    <div class="facts__motifs">
+      {% for chip in p.motifs %}{% set motif_set_key = chip.set_key %}{% set motif_name_key = chip.name_key %}<span class="mx-chip mx-chip--tactics" data-motif="{{ chip.value }}">{{ t(motif_set_key, motif=t(motif_name_key)) }}</span>{% endfor %}
+    </div>
+    {% endif %}
     <h2 id="facts-{{ p.ply }}" class="facts__move">{{ move_label(p) }}<span class="facts__move-glyph" aria-hidden="true">{{ badges[p.quality] }}</span></h2>
     {% if told %}
     <p class="facts__text" data-explanation-text>{{ ex.text }}</p>

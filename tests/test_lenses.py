@@ -451,3 +451,145 @@ def test_rerun_and_quality(conn):
     quality = conn.execute("SELECT quality FROM moves WHERE game_id = ? AND ply = 81", (game_id,)).fetchone()[0]
     assert quality == "inaccuracy"
     assert [row[0] for row in _rows(conn, game_id)] == [41]
+
+
+# ------------------------------------------------- plan 060: motif tags on every row (AC-04, AC-05)
+
+from chess_coach.engine.evaluate import fen_key as _fen_key_of
+from chess_coach.lenses import motifs as _motifs
+
+FORK = "q3k3/8/8/1N6/8/8/8/4K3 w - - 0 30"
+BACK_RANK = "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 31"
+SKEWER = "4q3/8/8/4k3/8/8/8/R5K1 w - - 0 32"
+PIN = "6k1/8/4n3/8/8/1B6/8/4K3 w - - 0 33"
+MIDDLE_W34 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 34"
+
+# (move, best line, reply line); the lines are stored under the engine key, an empty one is not stored.
+MOTIF_PLIES = [
+    # A move row (the fake lens names it): the best move forks, the reply is any legal move.
+    (_move(59, "white", FORK, "e1d2", 60.0, 35.0, "blunder"), ["b5c7", "e8d8"], ["a8a2"]),
+    # An "other" row: the best move mates; no reply line.
+    (_move(61, "white", BACK_RANK, "g1f1", 60.0, 25.0, "mistake"), ["a1a8"], []),
+    # A game-level row: the best move skewers; the reply's first move is not legal after the move.
+    (_move(63, "white", SKEWER, "g1g2", 60.0, 25.0, "mistake"), ["a1e1"], ["a1a2"]),
+    # An "other" row whose best move is the move played.
+    (_move(65, "white", PIN, "b3c4", 60.0, 25.0, "mistake"), ["b3c4"], ["g8f7"]),
+    # An "other" row with an illegal best move and a reply that does not parse.
+    (_move(67, "white", MIDDLE_W34, "g1f3", 60.0, 25.0, "mistake"), ["e2e4"], ["e9e9"]),
+]
+
+
+def _motif_game(conn):
+    game_id = _insert_game(conn, [move for move, _, _ in MOTIF_PLIES], source_game_id="motif001")
+    for move, best, reply in MOTIF_PLIES:
+        board = _chess.Board(move["fen_before"])
+        for position, line in ((board, best), (_after(board, move["uci"]), reply)):
+            if line:
+                conn.execute(
+                    "INSERT OR REPLACE INTO positions (fen_key, engine_key, depth, pv_uci) VALUES (?, ?, 20, ?)",
+                    (_fen_key_of(position), "test-engine", _json.dumps([line])))
+    conn.commit()
+    return game_id
+
+
+def _after(board, uci):
+    after = board.copy()
+    after.push_uci(uci)
+    return after
+
+
+def _motif_lens(facts, settings):
+    return [
+        Candidate(ply=59, lens="tactics", category="hasty_move", details={}),
+        Candidate(ply=63, lens="endgames", category="wasted_win", details={}),
+    ]
+
+
+def _first_legal(board, line):
+    """The first move of `line` when it parses and is legal on `board`."""
+    if not line:
+        return None
+    try:
+        move = _chess.Move.from_uci(line[0])
+    except ValueError:
+        return None
+    return move if board.is_legal(move) else None
+
+
+def _expected_motifs(move, best, reply):
+    """AC-04: `missed` is `detect` of the best line's first move before the move, unless it is the move played;
+    `allowed` is `detect` of the reply line's first move after it; `[]` for an empty or illegal line."""
+    board = _chess.Board(move["fen_before"])
+    after = _after(board, move["uci"])
+    first = _first_legal(board, best)
+    missed = [] if first is None or first.uci() == move["uci"] else _motifs.detect(board, first)
+    answer = _first_legal(after, reply)
+    allowed = [] if answer is None else _motifs.detect(after, answer)
+    return {"missed": missed, "allowed": allowed}
+
+
+def test_rows_carry_motifs(conn):
+    game_id = _motif_game(conn)
+
+    _run.run_lenses(conn, game_id, _Settings(), "test-engine", lenses=[_motif_lens])
+    rows = {ply: (lens, category, details) for ply, lens, category, _, details in _rows(conn, game_id)}
+
+    # Every row kind: a move row, a game-level row and "other" rows.
+    assert {ply: (lens, category) for ply, (lens, category, _) in rows.items()} == {
+        59: ("tactics", "hasty_move"),
+        61: ("other", "other_endgame"),
+        63: ("endgames", "wasted_win"),
+        65: ("other", "other_endgame"),
+        67: ("other", "other_middlegame"),
+    }
+    for move, best, reply in MOTIF_PLIES:
+        assert rows[move["ply"]][2]["motifs"] == _expected_motifs(move, best, reply), move["ply"]
+    assert "fork" in rows[59][2]["motifs"]["missed"]
+    assert rows[61][2]["motifs"] == {"missed": ["mate"], "allowed": []}
+    assert "skewer" in rows[63][2]["motifs"]["missed"] and rows[63][2]["motifs"]["allowed"] == []
+    assert rows[65][2]["motifs"]["missed"] == []
+    assert rows[67][2]["motifs"] == {"missed": [], "allowed": []}
+
+
+def test_rows_carry_motifs_when_a_detector_raises(conn, monkeypatch):
+    from chess_detect import detectors
+
+    def broken(self, context):
+        raise RuntimeError("detector fault")
+
+    monkeypatch.setattr(detectors.ForkDetector, "detect", broken)
+    game_id = _motif_game(conn)
+
+    _run.run_lenses(conn, game_id, _Settings(), "test-engine", lenses=[_motif_lens])
+    rows = _rows(conn, game_id)
+
+    assert [ply for ply, *_ in rows] == [59, 61, 63, 65, 67]
+    for _, _, _, _, details in rows:
+        found = details["motifs"]
+        assert sorted(found) == ["allowed", "missed"], found
+        assert all(isinstance(found[name], list) for name in found), found
+    assert rows[1][4]["motifs"]["missed"] == ["mate"]
+    assert "skewer" in rows[2][4]["motifs"]["missed"]
+
+
+def test_rerun_adds_motifs_only(conn):
+    game_id = _motif_game(conn)
+    settings = _Settings()
+    _run.run_lenses(conn, game_id, settings, "test-engine", lenses=[_motif_lens])
+    # The rows as an earlier version wrote them: without `motifs`.
+    for row_id, details in conn.execute("SELECT id, details_json FROM mistakes WHERE game_id = ?",
+                                        (game_id,)).fetchall():
+        data = _json.loads(details)
+        data.pop("motifs")
+        conn.execute("UPDATE mistakes SET details_json = ? WHERE id = ?", (_json.dumps(data), row_id))
+    conn.commit()
+    before = _rows(conn, game_id)
+    assert all("motifs" not in details for *_, details in before)
+
+    _run.run_lenses(conn, game_id, settings, "test-engine", lenses=[_motif_lens])
+    after = _rows(conn, game_id)
+
+    assert [row[:4] for row in after] == [row[:4] for row in before]
+    for (*_, old), (*_, new) in zip(before, after):
+        assert {key: value for key, value in new.items() if key != "motifs"} == old
+        assert sorted(new["motifs"]) == ["allowed", "missed"]

@@ -13,7 +13,7 @@ import sqlite3
 from typing import Callable, Iterable
 
 from chess_coach import repertoire, winpct
-from chess_coach.lenses import dictionary
+from chess_coach.lenses import dictionary, motifs
 from chess_coach.lenses.base import Candidate
 from chess_coach.lenses.facts import GameFacts, build_facts
 from chess_coach.settings import Settings
@@ -76,13 +76,16 @@ def choose(facts: GameFacts, candidates: list[Candidate], settings: Settings) ->
         if game is not None:
             details.update(game.details)
             details["move_category"] = move_category
+            details["motifs"] = motifs.tags(ply)
             rows.append({"ply": ply.ply, "lens": game.lens, "category": game.category,
                          "severity": ply.quality or "game", "details": details})
         elif move is not None:
             details.update(move.details)
+            details["motifs"] = motifs.tags(ply)
             rows.append({"ply": ply.ply, "lens": move.lens, "category": move.category,
                          "severity": ply.quality, "details": details})
         elif move_category is not None:
+            details["motifs"] = motifs.tags(ply)
             rows.append({"ply": ply.ply, "lens": dictionary.CATEGORIES[move_category], "category": move_category,
                          "severity": ply.quality, "details": details})
     return rows

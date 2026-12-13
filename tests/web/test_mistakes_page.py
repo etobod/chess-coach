@@ -1060,3 +1060,241 @@ def test_fragment_has_csrf(seeded):
     token = _form_token(_train_form(root))
     assert token is not None, "no CSRF token in the fragment's Add to training form"
     assert token[1].strip(), token
+
+
+# ---------------------------------------------------------------- plan 060: tactical motifs
+#
+# API assumptions kept in one place (plan 060 fixes the parameter `motif=<set>:<key>`, the markers
+# `data-motifs`, `data-motif-row="<set>:<key>"`, `data-clear-motif` and `data-motif="<set>:<key>"`, and the
+# catalogue keys `motif.<key>`, `motif.set.<set>` and `mistakes.motifs.*`; not the rest of the markup):
+# - a motif row holds the categories' `data-cost` and `data-row-errors` elements, one <a> (its link, the
+#   current one with `aria-current="true"`) and one element whose `style` sets its bar's `width` in percent;
+# - the tags of a row are written into its `details_json` here, as the lenses write them.
+
+MOTIF_KEYS = ("mate", "doubleCheck", "discoveredAttack", "fork", "pin", "skewer", "trappedPiece", "hangingPiece",
+              "capturingDefender")
+WIDTH = re.compile(r"width:\s*([\d.]+)%")
+
+
+def _set_motifs(data_dir, key, missed=(), allowed=()):
+    rows = _sql(data_dir, "SELECT id, details_json FROM mistakes WHERE game_id = ? AND ply = ?", key)
+    assert rows, key
+    for row_id, details in rows:
+        data = json.loads(details or "{}")
+        data["motifs"] = {"missed": list(missed), "allowed": list(allowed)}
+        _sql(data_dir, "UPDATE mistakes SET details_json = ? WHERE id = ?", (json.dumps(data), row_id), commit=True)
+
+
+def _clear_motifs(data_dir):
+    for key in _sql(data_dir, "SELECT DISTINCT game_id, ply FROM mistakes"):
+        _set_motifs(data_dir, tuple(key))
+
+
+def _tagged_three(data_dir):
+    """Three listed rows: A missed fork (drop 30), B missed pin and fork (20), C allowed fork (40)."""
+    _settings(mistakes__page_size=WIDE_PAGE, ui__language="en")
+    keys = _ordered(data_dir, "1 = 1")
+    assert len(keys) >= 3, keys
+    a, b, c = keys[:3]
+    _clear_motifs(data_dir)
+    for key, drop in ((a, 30.0), (b, 20.0), (c, 40.0)):
+        _sql(data_dir, "UPDATE moves SET win_drop = ? WHERE game_id = ? AND ply = ?", (drop, *key), commit=True)
+    _set_motifs(data_dir, a, missed=["fork"])
+    _set_motifs(data_dir, b, missed=["pin", "fork"])
+    _set_motifs(data_dir, c, allowed=["fork"])
+    return a, b, c
+
+
+def _category_of(data_dir, key):
+    return _sql(data_dir, "SELECT category FROM mistakes WHERE game_id = ? AND ply = ?", key)[0][0]
+
+
+def _motif_rows(root):
+    return [el.attrs["data-motif-row"] for el in _all(root, "data-motif-row")]
+
+
+def _motif_link(row):
+    links = [el for el in _self_and_walk(row) if el.tag == "a"]
+    assert len(links) == 1, [el.attrs for el in links]
+    return links[0]
+
+
+def _motif_chips(element):
+    return [(el.attrs["data-motif"], _text(el)) for el in _all(element, "data-motif")]
+
+
+def _set_name(catalogue, value):
+    tag_set, _, key = value.partition(":")
+    return catalogue[f"motif.set.{tag_set}"].replace("{motif}", catalogue[f"motif.{key}"])
+
+
+def test_motif_filter(seeded):
+    a, b, c = _tagged_three(seeded)
+    client = _client(seeded)
+    everything = _keys(_get(client, URL))
+
+    # Only the items whose missed tags hold a fork, in the list's order.
+    root = _get(client, f"{URL}?motif=missed:fork")
+    assert _keys(root) == [key for key in everything if key in (a, b)], _keys(root)
+    for item in _items(root):
+        assert _query(item.attrs.get("href", "")).get("motif") == ["missed:fork"], item.attrs
+
+    # ANDed with the lens and the category filters.
+    category = _category_of(seeded, a)
+    lens = dictionary.CATEGORIES[category]
+    for query in (f"lens={lens}", f"category={category}", f"lens={lens}&category={category}"):
+        without = _keys(_get(client, f"{URL}?{query}"))
+        found = _keys(_get(client, f"{URL}?{query}&motif=missed:fork"))
+        assert found == [key for key in without if key in (a, b)], (query, found, without)
+        assert a in found, (query, found)
+
+    # The clear link: the same address without the motif.
+    root = _get(client, f"{URL}?lens={lens}&category={category}&motif=missed:fork")
+    clear = [el for el in _all(root, "data-clear-motif") if el.tag == "a"]
+    assert len(clear) == 1, [el.attrs for el in clear]
+    href = clear[0].attrs.get("href", "")
+    assert urlsplit(href).path == URL, href
+    current = [row for row in _all(root, "data-motif-row") if row.attrs["data-motif-row"] == "missed:fork"]
+    assert len(current) == 1, _motif_rows(root)
+    row_query = _query(_motif_link(current[0]).attrs.get("href", ""))
+    assert _query(href) == {name: value for name, value in row_query.items() if name != "motif"}, (href, row_query)
+    assert _query(href).get("lens") == [lens] and _query(href).get("category") == [category], href
+
+    # Page links keep the motif.
+    _settings(mistakes__page_size=1)
+    paged = _get(_client(seeded), f"{URL}?motif=missed:fork")
+    links = _page_links(paged)
+    assert links, "no page link with one item per page"
+    for href in links:
+        assert _query(href).get("motif") == ["missed:fork"], href
+    second = _get(_client(seeded), f"{URL}?motif=missed:fork&page=2")
+    assert _keys(second) == [key for key in everything if key in (a, b)][1:2], _keys(second)
+
+
+def test_motif_malformed(seeded):
+    _tagged_three(seeded)
+    client = _client(seeded)
+    plain = _get(client, URL)
+
+    for value in ("fork", "missed:castle", "other:fork", "missed:", ":fork", "missed:fork:pin"):
+        root = _get(client, f"{URL}?motif={value}")
+        assert _keys(root) == _keys(plain), value
+        assert _all(root, "data-clear-motif") == [], value
+        assert not any(_row_is_current(row) for row in _all(root, "data-motif-row")), value
+
+
+def test_motif_block(seeded):
+    english = _catalogue("en")
+    a, b, c = _tagged_three(seeded)
+    client = _client(seeded)
+
+    root = _get(client, URL)
+    block = _one(root, "data-motifs")
+    games = _numbers(_text(_one(root, "data-games-base")))
+    assert len(games) == 1, _text(_one(root, "data-games-base"))
+    analysed = games[0]
+    game_count = len({a[0], b[0]})
+    # (row, errors, games, cost per game, bar width), highest cost first.
+    expected = [
+        ("missed:fork", 2, game_count, 50.0 / analysed, 100.0),
+        ("allowed:fork", 1, 1, 40.0 / analysed, 80.0),
+        ("missed:pin", 1, 1, 20.0 / analysed, 40.0),
+    ]
+    assert _motif_rows(block) == [value for value, *_ in expected], _motif_rows(block)
+    category_cost = _text(_inner(next(iter(_rows(root).values())), "data-cost"))
+    for row, (value, errors, games_, cost, width) in zip(_all(block, "data-motif-row"), expected):
+        assert _set_name(english, value) in _text(row), (value, _text(row))
+        cost_text = _text(_inner(row, "data-cost"))
+        assert _numbers(cost_text) == [pytest.approx(round(cost, 1))], (value, cost_text)
+        # The categories' minus format: the same characters around the number.
+        assert NUMBER.sub("", cost_text) == NUMBER.sub("", category_cost), (cost_text, category_cost)
+        base = _text(_inner(row, "data-row-errors"))
+        assert _matches(base, english["mistakes.categories.base"]), base
+        assert _numbers(base) == [errors, games_], (value, base)
+        widths = [float(m.group(1)) for el in _walk(row) for m in [WIDTH.search(el.attrs.get("style", ""))] if m]
+        assert widths == [pytest.approx(width, abs=0.1)], (value, widths)
+        assert not _row_is_current(row), value
+
+    # Row links keep time_class, lens and category, and set the motif.
+    category = _category_of(seeded, a)
+    lens = dictionary.CATEGORIES[category]
+    filtered = _get(client, f"{URL}?time_class=all&lens={lens}&category={category}")
+    rows = _all(_one(filtered, "data-motifs"), "data-motif-row")
+    assert rows, "no motif row with the filters"
+    for row in rows:
+        query = _query(_motif_link(row).attrs.get("href", ""))
+        assert query.get("time_class") == ["all"], query
+        assert query.get("lens") == [lens] and query.get("category") == [category], query
+        assert query.get("motif") == [row.attrs["data-motif-row"]], query
+    assert _all(filtered, "data-clear-motif") == []
+
+    # The active row.
+    active = _get(client, f"{URL}?motif=allowed:fork")
+    current = [row.attrs["data-motif-row"] for row in _all(active, "data-motif-row")
+               if _motif_link(row).attrs.get("aria-current") == "true"]
+    assert current == ["allowed:fork"], current
+
+    # No tagged item in the tab: no block.
+    _clear_motifs(seeded)
+    _set_motifs(seeded, a, missed=["fork"])
+    tabs = _tabs(_get(_client(seeded), URL))
+    others = [name for name in tabs if name not in ("all", lens)]
+    untagged = [name for name in others if a not in _keys(_get(_client(seeded), f"{URL}?lens={name}"))]
+    assert untagged, (others, a)
+    for name in untagged:
+        assert _all(_get(_client(seeded), f"{URL}?lens={name}"), "data-motifs") == [], name
+    _clear_motifs(seeded)
+    assert _all(_get(_client(seeded), URL), "data-motifs") == []
+
+
+def test_motif_panel_chips(seeded):
+    english = _catalogue("en")
+    a, b, c = _tagged_three(seeded)
+    _set_motifs(seeded, b, missed=["pin", "fork"], allowed=["fork", "mate"])
+    _set_motifs(seeded, c)
+    client = _client(seeded)
+
+    panel = _panel(_get(client, f"{URL}?item={_key_param(b)}"))
+    chips = _motif_chips(panel)
+    assert [value for value, _ in chips] == ["missed:fork", "missed:pin", "allowed:mate", "allowed:fork"], chips
+    for value, text in chips:
+        assert text == _set_name(english, value), (value, text)
+
+    assert _motif_chips(_panel(_get(client, f"{URL}?item={_key_param(c)}"))) == []
+
+
+def test_motif_texts_polish(seeded):
+    english, polish = _catalogue("en"), _catalogue("pl")
+    keys = ([f"motif.{key}" for key in MOTIF_KEYS] + ["motif.set.missed", "motif.set.allowed"]
+            + ["mistakes.motifs.title", "mistakes.motifs.note", "mistakes.motifs.clear"])
+    for key in keys:
+        assert isinstance(english.get(key), str) and english[key], key
+        assert isinstance(polish.get(key), str) and polish[key], key
+
+    a, _b, _c = _tagged_three(seeded)
+    _settings(ui__language="pl")
+    root = _get(_client(seeded), f"{URL}?motif=missed:fork&item={_key_param(a)}")
+    block = _one(root, "data-motifs")
+    headings = [_text(el) for el in _walk(block) if el.tag in ("h2", "h3")]
+    assert headings == [polish["mistakes.motifs.title"]], headings
+    assert polish["mistakes.motifs.note"] in _text(block), _text(block)
+    clear = [_text(el) for el in _all(root, "data-clear-motif")]
+    assert clear == [polish["mistakes.motifs.clear"]], clear
+    for row in _all(block, "data-motif-row"):
+        assert _set_name(polish, row.attrs["data-motif-row"]) in _text(row), _text(row)
+    assert _motif_chips(_panel(root)) == [("missed:fork", _set_name(polish, "missed:fork"))]
+
+
+def test_motifs_keep_panel_explanation(seeded):
+    _settings(ai__api_key="sk-test", ai__monthly_budget_usd=100.0)
+    rows = _sql(seeded, "SELECT e.game_id, e.ply, e.text FROM explanations e"
+                        " JOIN mistakes mk ON mk.game_id = e.game_id AND mk.ply = e.ply"
+                        " WHERE e.status = 'ok' ORDER BY e.id LIMIT 1")
+    assert rows, "the seed holds no ok explanation"
+    key, text = (rows[0][0], rows[0][1]), rows[0][2]
+
+    for missed, allowed in ((["fork"], ["mate"]), ([], []), (["pin", "skewer"], [])):
+        _set_motifs(seeded, key, missed=missed, allowed=allowed)
+        panel = _panel(_get(_client(seeded), f"{URL}?item={_key_param(key)}"))
+        assert [_text(el) for el in _all(panel, "data-explanation-text")] == [_norm(text)], (missed, _text(panel))
+        assert _all(panel, "data-explanation-status") == [], missed

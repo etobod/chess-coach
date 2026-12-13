@@ -16,6 +16,9 @@ stored `ok` coach review under its real cache key; no network is used. For the
 mistakes explorer, the first player middlegame inaccuracy gets an
 `other_middlegame` row and the first player phase-transition key moment without a
 row gets a plan note with an `ok` `aimless_plan` review (both in the fourth game).
+The hand-written row carries empty motif tags. When no row the lenses wrote has both a missed and an allowed
+motif, the first one (lowest game id, then ply) gets `missed` ["fork"] and `allowed` ["mate"] with one
+`UPDATE` of its `details_json` (`store_motifs`).
 The fifth game, played 30 days ago, is a rook ending thrown from a winning eval (`endgame_game.pgn`).
 Alice gets four drills on her flagged moves, then other moves off the best move (`DRILLS`), and every other drill
 candidate a check row under the current check key, so no drills job is queued.
@@ -223,7 +226,7 @@ def store_other_row(conn, settings) -> None:
         # The details `lenses.run.choose` writes for an "other" row.
         details = {"win_drop": found.win_drop, "phase": found.phase, "player_rating": facts.player_rating,
                    "opponent_rating": facts.opponent_rating, "best_line": found.best_line,
-                   "reply_line": found.reply_line}
+                   "reply_line": found.reply_line, "motifs": {"missed": [], "allowed": []}}
         conn.execute(
             "INSERT INTO mistakes (game_id, ply, lens, category, severity, details_json)"
             " VALUES (?, ?, 'other', 'other_middlegame', 'inaccuracy', ?)",
@@ -232,6 +235,24 @@ def store_other_row(conn, settings) -> None:
         conn.commit()
         return
     raise SystemExit("the seed has no player middlegame inaccuracy")
+
+
+def store_motifs(conn) -> None:
+    """When no mistakes row the lenses wrote has both a missed and an allowed motif tag, give the first one
+    (lowest game id, then ply) `missed` ["fork"] and `allowed` ["mate"], so the explorer shows both chips.
+    Runs right after the analysis, before the hand-written `other_middlegame` row exists."""
+    rows = conn.execute("SELECT id, details_json FROM mistakes ORDER BY game_id, ply, id").fetchall()
+    for _, details in rows:
+        tags = json.loads(details or "{}").get("motifs") or {}
+        if tags.get("missed") and tags.get("allowed"):
+            return
+    if not rows:
+        raise SystemExit("the seed has no mistakes row for the motif tags")
+    row_id, details = rows[0]
+    data = json.loads(details or "{}")
+    data["motifs"] = {"missed": ["fork"], "allowed": ["mate"]}
+    conn.execute("UPDATE mistakes SET details_json = ? WHERE id = ?", (json.dumps(data), row_id))
+    conn.commit()
 
 
 PLAN_NOTE = "I wanted to keep the queens on and attack on the kingside before Black untangles."
@@ -389,6 +410,7 @@ def seed(folder: Path) -> int:
         with Evaluator(settings, conn) as evaluator:
             for game_id in ids:
                 analysis.analyze_game(game_id, evaluator, settings, conn)
+        store_motifs(conn)
         store_explanation(conn, settings)
         record_spend(conn, settings)
         store_note(conn, settings)

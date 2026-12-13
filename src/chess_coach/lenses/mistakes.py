@@ -14,7 +14,7 @@ from typing import Any
 import chess
 
 from chess_coach import games, notes
-from chess_coach.lenses import cost, dictionary
+from chess_coach.lenses import cost, dictionary, motifs
 from chess_coach.lenses.facts import build_facts
 from chess_coach.settings import Settings
 
@@ -46,12 +46,18 @@ def _category(key: str) -> dict[str, str]:
     return {"key": key, "lens": dictionary.CATEGORIES[key]}
 
 
+def _details(details: str | None) -> dict[str, Any]:
+    """A mistakes row's details JSON as a dict; empty when it is missing or unreadable."""
+    try:
+        found = json.loads(details) if details else {}
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
 def _phase(details: str | None) -> str | None:
     """The `phase` of a mistakes row's details JSON; None when it is missing or unreadable."""
-    try:
-        return (json.loads(details) if details else {}).get("phase")
-    except (ValueError, AttributeError):
-        return None
+    return _details(details).get("phase")
 
 
 def _items(conn: sqlite3.Connection, profile_id: int, since: str | None, time_class: str | None) -> list[dict]:
@@ -79,45 +85,75 @@ def _items(conn: sqlite3.Connection, profile_id: int, since: str | None, time_cl
                 continue
             categories = []
             phase = None
+            tags = motifs.empty()
             if ply in rows:
                 category, details = rows[ply]
                 categories.append(_category(category))
                 phase = _phase(details)
+                tags = motifs.from_details(details)
             if ply in plan_plies:
                 categories.append(_category(plan_plies[ply]))
             _, san, fen, best_uci, drop, spent, quality = move if move is not None else (None,) * 7
             items.append({
                 "game_id": game_id, "ply": ply, "categories": categories, "quality": quality,
                 "san": san, "move": move_label(ply, san), "best_san": san_of(fen, best_uci),
-                "win_drop": drop, "time_spent": spent, "phase": phase,
+                "win_drop": drop, "time_spent": spent, "phase": phase, "motifs": tags,
                 "played_at": played_at, "opponent_name": opponent, "time_class": game_class, "color": color,
             })
     return items
 
 
-def _keep(items: list[dict], lens: str | None, category: str | None) -> list[dict]:
+def _keep(items: list[dict], lens: str | None, category: str | None,
+          motif: tuple[str, str] | None = None) -> list[dict]:
     if lens in LENSES:
         items = [item for item in items if any(c["lens"] == lens for c in item["categories"])]
     if category in dictionary.CATEGORIES:
         items = [item for item in items if any(c["key"] == category for c in item["categories"])]
+    if motif is not None:
+        tag_set, key = motif
+        items = [item for item in items if key in item["motifs"].get(tag_set, [])]
     return items
 
 
 def list_mistakes(conn: sqlite3.Connection, profile_id: int, settings: Settings, since: str | None,
                   time_class: str | None, lens: str | None = None, category: str | None = None,
-                  page: int = 1) -> dict[str, Any]:
+                  page: int = 1, motif: tuple[str, str] | None = None) -> dict[str, Any]:
     """One page of the window's items: `items`, `total`, the clamped `page` and `pages`."""
-    found = _keep(_items(conn, profile_id, since, time_class), lens, category)
+    found = _keep(_items(conn, profile_id, since, time_class), lens, category, motif)
     size = int(settings.get("mistakes.page_size"))
     pages = max(1, math.ceil(len(found) / size))
     page = max(1, min(page, pages))
     return {"items": found[(page - 1) * size:page * size], "total": len(found), "page": page, "pages": pages}
 
 
+def motif_summary(items: list[dict], analysed: int) -> list[dict[str, Any]]:
+    """One row per (set, motif) tagged on `items`: its `mistakes`, distinct `games`, `cost_per_game` (the
+    items' win% drops over the `analysed` games) and `share` of the largest cost; highest cost first.
+
+    An item with two tags counts in both rows, so the costs do not add up to a lens total.
+    """
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in items:
+        for tag_set in motifs.SETS:
+            for key in item.get("motifs", {}).get(tag_set, []):
+                group = groups.setdefault((tag_set, key), {"mistakes": 0, "lost": 0.0, "game_ids": set()})
+                group["mistakes"] += 1
+                group["lost"] += item.get("win_drop") or 0.0
+                group["game_ids"].add(item["game_id"])
+    rows = [{"set": tag_set, "key": key, "mistakes": group["mistakes"], "games": len(group["game_ids"]),
+             "cost_per_game": group["lost"] / analysed if analysed else 0.0}
+            for (tag_set, key), group in groups.items()]
+    top = max((row["cost_per_game"] for row in rows), default=0.0)
+    for row in rows:
+        row["share"] = row["cost_per_game"] / top if top > 0 else 0.0
+    rows.sort(key=lambda row: (-row["cost_per_game"], row["set"], row["key"]))
+    return rows
+
 
 def summary(conn: sqlite3.Connection, profile_id: int, settings: Settings, since: str | None,
-            time_class: str | None, lens: str | None = None) -> dict[str, Any]:
-    """The window's analysed `games`, the item count of each tab and the categories panel's `rows`.
+            time_class: str | None, lens: str | None = None, category: str | None = None) -> dict[str, Any]:
+    """The window's analysed `games`, the item count of each tab, the categories panel's `rows` and the
+    tactical `motifs` rows of the tab's items (`category` applied).
 
     With no lens a row is a lens (its categories summed, its games their union); with a lens, a category of
     it. Counts come from `cost.category_costs`, so they match the dashboard's; cost per game divides the win%
@@ -127,15 +163,15 @@ def summary(conn: sqlite3.Connection, profile_id: int, settings: Settings, since
     items = _items(conn, profile_id, since, time_class)
     tabs = {"all": len(items), **{key: len(_keep(items, key, None)) for key in LENSES}}
     groups: dict[str, dict[str, Any]] = {}
-    for category, found in cost.category_costs(conn, profile_id, settings, since=since,
-                                               time_class=time_class).items():
-        category_lens = dictionary.CATEGORIES.get(category)
+    for name, found in cost.category_costs(conn, profile_id, settings, since=since,
+                                           time_class=time_class).items():
+        category_lens = dictionary.CATEGORIES.get(name)
         if category_lens is None:
             continue
         if lens in LENSES:
             if category_lens != lens:
                 continue
-            key = category
+            key = name
         else:
             key = category_lens
         group = groups.setdefault(key, {"mistakes": 0, "lost": 0.0, "game_ids": set()})
@@ -148,8 +184,8 @@ def summary(conn: sqlite3.Connection, profile_id: int, settings: Settings, since
     for row in rows:
         row["share"] = row["cost_per_game"] / top if top > 0 else 0.0
     rows.sort(key=lambda row: (-row["cost_per_game"], row["key"]))
-    return {"games": games, "tabs": tabs, "rows": rows}
-
+    return {"games": games, "tabs": tabs, "rows": rows,
+            "motifs": motif_summary(_keep(items, lens, category), games)}
 
 
 def detail(conn: sqlite3.Connection, profile_id: int, settings: Settings, game_id: int,
@@ -185,9 +221,11 @@ def detail(conn: sqlite3.Connection, profile_id: int, settings: Settings, game_i
                  if entry["ply"] == ply and entry["category"] in dictionary.PLAN_CATEGORIES), None)
     categories = []
     phase = None
+    tags = motifs.empty()
     if row is not None:
         categories.append(_category(row[4]))
         phase = _phase(row[6])
+        tags = motifs.from_details(row[6])
     if plan is not None:
         categories.append(_category(plan))
     explanation = None
@@ -202,6 +240,6 @@ def detail(conn: sqlite3.Connection, profile_id: int, settings: Settings, game_i
         "last_move": [uci[:2], uci[2:4]], "arrow": arrow,
         "marker": {"square": uci[2:4], "quality": quality} if quality in dictionary.QUALITY_ORDER else None,
         "san": san, "move": move_label(ply, san), "best_san": best_san, "win_drop": drop, "time_spent": spent,
-        "phase": phase, "categories": categories, "quality": quality,
+        "phase": phase, "categories": categories, "quality": quality, "motifs": tags,
         "game_href": f"/games/{game_id}?ply={ply}", "explanation": explanation, "review": review,
     }

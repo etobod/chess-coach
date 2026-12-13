@@ -22,10 +22,13 @@ from chess_coach.lenses.facts import GameFacts
 from chess_coach.settings import Settings
 
 # Raise when the prompt, the schema or the dossier's shape changes: stored texts then count as stale.
+# `motifs` is kept out of the dossier on purpose (`_GENERIC_DETAILS`): putting it in would re-request
+# every stored explanation.
 PROMPT_VERSION = 1
 
-# Keys of a mistakes row's details the dossier gives elsewhere, or must not give (the players' ratings).
-_GENERIC_DETAILS = ("win_drop", "phase", "player_rating", "opponent_rating", "best_line", "reply_line")
+# Keys of a mistakes row's details the dossier gives elsewhere, or must not give (the players' ratings,
+# the motif tags).
+_GENERIC_DETAILS = ("win_drop", "phase", "player_rating", "opponent_rating", "best_line", "reply_line", "motifs")
 
 SYSTEM_PROMPT = """You explain one chess mistake to the player who made it.
 You get a dossier of facts from a chess engine and the mistake's category from fixed rules.

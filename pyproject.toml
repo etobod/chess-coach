@@ -26,6 +26,9 @@ dependencies = [
     # The tray icon of the desktop launcher (LGPL-3.0, installed by pip, never copied into the repository).
     # Pinned: launcher/tray.py hooks the win32 backend's _on_notify to rebuild the menu on its thread.
     "pystray>=0.19,<0.20",
+    # The tactical motif tags of mistakes (MIT, installed by pip, never copied into the repository).
+    # Pinned exactly: lenses/motifs.py uses its detector classes, which are not a documented API.
+    "chess-detect==0.2.1",
 ]
 
 [project.optional-dependencies]

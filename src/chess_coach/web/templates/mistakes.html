@@ -27,7 +27,7 @@
   {% if view.empty %}
   <p class="mx__empty" data-mistakes-empty>{{ view.empty }}</p>
   {% else %}
-  <div class="mx__body">
+  <div class="mx__body{% if view.motifs %} mx__body--motifs{% endif %}">
     <section class="mx-cats" aria-labelledby="mx-cats-title">
       <div class="mx-cats__head">
         <h2 id="mx-cats-title" class="mx-cats__title">{{ t('mistakes.categories.title') }}</h2>
@@ -50,6 +50,32 @@
       </ul>
       <p class="mx-cats__note">{{ t('mistakes.categories.note', count=view.games) }}</p>
     </section>
+
+    {% if view.motifs %}
+    <section class="mx-cats mx-motifs" data-motifs aria-labelledby="mx-motifs-title">
+      <div class="mx-cats__head">
+        <h2 id="mx-motifs-title" class="mx-cats__title">{{ t('mistakes.motifs.title') }}</h2>
+        <span class="mx-cats__unit">{{ t('mistakes.categories.cost') }}</span>
+      </div>
+      {% if view.clear_motif_href %}<a class="mx-cats__clear" href="{{ view.clear_motif_href }}" data-clear-motif>{{ t('mistakes.motifs.clear') }}</a>{% endif %}
+      <ul class="mx-cats__rows">
+        {% for row in view.motifs %}
+        <li data-motif-row="{{ row.value }}">
+          <a class="mx-cat{% if row.current %} mx-cat--current{% endif %}" href="{{ row.href }}"{% if row.current %} aria-current="true"{% endif %}>
+            <span class="mx-cat__top">
+              {% set motif_name_key = row.name_key %}{% set motif_set_key = row.set_key %}
+              <span class="mx-cat__name">{{ t(motif_set_key, motif=t(motif_name_key)) }}</span>
+              <span class="mx-cat__cost" data-cost title="{{ t('mistakes.categories.per_game') }}">{{ row.cost }}%</span>
+            </span>
+            <span class="mx-cat__bar" aria-hidden="true"><span class="mx-cat__fill mx-cat__fill--tactics" style="width: {{ row.width }}%"></span></span>
+            <span class="mx-cat__base" data-row-errors>{{ t('mistakes.categories.base', count=row.mistakes, games=row.games) }}</span>
+          </a>
+        </li>
+        {% endfor %}
+      </ul>
+      <p class="mx-cats__note">{{ t('mistakes.motifs.note') }}</p>
+    </section>
+    {% endif %}
 
     {% if view.empty_lens %}
     <p class="mx__empty mx__empty--lens" data-mistakes-empty-lens>{{ t('mistakes.empty_lens') }} <a href="{{ view.all_href }}">{{ t('mistakes.empty_lens_link') }}</a></p>

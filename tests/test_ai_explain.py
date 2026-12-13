@@ -424,3 +424,55 @@ def test_check_follows_lines_and_repertoire(data_dir):
     # A repertoire move of the lens details, its square and the piece it puts there.
     assert explain.check("Your repertoire move was Nh4, the knight on h4.", left, "en") == []
     assert any("Nh4" in p for p in explain.check("Your repertoire move was Nh4.", dossier, "en"))
+
+
+# ------------------------------------------------- plan 060: motif tags stay out of the dossier (AC-06)
+
+
+def _add_motifs(conn, game_id):
+    """Give the row motif tags, the way plan 060's lenses write them."""
+    details = json.loads(conn.execute("SELECT details_json FROM mistakes WHERE game_id = ? AND ply = ?",
+                                      (game_id, PLY)).fetchone()[0])
+    details["motifs"] = {"missed": ["fork"], "allowed": ["mate", "pin"]}
+    conn.execute("UPDATE mistakes SET details_json = ? WHERE game_id = ? AND ply = ?",
+                 (json.dumps(details), game_id, PLY))
+    conn.commit()
+
+
+def test_motifs_keep_dossier_and_hash(data_dir):
+    conn = db.connect()
+    try:
+        game_id = _insert_game(conn)
+        facts = _facts(game_id)
+        plain = explain.dossier(facts, PLY, _row(conn, game_id))
+        _add_motifs(conn, game_id)
+        tagged = explain.dossier(facts, PLY, _row(conn, game_id))
+    finally:
+        conn.close()
+
+    assert tagged == plain
+    for language in ("en", "pl"):
+        assert (explain.input_hash(tagged, explain.PROMPT_VERSION, "claude-haiku-5-5", language)
+                == explain.input_hash(plain, explain.PROMPT_VERSION, "claude-haiku-5-5", language))
+
+
+def test_motifs_keep_cached_explanation(data_dir):
+    conn = db.connect()
+    try:
+        game_id = _insert_game(conn)
+        facts = _facts(game_id)
+        settings = _settings(1)
+        first_sdk = FakeSdk(_answer(GROUNDED_EN))
+        explain.explain_one(conn, ClaudeClient(settings, sdk=first_sdk), settings, facts, _row(conn, game_id), "en")
+        assert len(first_sdk.calls) == 1
+
+        _add_motifs(conn, game_id)
+        second_sdk = FakeSdk()
+        second = explain.explain_one(
+            conn, ClaudeClient(settings, sdk=second_sdk), settings, facts, _row(conn, game_id), "en")
+
+        assert second_sdk.calls == []
+        assert _spend_rows(conn) == 1
+        assert (second["status"], second["text"]) == ("ok", GROUNDED_EN)
+    finally:
+        conn.close()

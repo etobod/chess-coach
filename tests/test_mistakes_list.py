@@ -413,3 +413,37 @@ def test_summary_empty(conn):
     plans = _summary(conn, time_class="blitz", lens="plans")
     assert _row_keys(plans) == ["aimless_plan"]
     assert _field(_summary_row(plans, "aimless_plan"), "share") == 0
+
+
+# ------------------------------------------------------------ plan 060: motif rows (AC-08)
+
+
+def _tagged(game_id, ply, win_drop, missed=(), allowed=(), categories=None):
+    return {"game_id": game_id, "ply": ply, "win_drop": win_drop,
+            "categories": categories if categories is not None else [{"key": "hasty_move", "lens": "tactics"}],
+            "motifs": {"missed": list(missed), "allowed": list(allowed)}}
+
+
+def test_motif_summary():
+    items = [
+        _tagged(1, 21, 30.0, missed=["fork", "pin"]),  # two tags: in both rows
+        _tagged(2, 23, 10.0, missed=["fork"], allowed=["mate"]),
+        _tagged(2, 25, 20.0, allowed=["mate"]),
+        _tagged(3, 27, 50.0),  # no tags: in no row
+        _tagged(3, 31, 12.5, categories=[{"key": "aimless_plan", "lens": "plans"}]),  # plan-only
+    ]
+
+    rows = mistakes.motif_summary(items, 4)
+
+    assert [(row["set"], row["key"], row["mistakes"], row["games"]) for row in rows] == [
+        ("missed", "fork", 2, 2),
+        # Equal costs: the set, then the key.
+        ("allowed", "mate", 2, 1),
+        ("missed", "pin", 1, 1),
+    ]
+    assert [row["cost_per_game"] for row in rows] == pytest.approx([10.0, 7.5, 7.5])
+    assert [row["share"] for row in rows] == pytest.approx([1.0, 0.75, 0.75])
+
+
+def test_motif_summary_without_tags():
+    assert mistakes.motif_summary([_tagged(1, 21, 30.0), _tagged(2, 23, 10.0)], 2) == []

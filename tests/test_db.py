@@ -340,3 +340,39 @@ def test_0013_drills_job_kind(tmp_path, data_dir):
         assert tuple(state) == ("drills", "queued")
     finally:
         upgraded.close()
+
+
+def _database_at_0014(tmp_path, name, analysed, queued_lenses):
+    """A database at 0014 with one game (analysed or not) and, if asked, a queued `lenses` job."""
+    path = tmp_path / f"{name}.sqlite3"
+    old = db.connect(path, migrations_dir=_migrations_until(tmp_path, 14))
+    try:
+        assert old.execute("PRAGMA user_version").fetchone()[0] == 14
+        old.execute("INSERT INTO profiles (id, source, username) VALUES (1, 'lichess', 'alice')")
+        old.execute(
+            "INSERT INTO games (profile_id, source_game_id, played_at, color, result, pgn, analyzed_at)"
+            " VALUES (1, 'g1', '2026-11-01T00:00:00Z', 'white', 'win', '', ?)",
+            ("2026-12-01T00:00:00Z" if analysed else None,))
+        old.execute("DELETE FROM jobs")
+        if queued_lenses:
+            old.execute("INSERT INTO jobs (kind, params_json, state) VALUES ('lenses', '{}', 'queued')")
+        old.commit()
+    finally:
+        old.close()
+    return path
+
+
+@pytest.mark.parametrize("name, analysed, queued_lenses, expected", [
+    ("analysed", True, False, [("queued", "{}")]),
+    ("unanalysed", False, False, []),
+    ("already_queued", True, True, [("queued", "{}")]),
+])
+def test_0015_motifs_job(tmp_path, data_dir, name, analysed, queued_lenses, expected):
+    path = _database_at_0014(tmp_path, name, analysed, queued_lenses)
+
+    upgraded = db.connect(path, migrations_dir=_migrations_until(tmp_path, 15))
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert [tuple(row) for row in _lenses_jobs(upgraded)] == expected
+    finally:
+        upgraded.close()

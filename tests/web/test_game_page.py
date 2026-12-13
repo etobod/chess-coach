@@ -1328,3 +1328,92 @@ def test_note_review_shown(data_dir):
 
     # Each status reads differently.
     assert len(set(seen.values())) == 6, seen
+
+
+# ------------------------------------------------- plan 060: motif chips on the move card (AC-06, AC-13)
+#
+# API assumptions kept in one place: the chips are elements carrying `data-motif="<set>:<key>"`, their
+# text from the catalogue keys `motif.set.<set>` and `motif.<key>`; the tags of a row are written into its
+# `details_json` here, as the lenses write them.
+
+
+def _set_row_motifs(data_dir, game_id, ply, missed=(), allowed=()):
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        rows = conn.execute("SELECT id, details_json FROM mistakes WHERE game_id = ? AND ply = ?",
+                            (game_id, ply)).fetchall()
+        assert rows, (game_id, ply)
+        for row_id, details in rows:
+            data = json.loads(details or "{}")
+            data["motifs"] = {"missed": list(missed), "allowed": list(allowed)}
+            conn.execute("UPDATE mistakes SET details_json = ? WHERE id = ?", (json.dumps(data), row_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _flagged_rows(data_dir):
+    """{game id: [ply, ...]} of the flagged player moves with a mistakes row."""
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT mk.game_id, mk.ply FROM mistakes mk"
+            " JOIN moves m ON m.game_id = mk.game_id AND m.ply = mk.ply"
+            " JOIN games g ON g.id = mk.game_id"
+            " WHERE m.quality IN ('inaccuracy', 'mistake', 'blunder') AND m.color = g.color"
+            " ORDER BY mk.game_id, mk.ply").fetchall()
+    finally:
+        conn.close()
+    found = {}
+    for game_id, ply in rows:
+        found.setdefault(game_id, []).append(ply)
+    return found
+
+
+def _chips_of(node):
+    return [(n.attrs["data-motif"], _norm(n.parts)) for n in _within(node, "data-motif")]
+
+
+def test_move_card_motifs(data_dir):
+    from chess_coach import i18n
+
+    _seed(data_dir)
+    flagged = sorted((game_id, ply) for game_id, plies in _flagged_rows(data_dir).items() for ply in plies)
+    assert len(flagged) >= 2, flagged
+    (game_id, tagged), (other_game, untagged) = flagged[:2]
+    for game, ply in flagged:
+        _set_row_motifs(data_dir, game, ply)
+    _set_row_motifs(data_dir, game_id, tagged, missed=["pin", "fork"], allowed=["fork", "mate"])
+    t = i18n.translator(Settings.load().get("ui.language"))
+
+    response = _client(data_dir).get(f"/games/{game_id}")
+
+    assert response.status_code == 200, response.status_code
+    chips = _chips_of(_move_card(response.text, tagged))
+    assert [value for value, _ in chips] == ["missed:fork", "missed:pin", "allowed:mate", "allowed:fork"], chips
+    for value, text in chips:
+        tag_set, _, key = value.partition(":")
+        assert text == t(f"motif.set.{tag_set}", motif=t(f"motif.{key}")), (value, text)
+    # Other moves of the game carry none.
+    root = _tree(response.text)
+    assert len(_within(root, "data-motif")) == len(chips), _texts(_within(root, "data-motif"))
+
+    # A flagged move whose row has no tags: no chips.
+    other = _client(data_dir).get(f"/games/{other_game}")
+    assert other.status_code == 200, other.status_code
+    assert _chips_of(_move_card(other.text, untagged)) == []
+    assert _within(_tree(other.text), "data-motif") == []
+
+
+def test_motifs_keep_card_explanation(data_dir):
+    _seed(data_dir)
+    _set(ai__api_key="sk-test", ai__monthly_budget_usd=100.0)
+    ok = _ok_explanation(data_dir)
+
+    for missed, allowed in ((["fork"], ["mate"]), ([], [])):
+        _set_row_motifs(data_dir, ok["game_id"], ok["ply"], missed=missed, allowed=allowed)
+        response = _client(data_dir).get(f"/games/{ok['game_id']}")
+        assert response.status_code == 200, response.status_code
+        card = _move_card(response.text, ok["ply"])
+        assert _texts(_within(card, "data-explanation-text")) == [_norm([ok["text"]])], (missed, _norm(card.parts))
+        assert _within(card, "data-explanation-status") == [], missed

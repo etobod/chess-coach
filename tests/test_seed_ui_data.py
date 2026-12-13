@@ -553,3 +553,43 @@ def test_seed_before_after(tmp_path, monkeypatch):
     for key in ("tactics_errors", "thrown_per_10"):
         assert rows[key].before is not None and rows[key].after is not None, rows[key]
         assert rows[key].verdict in ("better", "worse", "same"), rows[key]
+
+
+def test_seed_motifs(tmp_path, monkeypatch):
+    """Plan 060 AC-16: the seeded explorer shows a motif row, and one seeded mistake's panel shows a missed and an
+    allowed motif chip."""
+    folder = tmp_path / "ui-game"
+    result = _run(folder)
+    assert result.returncode == 0, result.stderr
+
+    monkeypatch.setenv("CHESS_COACH_DATA", str(folder))
+    from fastapi.testclient import TestClient
+
+    from chess_coach.web.app import create_app
+
+    client = TestClient(create_app(folder), base_url="http://127.0.0.1:8765")
+    page = client.get("/mistakes")
+    assert page.status_code == 200, page.status_code
+    assert re.search(r'data-motif-row="(?:missed|allowed):\w+"', page.text), "no motif row on /mistakes"
+
+    conn = sqlite3.connect(folder / "coach.sqlite3")
+    try:
+        rows = conn.execute("SELECT game_id, ply, details_json FROM mistakes ORDER BY game_id, ply").fetchall()
+    finally:
+        conn.close()
+    both = []
+    for game_id, ply, details in rows:
+        found = json.loads(details or "{}").get("motifs") or {}
+        if found.get("missed") and found.get("allowed"):
+            both.append((game_id, ply))
+    assert both, "no seeded mistake has both a missed and an allowed tag"
+
+    shown = []
+    for game_id, ply in both:
+        panel = client.get(f"/mistakes?time_class=all&item={game_id}-{ply}")
+        assert panel.status_code == 200, panel.status_code
+        selected = panel.text.split("data-selected-panel", 1)[-1]
+        chips = re.findall(r'data-motif="(missed|allowed):\w+"', selected)
+        if f"/games/{game_id}?ply={ply}" in selected and "missed" in chips and "allowed" in chips:
+            shown.append((game_id, ply))
+    assert shown, both

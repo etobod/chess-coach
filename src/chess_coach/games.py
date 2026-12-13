@@ -16,6 +16,7 @@ import chess
 from chess_coach import notes, winpct
 from chess_coach.ai import explain, review, spend
 from chess_coach.engine import tablebase
+from chess_coach.lenses import motifs
 from chess_coach.lenses.facts import GameFacts, build_facts
 from chess_coach.lenses.key_moments import key_moments
 from chess_coach.settings import Settings
@@ -359,7 +360,8 @@ def note_review(conn: sqlite3.Connection, game_id: int, ply: int, text: str,
 
 def _explanations(conn: sqlite3.Connection, game_id: int, settings: Settings, engine_key: str,
                   plies: list[dict[str, Any]], player_color: str) -> None:
-    """Add `explanation` to each badged player ply with a mistakes row: its category and the stored text or a status.
+    """Add `explanation` to each badged player ply with a mistakes row: its category and the stored text or a status;
+    and `motifs`, the chips of the row's motif tags.
 
     The status is the stored row's (`ok`, `failed_check`, `refused`), or, with none stored for the current
     hash, why not yet: `no_key`, `budget` or `pending`.
@@ -379,6 +381,7 @@ def _explanations(conn: sqlite3.Connection, game_id: int, settings: Settings, en
     why = waiting(conn, settings)
     for ply, row in rows.items():
         flagged[ply]["explanation"] = explanation(conn, settings, facts, ply, row, why)
+        flagged[ply]["motifs"] = motifs.chips(motifs.from_details(row[6]))
 
 
 def explanation(conn: sqlite3.Connection, settings: Settings, facts: GameFacts, ply: int, row: tuple,
