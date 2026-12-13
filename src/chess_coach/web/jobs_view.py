@@ -89,7 +89,7 @@ def _result(job: dict[str, Any], t: Translate) -> str:
     return t("jobs.result.setup_engine")
 
 
-def _next_step(job: dict[str, Any], t: Translate) -> str:
+def next_step(job: dict[str, Any], t: Translate) -> str:
     """The advice for a failed job, by its cause (`jobs.failure_cause`); older jobs without one get the general line."""
     cause = (job["stats"] or {}).get("cause")
     if cause not in jobs.FAILURE_CAUSES:
@@ -125,7 +125,7 @@ def _item(job: dict[str, Any], by_id: dict[int, profiles.Profile], t: Translate)
         "detail": _short(failed_text),
         "detail_full": failed_text if _short(failed_text) != failed_text else "",
         # What the player can do about a failed job, in the UI language.
-        "next_step": _next_step(job, t) if job["state"] == "failed" else "",
+        "next_step": next_step(job, t) if job["state"] == "failed" else "",
         "cancelling": bool(job.get("cancel_requested")),
         "started": started.strftime("%Y-%m-%d %H:%M") if started else "",
         "duration": _duration(job["started_at"], job["finished_at"]),

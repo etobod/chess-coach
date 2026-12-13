@@ -1069,6 +1069,7 @@ def create_app(
 
     def progress_steps(job_ids: list[int]) -> list[dict[str, Any]]:
         by_id = {p.id: p for p in _known_profiles()}
+        t = i18n.translator(Settings.load().get("ui.language"))
         steps = []
         for job in jobs.get_many(job_ids):
             profile = by_id.get(job["params"].get("profile_id"))
@@ -1079,6 +1080,8 @@ def create_app(
                 "kind": job["kind"], "account": account, "state": job["state"],
                 "done": done, "total": total,
                 "percent": 100 if finished else (round(100 * done / total) if total else 0),
+                # What the player can do about a failed step: the Jobs page's advice.
+                "advice": jobs_view.next_step(job, t) if job["state"] == "failed" else "",
             })
         return steps
 

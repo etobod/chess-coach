@@ -1102,10 +1102,24 @@ code {
 
 .step--failed .step__bar {
   --step-fill: var(--cc-blunder);
+  background: var(--cc-blunder);
+}
+
+.step--failed .step__bar::-webkit-progress-bar {
+  background: var(--cc-blunder);
 }
 
 .step--failed .step__detail {
   color: var(--cc-blunder);
+}
+
+.step__advice {
+  margin: 0;
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-regular);
+  line-height: var(--cc-lh-read);
+  color: var(--cc-text);
+  overflow-wrap: anywhere;
 }
 
 .step--cancelled .step__bar {

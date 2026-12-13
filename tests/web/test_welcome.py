@@ -1,13 +1,17 @@
 """Plan 007 M5: the first-run welcome screen (criteria K1, K2, K3)."""
 
+import html as html_module
 import json
+import re
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
-from chess_coach import db
+from chess_coach import db, i18n
+from chess_coach.engine import setup as engine_setup
 from chess_coach.settings import Settings
 from chess_coach.sources import http
 from chess_coach.web.app import create_app
@@ -434,3 +438,123 @@ def test_nick_checked(data_dir, monkeypatch):
     assert Settings.load().get("import.contact") == CONTACT
     assert _profile_jobs("sync") == [profile_id]
     assert _profile_jobs("analyze") == [profile_id]
+
+
+# ------------------------------------------------------------------ plan 072: a failed step's advice
+
+
+def _start_with_steps(data_dir, monkeypatch, language):
+    """Go through the welcome form with chess.com `alice`; the wizard holds setup_engine, sync and analyze."""
+    _mock_http(monkeypatch, _chesscom_handler)
+    monkeypatch.setattr(engine_setup, "find_engine", lambda *args, **kwargs: None)
+    settings = Settings.load()
+    settings.set("ui.language", language)
+    settings.save()
+    client = _client(data_dir)
+    saved = _submit_welcome(client, chesscom="alice", contact=CONTACT)
+    assert saved.status_code in (200,) + REDIRECTS, saved.status_code
+    assert sorted(kind for kind, _ in _jobs()) == ["analyze", "setup_engine", "sync"]
+    return client
+
+
+def _set_job(kind, state, cause=None):
+    conn = db.connect()
+    try:
+        conn.execute(
+            "UPDATE jobs SET state = ?, stats_json = ?, finished_at = datetime('now') WHERE kind = ?",
+            (state, None if cause is None else json.dumps({"cause": cause}), kind),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _steps(html):
+    """Each wizard step as (state, its HTML)."""
+    starts = [(m.start(), m.group(1)) for m in re.finditer(r'<div class="step step--(\w+)"', html)]
+    assert starts, "no wizard steps on the page"
+    ends = [start for start, _ in starts[1:]] + [html.index('class="welcome__note"')]
+    return [(state, html[start:end]) for (start, state), end in zip(starts, ends)]
+
+
+def _visible(html):
+    return " ".join(html_module.unescape(re.sub(r"<[^>]+>", " ", html)).split())
+
+
+def _jobs_links(html):
+    """The text of every link to the Jobs page."""
+    return [_text(e).strip() for e in _tree(html) if e["tag"] == "a" and e["attrs"].get("href") == "/jobs"]
+
+
+def _jobs_page_advice(client):
+    """The advice the Jobs page shows, one per failed job."""
+    page = client.get("/jobs")
+    assert page.status_code == 200, page.status_code
+    return [" ".join(html_module.unescape(text).split())
+            for text in re.findall(r'<span class="jobs__next">(.*?)</span>', page.text, re.S)]
+
+
+def _fits_template(text, language, key):
+    """`text` has the shape of the catalogue entry `key`: its fixed parts, in order, with fields between."""
+    fixed = re.split(r"\{\w+\}", i18n.catalogue(language)[key])
+    return re.fullmatch(".+?".join(re.escape(part) for part in fixed), text) is not None
+
+
+def _longest_fixed_part(language, key):
+    return max(re.split(r"\{\w+\}", i18n.catalogue(language)[key]), key=len)
+
+
+def _wizard_pages(client):
+    full = client.get("/welcome/progress")
+    fragment = client.get("/welcome/progress", headers={"HX-Request": "true"})
+    assert full.status_code == 200 and fragment.status_code == 200
+    return {"full": full.text, "fragment": fragment.text}
+
+
+ADVICE_KEYS = ["jobs.next.engine_build", "jobs.next.engine", "jobs.next.other"]
+
+
+@pytest.mark.parametrize("language", ["en", "pl"])
+@pytest.mark.parametrize("kind, cause, key", [
+    ("setup_engine", "engine_build", "jobs.next.engine_build"),
+    ("analyze", "engine", "jobs.next.engine"),
+    ("setup_engine", None, "jobs.next.other"),
+    ("analyze", None, "jobs.next.other"),
+])
+def test_failed_step_shows_the_jobs_page_advice(data_dir, monkeypatch, language, kind, cause, key):
+    client = _start_with_steps(data_dir, monkeypatch, language)
+    for other in ("setup_engine", "sync", "analyze"):
+        _set_job(other, "done")
+    _set_job(kind, "failed", cause)
+
+    advice = _jobs_page_advice(client)
+    assert len(advice) == 1, advice
+    assert _fits_template(advice[0], language, key), (advice[0], key)
+    label = i18n.t("nav.jobs", language)
+
+    for name, html in _wizard_pages(client).items():
+        steps = _steps(html)
+        assert sorted(state for state, _ in steps) == ["done", "done", "failed"], name
+        for state, step in steps:
+            if state == "failed":
+                assert advice[0] in _visible(step), (name, _visible(step))
+                assert _jobs_links(step) == [label], name
+            else:
+                assert advice[0] not in _visible(step), name
+                assert _jobs_links(step) == [], name
+
+
+@pytest.mark.parametrize("language", ["en", "pl"])
+@pytest.mark.parametrize("state", ["queued", "running", "done", "cancelled"])
+def test_step_that_did_not_fail_shows_no_advice(data_dir, monkeypatch, language, state):
+    client = _start_with_steps(data_dir, monkeypatch, language)
+    for kind in ("setup_engine", "sync", "analyze"):
+        _set_job(kind, state, "engine_build")
+
+    for name, html in _wizard_pages(client).items():
+        steps = _steps(html)
+        assert [s for s, _ in steps] == [state] * 3, name
+        for _, step in steps:
+            assert _jobs_links(step) == [], name
+            text = _visible(step)
+            assert not any(_longest_fixed_part(language, key) in text for key in ADVICE_KEYS), (name, text)

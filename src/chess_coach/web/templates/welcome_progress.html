@@ -9,6 +9,7 @@
       <span class="step__detail">{% if s.total and s.state == 'running' %}{{ s.done }} / {{ s.total }}{% else %}{% if s.state == 'queued' %}{{ t('job.state.queued') }}{% elif s.state == 'running' %}{{ t('job.state.running') }}{% elif s.state == 'done' %}{{ t('job.state.done') }}{% elif s.state == 'failed' %}{{ t('job.state.failed') }}{% else %}{{ t('job.state.cancelled') }}{% endif %}{% endif %}</span>
     </div>
     <progress class="step__bar" max="100" value="{{ s.percent }}" aria-labelledby="step-{{ loop.index }}-label"></progress>
+    {% if s.advice %}<p class="step__advice">{{ s.advice }} <a href="/jobs">{{ t('nav.jobs') }}</a></p>{% endif %}
   </div>
   {% endfor %}
   <p class="welcome__note">{{ t('welcome.progress.note') }}</p>

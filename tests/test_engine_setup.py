@@ -49,9 +49,9 @@ def _fake_zip(stem):
     return buffer.getvalue()
 
 
-def _fake_tar(stem):
+def _fake_tar(stem, gzip=False):
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w") as archive:
+    with tarfile.open(fileobj=buffer, mode="w:gz" if gzip else "w") as archive:
         readme = b"Stockfish (fake test archive)\n"
         info = tarfile.TarInfo("stockfish/README.md")
         info.size = len(readme)
@@ -64,11 +64,12 @@ def _fake_tar(stem):
     return buffer.getvalue()
 
 
-def _archives():
+def _archives(stems=ASSET_STEMS, base=DOWNLOAD_BASE):
+    """Fake release bodies by download URL; `.tar.gz` assets get gzip-packed tars."""
     archives = {}
-    for stem, ext in ASSET_STEMS:
-        body = _fake_zip(stem) if ext == ".zip" else _fake_tar(stem)
-        archives[f"{DOWNLOAD_BASE}/{stem}{ext}"] = body
+    for stem, ext in stems:
+        body = _fake_zip(stem) if ext == ".zip" else _fake_tar(stem, gzip=ext == ".tar.gz")
+        archives[f"{base}/{stem}{ext}"] = body
     return archives
 
 
@@ -248,6 +249,100 @@ def test_asset_choice():
         engine_setup.pick_asset(_assets(), "Linux", "aarch64", [])
     assert "Linux" in str(caught.value)
     assert "aarch64" in str(caught.value)
+
+
+# Plan 072: the sf_19 release, one universal build per OS and arch (`.zip` or `.tar.gz`).
+SF19_BASE = "https://github.com/official-stockfish/Stockfish/releases/download/sf_19"
+SF19_STEMS = [
+    ("stockfish-android-arm64-universal", ".tar.gz"),
+    ("stockfish-android-armv7-neon", ".tar.gz"),
+    ("stockfish-linux-arm64-universal", ".tar.gz"),
+    ("stockfish-linux-riscv64-universal", ".tar.gz"),
+    ("stockfish-linux-x86-64-universal", ".tar.gz"),
+    ("stockfish-macos-universal", ".tar.gz"),
+    ("stockfish-windows-arm64-universal", ".zip"),
+    ("stockfish-windows-x86-64-universal", ".zip"),
+]
+ALL_FLAGS = [[], ["sse4_1", "popcnt"], ["sse4_1", "popcnt", "avx2"]]
+
+SF19_CASES = [
+    ("Windows", "AMD64", "stockfish-windows-x86-64-universal.zip"),
+    ("Windows", "ARM64", "stockfish-windows-arm64-universal.zip"),
+    ("Linux", "x86_64", "stockfish-linux-x86-64-universal.tar.gz"),
+    ("Linux", "aarch64", "stockfish-linux-arm64-universal.tar.gz"),
+    ("Darwin", "x86_64", "stockfish-macos-universal.tar.gz"),
+    ("Darwin", "arm64", "stockfish-macos-universal.tar.gz"),
+]
+
+
+def _sf19_assets():
+    return _release_json(_archives(SF19_STEMS, SF19_BASE))["assets"]
+
+
+@pytest.mark.parametrize("system, machine, expected", SF19_CASES)
+@pytest.mark.parametrize("flags", ALL_FLAGS)
+def test_sf19_asset_choice(system, machine, expected, flags):
+    chosen = engine_setup.pick_asset(_sf19_assets(), system, machine, flags)
+    assert chosen["name"] == expected
+
+
+def test_sf19_unknown_machine_is_missing():
+    with pytest.raises(engine_setup.EngineAssetMissing) as caught:
+        engine_setup.pick_asset(_sf19_assets(), "Linux", "mips", [])
+    assert "Linux" in str(caught.value)
+    assert "mips" in str(caught.value)
+
+
+@pytest.mark.parametrize("system, machine, flags, legacy", [
+    ("Windows", "AMD64", ["sse4_1", "popcnt", "avx2"], "stockfish-windows-x86-64-avx2.zip"),
+    ("Windows", "AMD64", [], "stockfish-windows-x86-64.zip"),
+    ("Linux", "x86_64", ["sse4_1", "popcnt"], "stockfish-ubuntu-x86-64-sse41-popcnt.tar"),
+    ("Darwin", "arm64", [], "stockfish-macos-m1-apple-silicon.tar"),
+    ("Darwin", "x86_64", ["sse4_1", "popcnt", "avx2"], "stockfish-macos-x86-64-avx2.tar"),
+])
+def test_universal_build_wins_over_per_cpu_builds(system, machine, flags, legacy):
+    universal = {
+        "Windows": ("stockfish-windows-x86-64-universal", ".zip"),
+        "Linux": ("stockfish-linux-x86-64-universal", ".tar.gz"),
+        "Darwin": ("stockfish-macos-universal", ".tar.gz"),
+    }[system]
+    assets = _release_json(_archives(ASSET_STEMS + [universal]))["assets"]
+    # The old per-CPU build alone is still found; beside the universal one, the universal one wins.
+    legacy_only = engine_setup.pick_asset(_assets(), system, machine, flags)
+    assert legacy_only["name"] == legacy
+    chosen = engine_setup.pick_asset(assets, system, machine, flags)
+    assert chosen["name"] == universal[0] + universal[1]
+
+
+@pytest.mark.parametrize("system, machine, expected", [
+    ("Windows", "AMD64", "stockfish-windows-x86-64-universal.zip"),
+    ("Linux", "x86_64", "stockfish-linux-x86-64-universal.tar.gz"),
+    ("Darwin", "arm64", "stockfish-macos-universal.tar.gz"),
+])
+def test_install_from_sf19_release(data_dir, system, machine, expected):
+    archives = _archives(SF19_STEMS, SF19_BASE)
+    release = _release_json(archives)
+    downloaded = []
+
+    def handler(request):
+        url = str(request.url)
+        if url == RELEASE_URL:
+            return httpx.Response(200, json=release)
+        if url in archives:
+            downloaded.append(url)
+            body = archives[url]
+            return httpx.Response(200, content=body, headers={"Content-Length": str(len(body))})
+        return httpx.Response(404)
+
+    engine_setup.install_stockfish(
+        _client(handler), lambda done, total: None, system=system, machine=machine, cpu_flags=[]
+    )
+
+    assert downloaded == [f"{SF19_BASE}/{expected}"]
+    engine = _engine_dir(data_dir) / engine_setup.ENGINE_NAME
+    assert engine.read_bytes() == FAKE_BINARY
+    assert os.access(engine, os.X_OK)
+    assert [path.name for path in _files_under(_engine_dir(data_dir))] == [engine_setup.ENGINE_NAME]
 
 
 def _executable(path):

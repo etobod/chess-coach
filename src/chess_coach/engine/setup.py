@@ -26,12 +26,19 @@ from chess_coach.sources.http import HttpError, PoliteClient, RateLimited
 RELEASE_URL = "https://api.github.com/repos/official-stockfish/Stockfish/releases/latest"
 ENGINE_DIR = "engine"
 ENGINE_NAME = "stockfish.exe" if sys.platform == "win32" else "stockfish"
-ARCHIVE_TYPES = (".zip", ".tar")
+ARCHIVE_TYPES = (".zip", ".tar.gz", ".tar")
 
-# Release asset names: `stockfish-<os>-<cpu build>.<zip|tar>`.
-_OS_NAMES = {"windows": "windows", "linux": "ubuntu", "darwin": "macos"}
+# Release asset names come in two schemes:
+# - from sf_19, one build per OS and arch: `stockfish-<os>-<arch>-universal`
+#   (macOS: `stockfish-macos-universal`), packed as `.zip` or `.tar.gz`;
+# - before it, one build per CPU: `stockfish-<os>-x86-64[-avx2|-sse41-popcnt]`
+#   and `stockfish-macos-*apple-silicon`, packed as `.zip` or `.tar`, with
+#   `ubuntu` as the Linux name.
+_UNIVERSAL_OS_NAMES = {"windows": "windows", "linux": "linux", "darwin": "macos"}
+_LEGACY_OS_NAMES = {"windows": "windows", "linux": "ubuntu", "darwin": "macos"}
 _X86_MACHINES = {"amd64", "x86_64", "x64", "i686-64"}
 _ARM_MACHINES = {"arm64", "aarch64"}
+_RISCV_MACHINES = {"riscv64"}
 
 
 class EngineAssetMissing(LookupError):
@@ -71,16 +78,32 @@ def _stem(name: str) -> str | None:
     return None
 
 
+def _universal_stems(system: str, arch: str) -> list[str]:
+    """The sf_19 universal build names for the OS and (lower-case) machine."""
+    os_name = _UNIVERSAL_OS_NAMES.get(system.lower())
+    if os_name == "macos":
+        return ["stockfish-macos-universal"] if arch in _X86_MACHINES | _ARM_MACHINES else []
+    if os_name is None:
+        return []
+    if arch in _X86_MACHINES:
+        return [f"stockfish-{os_name}-x86-64-universal"]
+    if arch in _ARM_MACHINES:
+        return [f"stockfish-{os_name}-arm64-universal"]
+    if arch in _RISCV_MACHINES:
+        return [f"stockfish-{os_name}-riscv64-universal"]
+    return []
+
+
 def pick_asset(assets: Iterable[dict], system: str, machine: str, cpu_flags: Iterable[str]) -> dict:
     """The release asset for the OS (`platform.system()`), machine and CPU flags (py-cpuinfo)."""
     by_stem = {_stem(str(asset.get("name", ""))): asset for asset in assets}
     by_stem.pop(None, None)
-    os_name = _OS_NAMES.get(system.lower())
     arch = machine.lower()
     flags = set(cpu_flags)
-    wanted: list[str] = []
+    wanted = _universal_stems(system, arch)
+    os_name = _LEGACY_OS_NAMES.get(system.lower())
     if os_name == "macos" and arch in _ARM_MACHINES:
-        wanted = [stem for stem in by_stem if stem.startswith("stockfish-macos-") and stem.endswith("apple-silicon")]
+        wanted += [stem for stem in by_stem if stem.startswith("stockfish-macos-") and stem.endswith("apple-silicon")]
     elif os_name is not None and arch in _X86_MACHINES:
         base = f"stockfish-{os_name}-x86-64"
         if "avx2" in flags:
