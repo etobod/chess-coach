@@ -473,6 +473,44 @@ function start(root) {
         saveFailed()
     }
 
+    // A list whose save has not answered yet is also kept in the tab's sessionStorage: a reload can be served
+    // before an in-flight save commits, so the reloaded page takes these lists over and saves them again. Once
+    // the page starts to leave, an answer no longer drops its list: the next page's request may already have
+    // been served before that save committed.
+    const unsavedKey = `marks-unsaved:${gameId}`
+    let leaving = false
+    window.addEventListener("beforeunload", () => {
+        leaving = true
+    })
+
+    function readUnsaved() {
+        try {
+            const found = JSON.parse(window.sessionStorage.getItem(unsavedKey) || "{}")
+            return found && typeof found === "object" && !Array.isArray(found) ? found : {}
+        } catch (error) {
+            return {}
+        }
+    }
+
+    function writeUnsaved(unsaved) {
+        try {
+            if (Object.keys(unsaved).length) window.sessionStorage.setItem(unsavedKey, JSON.stringify(unsaved))
+            else window.sessionStorage.removeItem(unsavedKey)
+        } catch (error) {
+            // No sessionStorage (private mode, quota): saves still go, only a reload cannot take them over.
+        }
+    }
+
+    function answered(ply, entry) {
+        if (leaving) return
+        const unsaved = readUnsaved()
+        const kept = unsaved[String(ply)]
+        if (kept && kept.page === pageId && kept.seq === entry.seq) {
+            delete unsaved[String(ply)]
+            writeUnsaved(unsaved)
+        }
+    }
+
     function pump() {
         if (sending || waiting.size === 0) return
         const [ply, entry] = waiting.entries().next().value
@@ -480,9 +518,13 @@ function start(root) {
         sending = true
         post(ply, entry)
             .then((response) => {
+                answered(ply, entry)
                 if (response.status !== 200) return saveFailed()
                 return response.json().then((body) => checkStored(ply, body && body.marks), () => {})
-            }, saveFailed)
+            }, () => {
+                answered(ply, entry)
+                saveFailed()
+            })
             .finally(() => {
                 sending = false
                 pump()
@@ -493,10 +535,25 @@ function start(root) {
         waiting.delete(ply) // a position's latest list goes after the others still waiting
         seq += 1
         waiting.set(ply, {list, seq})
+        const unsaved = readUnsaved()
+        unsaved[String(ply)] = {list, seq, page: pageId}
+        writeUnsaved(unsaved)
         pump()
     }
 
+    // Lists an earlier page of this tab left unanswered: shown and saved again.
+    const leftOver = readUnsaved()
+    writeUnsaved({})
+    for (const [key, kept] of Object.entries(leftOver)) {
+        const ply = Number(key)
+        if (!Number.isInteger(ply) || ply < 0 || ply >= count || !kept || !Array.isArray(kept.list)) continue
+        if (kept.list.length) annotations[key] = kept.list
+        else delete annotations[key]
+        saveMarks(ply, kept.list)
+    }
+
     window.addEventListener("pagehide", () => {
+        leaving = true
         for (const [ply, entry] of waiting) post(ply, entry).catch(() => {})
         waiting.clear()
     })

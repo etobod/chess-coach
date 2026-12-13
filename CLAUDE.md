@@ -1,7 +1,7 @@
 # chess
 
 ## Commands
-- Setup: `python -m venv .venv`, then `.venv/Scripts/python -m pip install -e ".[dev]"` (Windows; `.venv/bin/python` elsewhere)
+- Setup: `python -m venv .venv`, then `.venv/Scripts/python -m pip install -e ".[dev]"`, then `.venv/Scripts/python -m playwright install chromium` (the browser for `tests/web/browser/`) (Windows; `.venv/bin/python` elsewhere)
 - Tests: `.venv/Scripts/python -m pytest -q`
 - Fast tests: `.venv/Scripts/python -m pytest -q --ignore=tests/web`
 

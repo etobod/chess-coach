@@ -32,7 +32,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+# playwright: the browser tests of tests/web/browser/ (Apache-2.0, installed by pip;
+# its browser is kept in Playwright's own cache outside the repository).
+dev = ["pytest", "playwright"]
 
 [project.scripts]
 coach = "chess_coach.cli:app"
