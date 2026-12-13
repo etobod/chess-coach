@@ -3,10 +3,14 @@
 The backup holds a snapshot of the database taken with SQLite's backup API, the settings without any
 secret, the repertoire files and a manifest; never the engine, the logs, the session key or the instance
 files. D-04: a file the player may share holds no secret.
+
+A backup and a reset hold one file lock in the data folder, `data.lock`, so they exclude each other across
+processes too: a `coach backup` on the command line and a reset on the site never run at once (plan 058).
 """
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import dataclasses
 import datetime as dt
@@ -15,12 +19,13 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import chess_coach
-from chess_coach import db, paths, repertoire
+from chess_coach import db, instance, paths, repertoire
 from chess_coach.launcher import autostart
 from chess_coach.settings import BAD_SUFFIX, Settings
 
@@ -37,14 +42,42 @@ DOWNLOAD_PREFIX = "download-"
 # of leftovers (the next download's and the reset's) never deletes one of them.
 _in_use: set[str] = set()
 _in_use_lock = threading.Lock()
-# Held by a backup while it reads the data and by a reset while it deletes it: a backup is never a mix of
-# the data before a reset and after it.
-_data_lock = threading.Lock()
+# The names `release` has let go of, taken off `_in_use` by the next block that holds `_in_use_lock`. `release`
+# may run as a garbage-collection finalizer on any thread, even one holding `_in_use_lock`, so it never takes the
+# lock; a deque's append and popleft are thread-safe.
+_released: collections.deque[str] = collections.deque()
+# The file locked by a backup while it reads the data and by a reset while it deletes it, in this process or
+# another one (the command line and the site): a backup is never a mix of the data before a reset and after it.
+DATA_LOCK = "data.lock"
+
+
+@contextlib.contextmanager
+def _data_lock() -> Iterator[None]:
+    """Hold the data lock `<data>/data.lock`; wait up to `app.data_lock_seconds`, then raise `TimeoutError`.
+    A new handle on each use, so two threads of one process exclude each other as two processes do."""
+    wait = float(Settings.load().get("app.data_lock_seconds"))
+    folder = paths.data_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / DATA_LOCK
+    handle = open(path, "a+b")
+    try:
+        deadline = time.monotonic() + wait
+        while not instance.try_lock(handle):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"{path} was held for {wait:g} s")
+            time.sleep(instance.LOCK_POLL_SECONDS)
+        try:
+            yield
+        finally:
+            instance.unlock(handle)
+    finally:
+        handle.close()
 
 
 def _claim(prefix: str, suffix: str) -> Path:
     """A new empty temporary file in the data folder, marked in use until `release`."""
     with _in_use_lock:
+        _drain()
         fd, name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=paths.data_dir())
         os.close(fd)
         path = Path(name)
@@ -53,11 +86,21 @@ def _claim(prefix: str, suffix: str) -> Path:
 
 
 def release(path: Path) -> None:
-    """Delete a file made by `_claim` or `start_download` and take it off the files in use."""
+    """Delete a file made by `_claim` or `start_download` and take it off the files in use. Takes no lock, so it
+    is safe as a finalizer on any thread: the name leaves `_in_use` at the next `_drain`."""
     with contextlib.suppress(OSError):
         Path(path).unlink()
-    with _in_use_lock:
-        _in_use.discard(Path(path).name)
+    _released.append(Path(path).name)
+
+
+def _drain() -> None:
+    """Take the names `release` let go of off `_in_use`. Called with `_in_use_lock` held, before `_in_use` is read."""
+    while True:
+        try:
+            name = _released.popleft()
+        except IndexError:
+            return
+        _in_use.discard(name)
 
 
 def _in_use_now(path: Path) -> bool:
@@ -65,12 +108,18 @@ def _in_use_now(path: Path) -> bool:
     return any(path.name.startswith(name) for name in _in_use)
 
 
+def _download_files(folder: Path) -> list[Path]:
+    """The download zips in `folder` and the temporary zips a backup writes before moving one into place."""
+    return [*folder.glob(f"{DOWNLOAD_PREFIX}*.zip"), *folder.glob(f"{DOWNLOAD_PREFIX}*.zip.*.tmp")]
+
+
 def start_download() -> Path:
     """A new temporary file for a backup download, in use until `release`. A process stopped while sending
     leaves its file behind, so the download files no backup is using are deleted first."""
     path = _claim(DOWNLOAD_PREFIX, ".zip")
     with _in_use_lock:
-        stale = [old for old in paths.data_dir().glob(f"{DOWNLOAD_PREFIX}*.zip") if not _in_use_now(old)]
+        _drain()
+        stale = [old for old in _download_files(paths.data_dir()) if not _in_use_now(old)]
     for old in stale:
         with contextlib.suppress(OSError):
             old.unlink()
@@ -85,9 +134,12 @@ def _remove(path: Path) -> None:
 
 def write_backup(target: Path) -> dict[str, Any]:
     """Write the backup zip to `target` and return its manifest. A temporary copy of the database is made in the
-    data folder and always deleted; a failed backup leaves no partial zip either. A reset in this process waits
-    until the backup is written."""
-    with _data_lock:
+    data folder and always deleted. The zip is written to a temporary file beside `target` and moved onto it only
+    when complete: a failed backup leaves no partial zip and a file already at `target` unchanged.
+    The whole backup holds the data lock `data.lock`, shared across processes: a reset, in this process or another
+    one, waits until the backup is written, and the snapshot exists only while the lock is held. Raises
+    `TimeoutError` (an `OSError`) when the lock stays held longer than `app.data_lock_seconds`."""
+    with _data_lock():
         return _write_backup(Path(target))
 
 
@@ -105,8 +157,14 @@ def _write_backup(target: Path) -> dict[str, Any]:
             "created_at": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
         }
         settings = Settings.load().as_dict(public=True)
+        # The zip is written beside the target and moved onto it only when complete, so a failed backup never
+        # touches a file already at the target. Its name starts with the target's, so a claimed download's
+        # temporary zip counts as in use too.
+        fd, name = tempfile.mkstemp(dir=target.parent, prefix=f"{target.name}.", suffix=".tmp")
+        os.close(fd)
+        partial = Path(name)
         try:
-            with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 archive.write(snapshot, db.DB_FILE)
                 archive.writestr(SETTINGS_ENTRY, json.dumps(settings, indent=2, sort_keys=True) + "\n")
                 archive.writestr(MANIFEST, json.dumps(manifest, indent=2) + "\n")
@@ -114,9 +172,10 @@ def _write_backup(target: Path) -> dict[str, Any]:
                     stored = repertoire.path(color)
                     if stored.is_file():
                         archive.write(stored, f"{repertoire.FOLDER}/{color}.pgn")
+            os.replace(partial, target)
         except BaseException:
             with contextlib.suppress(OSError):
-                target.unlink()
+                partial.unlink()
             raise
         return manifest
     finally:
@@ -132,7 +191,8 @@ ACTIVE_JOB_STATES = ("queued", "running")
 
 
 class ResetRefused(Exception):
-    """A reset asked for while a job is queued or running; `reason` is `jobs`."""
+    """A reset refused: `reason` is `jobs` (a job is queued or running) or `busy` (a backup or another reset
+    held the data lock longer than `app.data_lock_seconds`)."""
 
     def __init__(self, reason: str = "jobs"):
         super().__init__(f"reset refused: {reason}")
@@ -180,11 +240,18 @@ def reset_all() -> ResetLeft:
     The database file and its schema stay, so connections opened before keep working; the downloaded engine,
     the logs, the session key and the instance files are not touched.
     Refused with `ResetRefused` while a job is queued or running: the check and the deletion are one
-    `BEGIN IMMEDIATE` transaction. A backup in this process being written is waited for; the files a backup
-    is sending right now are left to it.
+    `BEGIN IMMEDIATE` transaction. The reset holds the data lock `data.lock`, shared across processes, from before
+    that transaction to the end of its sweep: a backup being written, in this process or another one, is waited
+    for, and its snapshot is never deleted under it; the files a backup is sending right now are left to it.
+    Refused with `ResetRefused("busy")`, changing nothing, when the lock stays held longer than
+    `app.data_lock_seconds`. `data.lock` itself is never deleted.
     Returns `ResetLeft`: the names of the files that could not be deleted, and whether the start-at-login entry
     could not be removed."""
-    with _data_lock:
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(_data_lock())
+        except TimeoutError as error:
+            raise ResetRefused("busy") from error
         with contextlib.closing(db.connect()) as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -219,7 +286,8 @@ def reset_all() -> ResetLeft:
             *(repertoire.path(color) for color in repertoire.COLORS),
         ]
         with _in_use_lock:
-            leftovers += [path for path in [*folder.glob(f"{DOWNLOAD_PREFIX}*.zip"),
+            _drain()
+            leftovers += [path for path in [*_download_files(folder),
                                             *folder.glob(f"{_TEMP_PREFIX}*{_TEMP_SUFFIX}*")]
                           if not _in_use_now(path)]
         failed = []

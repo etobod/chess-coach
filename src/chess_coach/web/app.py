@@ -637,8 +637,9 @@ def create_app(
     def reset_page(request: Request, error: str | None = None, status_code: int = 200,
                    left: list[str] | None = None, autostart_left: bool = False) -> HTMLResponse:
         """The confirmation page of the reset; `error` is `confirm` (box not ticked), `jobs` (a job queued
-        or running) or `left` (the data is deleted, but the files in `left` could not be, or the start-at-login
-        entry could not be removed when `autostart_left`)."""
+        or running), `busy` (the reset waited too long for a backup or another reset), `backup_busy` (the same
+        for a backup download) or `left` (the data is deleted, but the files in `left` could not be, or the
+        start-at-login entry could not be removed when `autostart_left`)."""
         response = page(request, "settings_reset.html", "settings",
                         reset={"error": error, "left": left or [], "autostart_left": autostart_left})
         response.status_code = status_code
@@ -657,8 +658,9 @@ def create_app(
         try:
             # Deleting every row may wait on a job's write lock: off the event loop.
             left = await run_in_threadpool(backup.reset_all)
-        except backup.ResetRefused:
-            return reset_page(request, "jobs", 409)
+        except backup.ResetRefused as refused:
+            # `busy`: a backup or another reset held the data lock past `app.data_lock_seconds`.
+            return reset_page(request, "busy" if refused.reason == "busy" else "jobs", 409)
         if left:
             return reset_page(request, "left", left=left.files, autostart_left=left.autostart)
         return RedirectResponse("/", status_code=303)
@@ -781,7 +783,8 @@ def create_app(
 
         def __init__(self, path: Path, **kwargs: Any) -> None:
             super().__init__(path, **kwargs)
-            # Release runs once: at the end of sending, or when a response never sent is collected.
+            # Release runs once: at the end of sending, or when a response never sent is collected. The
+            # collection may run on any thread, even one holding a backup lock: safe, `release` takes no lock.
             self._release = weakref.finalize(self, backup.release, Path(path))
 
         async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
@@ -797,6 +800,11 @@ def create_app(
             # Copying the database and zipping it may take a while: off the event loop. A request cancelled
             # meanwhile releases the file, so the next download or a reset deletes it.
             await run_in_threadpool(backup.write_backup, target)
+        except TimeoutError:
+            # A reset or another backup held the data lock past `app.data_lock_seconds`: the reset page shows
+            # why, beside its backup button.
+            backup.release(target)
+            return reset_page(request, "backup_busy", 409)
         except BaseException:
             backup.release(target)
             raise

@@ -35,7 +35,8 @@
         <span class="field__label">{{ t('settings.reset.backup.label') }}</span>
         <span class="field__help" id="reset-backup-help">{{ t('settings.reset.backup.help') }}</span>
       </div>
-      <button type="submit" class="button button--outline data-row__button" aria-describedby="reset-backup-help">{{ t('settings.reset.backup.button') }}</button>
+      <button type="submit" class="button button--outline data-row__button" aria-describedby="reset-backup-help{% if reset.error == "backup_busy" %} reset-backup-error{% endif %}">{{ t('settings.reset.backup.button') }}</button>
+      {% if reset.error == "backup_busy" %}<p class="field__error" id="reset-backup-error" role="alert">{{ t('settings.reset.busy.error') }}</p>{% endif %}
     </form>
 
     <form class="reset__panel reset__confirm" method="post" action="/settings/reset">
@@ -46,6 +47,7 @@
       </label>
       {% if reset.error == "confirm" %}<p class="field__error" id="reset-confirm-error" role="alert">{{ t('settings.reset.confirm.error') }}</p>{% endif %}
       {% if reset.error == "jobs" %}<p class="field__error" role="alert">{{ t('settings.reset.jobs.error') }} <a class="reset__link" href="/jobs">{{ t('settings.reset.jobs.link') }}</a></p>{% endif %}
+      {% if reset.error == "busy" %}<p class="field__error" role="alert">{{ t('settings.reset.busy.error') }}</p>{% endif %}
       {% if reset.error == "left" %}<p class="field__error" role="alert">{% if reset.left %}{{ t('settings.reset.left.error', files=reset.left|join(', ')) }}{% endif %}{% if reset.left and reset.autostart_left %} {% endif %}{% if reset.autostart_left %}{{ t('settings.reset.left.autostart') }}{% endif %}</p>{% endif %}
       <div class="reset__actions">
         <a class="button button--ghost" href="/settings">{{ t('settings.reset.cancel') }}</a>

@@ -435,6 +435,10 @@ FIELDS: list[Field] = [
           label="settings.app.instance_timeout_seconds", minimum=0.1, maximum=10),
     Field(key="app.start_lock_seconds", type="int", default=30, group="app",
           label="settings.app.start_lock_seconds", minimum=1, maximum=300),
+    # How long a backup or a reset waits for the other one to finish, also one run in another process
+    # (the data lock `data.lock` in the data folder, plan 058).
+    Field(key="app.data_lock_seconds", type="int", default=60, group="app",
+          label="settings.app.data_lock_seconds", minimum=1, maximum=600),
 ]
 
 

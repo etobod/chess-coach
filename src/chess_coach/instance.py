@@ -101,7 +101,7 @@ def alive(record: dict | None, timeout: float) -> bool:
         return False
 
 
-def _try_lock(handle) -> bool:
+def try_lock(handle) -> bool:
     try:
         if sys.platform == "win32":
             import msvcrt
@@ -117,7 +117,7 @@ def _try_lock(handle) -> bool:
     return True
 
 
-def _unlock(handle) -> None:
+def unlock(handle) -> None:
     with contextlib.suppress(OSError):
         if sys.platform == "win32":
             import msvcrt
@@ -142,13 +142,13 @@ def start_lock(data_dir: Path, wait_seconds: float | None = None) -> Iterator[No
     handle = open(folder / LOCK_NAME, "a+b")
     try:
         deadline = time.monotonic() + wait_seconds
-        while not _try_lock(handle):
+        while not try_lock(handle):
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"another launcher held {folder / LOCK_NAME} for {wait_seconds:g} s")
             time.sleep(LOCK_POLL_SECONDS)
         try:
             yield
         finally:
-            _unlock(handle)
+            unlock(handle)
     finally:
         handle.close()

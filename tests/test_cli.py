@@ -211,3 +211,22 @@ def test_export_command_errors(data_dir, tmp_path):
     assert unknown_profile.exit_code == 1
     assert unknown_profile.output.strip().startswith("error:")
     assert not target.exists()
+
+
+# ------------------------------------------- plan 058 M3: the data lock held by another process (AC-04)
+
+
+def test_backup_command_busy(data_dir, tmp_path, other_process_lock):
+    _account("lichess", "alice", "blunder_game.pgn")
+    settings = Settings.load()
+    settings.set("app.data_lock_seconds", 1)
+    settings.save()
+    other_process_lock(data_dir)
+    target = tmp_path / "busy.zip"
+
+    result = runner.invoke(app, ["backup", "--out", str(target)])
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert [line for line in result.output.splitlines() if line.startswith("error: ")], result.output
+    assert not target.exists()

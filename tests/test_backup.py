@@ -1,4 +1,5 @@
-"""Plan 054 M2, M3: the backup zip and the reset of all local data (AC-01 to AC-05, AC-22, AC-26, AC-28, AC-31)."""
+"""Plan 054 M2, M3: the backup zip and the reset of all local data (AC-01 to AC-05, AC-22, AC-26, AC-28, AC-31).
+Plan 058: a failed backup keeps the target, a lock-free release, one data lock across processes (AC-01 to AC-04)."""
 
 import contextlib
 import datetime as dt
@@ -9,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -72,7 +74,9 @@ def _all_tables(conn):
 
 
 def _files(folder):
-    return sorted(str(path.relative_to(folder)).replace("\\", "/") for path in folder.rglob("*") if path.is_file())
+    # `data.lock` is the permanent data lock a backup and a reset take (plan 058), not a temporary file.
+    return sorted(str(path.relative_to(folder)).replace("\\", "/") for path in folder.rglob("*")
+                  if path.is_file() and path.name != backup.DATA_LOCK)
 
 
 def _digests(folder):
@@ -412,8 +416,10 @@ def test_backup_during_reset_is_all_or_nothing(data, tmp_path, monkeypatch, paus
         return real_unlink(self, *args, **kwargs)
 
     def load(cls, *args, **kwargs):
-        # The backup has copied the database and is about to read the settings.
-        if paused == "backup" and threading.current_thread().name == "backup":
+        # The backup has copied the database and is about to read the settings. Only the read made while the
+        # backup holds the data lock: the lock's own read of its wait comes before the lock (plan 058).
+        if (paused == "backup" and threading.current_thread().name == "backup"
+                and sys._getframe(1).f_code.co_name == "_write_backup"):
             pause_once()
         return real_load(cls, *args, **kwargs)
 
@@ -446,3 +452,158 @@ def test_backup_during_reset_is_all_or_nothing(data, tmp_path, monkeypatch, paus
     all_old = (games > 0, settings, repertoires) == (True, old_settings, ["repertoire/white.pgn"])
     none_old = (games, settings, repertoires) == (0, default_settings, [])
     assert all_old or none_old, (games, settings == old_settings, settings == default_settings, repertoires)
+
+
+# ------------------------------------------------------------ plan 058 AC-01
+
+
+def test_failed_backup_keeps_file_at_target(data, tmp_path, monkeypatch):
+    folder = tmp_path / "out"
+    folder.mkdir()
+    target = folder / "weekly.zip"
+    old = b"last week's good backup"
+    target.write_bytes(old)
+
+    def full_disk(self, *args, **kwargs):
+        raise OSError("disk full 4711")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(zipfile.ZipFile, "writestr", full_disk)
+        with pytest.raises(OSError, match="disk full 4711"):
+            backup.write_backup(target)
+
+    assert target.read_bytes() == old
+    assert [path.name for path in folder.iterdir()] == ["weekly.zip"]
+
+    backup.write_backup(target)
+
+    assert [path.name for path in folder.iterdir()] == ["weekly.zip"]
+    assert target.read_bytes() != old
+    with zipfile.ZipFile(target) as archive:
+        assert sorted(archive.namelist()) == ["coach.sqlite3", "manifest.json", "repertoire/white.pgn",
+                                              "settings.json"]
+
+
+# ------------------------------------------------------------ plan 058 AC-02
+
+
+def _run_holding_in_use_lock(call):
+    """Run `call` in a worker thread that holds `_in_use_lock`; fail, never hang, when it does not finish."""
+    def run():
+        with backup._in_use_lock:
+            call()
+
+    thread = threading.Thread(target=run, name="holds-in-use-lock", daemon=True)
+    thread.start()
+    thread.join(timeout=10)
+    assert not thread.is_alive(), "the call waited on the lock its own thread holds"
+
+
+def test_release_in_thread_holding_in_use_lock(data_dir, monkeypatch):
+    data_dir.mkdir(parents=True)
+    # A lock of this test's own, so a release that hangs leaves the module's lock free for the next tests.
+    monkeypatch.setattr(backup, "_in_use_lock", threading.Lock())
+    path = backup.start_download()
+    assert path.is_file()
+
+    _run_holding_in_use_lock(lambda: backup.release(path))
+
+    assert not path.exists()
+    path.write_bytes(b"a file left with the released name")
+    later = backup.start_download()
+    assert not path.exists(), "the next sweep still counts the released file as in use"
+    backup.release(later)
+
+
+# ------------------------------------------------------------ plan 058 AC-03
+
+
+def _start(name, call, outcome):
+    def run():
+        try:
+            outcome[name] = ("done", call())
+        except Exception as error:  # reported by the assertions of the test
+            outcome[name] = ("error", error)
+
+    thread = threading.Thread(target=run, name=name, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_reset_waits_for_data_lock_of_other_process(data, other_process_lock):
+    snapshot = data / "backup-otherprocess.sqlite3"
+    holder = other_process_lock(data, snapshot.name)
+    assert snapshot.is_file()
+    outcome = {}
+
+    thread = _start("reset", backup.reset_all, outcome)
+    thread.join(timeout=2)
+
+    assert thread.is_alive(), f"the reset did not wait for the other process: {outcome}"
+    with contextlib.closing(db.connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM games").fetchone()[0] > 0
+    assert (data / "settings.json").is_file()
+    assert repertoire.path("white").is_file()
+    assert snapshot.read_bytes() == b"the snapshot of another process"
+
+    holder.release()
+    thread.join(timeout=60)
+
+    assert not thread.is_alive(), "the reset did not finish once the lock was let go"
+    assert outcome["reset"][0] == "done", outcome
+    with contextlib.closing(db.connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 0
+    assert not (data / "settings.json").exists()
+    assert not repertoire.path("white").exists()
+
+
+def test_backup_waits_for_data_lock_of_other_process(data, tmp_path, other_process_lock):
+    holder = other_process_lock(data)
+    target = tmp_path / "backup.zip"
+    outcome = {}
+
+    thread = _start("backup", lambda: backup.write_backup(target), outcome)
+    thread.join(timeout=2)
+
+    assert thread.is_alive(), f"the backup did not wait for the other process: {outcome}"
+    assert not target.exists()
+    assert list(data.glob("backup-*.sqlite3*")) == []
+    # Data changed while the other process holds the lock: a backup that read nothing yet holds it.
+    with contextlib.closing(db.connect()) as conn:
+        conn.execute("INSERT INTO profiles (source, username) VALUES ('chesscom', 'written-while-held')")
+        conn.commit()
+    settings = Settings.load()
+    settings.set("import.contact", "later@example.com")
+    settings.save()
+
+    holder.release()
+    thread.join(timeout=60)
+
+    assert not thread.is_alive(), "the backup did not finish once the lock was let go"
+    assert outcome["backup"][0] == "done", outcome
+    copy = _snapshot_db(target, tmp_path)
+    with contextlib.closing(sqlite3.connect(copy)) as restored:
+        assert restored.execute(
+            "SELECT COUNT(*) FROM profiles WHERE username = 'written-while-held'").fetchone()[0] == 1
+    with zipfile.ZipFile(target) as archive:
+        assert json.loads(archive.read("settings.json"))["import.contact"] == "later@example.com"
+
+
+# ------------------------------------------------------------ plan 058 AC-04
+
+
+def test_reset_refused_busy_when_data_lock_held_too_long(data, other_process_lock):
+    _add_black_repertoire(data)
+    settings = Settings.load()
+    settings.set("app.data_lock_seconds", 1)
+    settings.save()
+    other_process_lock(data)
+    before = _state(data)
+    started = time.monotonic()
+
+    with pytest.raises(backup.ResetRefused) as refused:
+        backup.reset_all()
+
+    assert refused.value.reason == "busy"
+    assert 0.9 <= time.monotonic() - started < 30
+    assert _state(data) == before

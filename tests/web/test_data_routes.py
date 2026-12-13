@@ -1,4 +1,5 @@
-"""Plan 054 M5, M6: the backup and export downloads and the reset page (AC-13 to AC-18, AC-23 to AC-25, AC-27, AC-29, AC-30, AC-32)."""
+"""Plan 054 M5, M6: the backup and export downloads and the reset page (AC-13 to AC-18, AC-23 to AC-25, AC-27, AC-29, AC-30, AC-32).
+Plan 058: a dropped download released on a thread holding the lock, the "busy" answers (AC-02, AC-04)."""
 
 import asyncio
 import datetime as dt
@@ -104,7 +105,8 @@ def _account(source, username, current=True):
 
 
 def _files(folder):
-    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
+    # `data.lock` is the permanent data lock a backup and a reset take (plan 058), not a temporary file.
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file() and p.name != backup.DATA_LOCK)
 
 
 def _count(table):
@@ -521,3 +523,104 @@ def test_cancelled_backup_download_leaves_no_zip_for_reset(data_dir, monkeypatch
 
     assert list(data_dir.glob("download-*.zip")) == []
     assert left.files == []
+
+
+# ------------------------------------------------------------ plan 058 AC-02
+
+
+def test_dropped_download_collected_in_thread_holding_in_use_lock(data_dir, monkeypatch):
+    _account("lichess", "alice")
+    endpoint = _backup_endpoint(create_app(data_dir))
+    # A lock of this test's own, so a release that hangs leaves the module's lock free for the next tests.
+    monkeypatch.setattr(backup, "_in_use_lock", threading.Lock())
+
+    for sweep in ("start_download", "reset_all"):
+        responses = [asyncio.run(endpoint(_request()))]
+        path = Path(responses[0].path)
+        assert path.is_file(), sweep
+
+        def drop_and_collect():
+            responses.clear()
+            gc.collect()
+
+        thread = threading.Thread(target=lambda: _holding_in_use_lock(drop_and_collect), daemon=True)
+        thread.start()
+        thread.join(timeout=10)
+
+        assert not thread.is_alive(), f"{sweep}: collecting the response waited on the lock its thread holds"
+        assert not path.exists(), sweep
+        path.write_bytes(b"a file left with the released name")
+        if sweep == "start_download":
+            later = backup.start_download()
+            assert not path.exists(), "the next download's sweep still counts the released file as in use"
+            backup.release(later)
+        else:
+            left = backup.reset_all()
+            assert not path.exists(), "the reset's sweep still counts the released file as in use"
+            assert left.files == []
+
+
+def _holding_in_use_lock(call):
+    with backup._in_use_lock:
+        call()
+
+
+# ------------------------------------------------------------ plan 058 AC-04
+
+
+class _Alerts(HTMLParser):
+    """The text of every `role="alert"` paragraph with the action of the form it stands in."""
+
+    def __init__(self):
+        super().__init__()
+        self.form = None
+        self.current = None
+        self.alerts = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "form":
+            self.form = attrs.get("action")
+        elif tag == "p" and attrs.get("role") == "alert":
+            self.current = []
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.form = None
+        elif tag == "p" and self.current is not None:
+            self.alerts.append((self.form, " ".join("".join(self.current).split())))
+            self.current = None
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current.append(data)
+
+
+def _alerts(html):
+    parser = _Alerts()
+    parser.feed(html)
+    parser.close()
+    return parser.alerts
+
+
+@pytest.mark.parametrize("language", ["en", "pl"])
+def test_reset_and_backup_busy_when_data_lock_held_too_long(data_dir, other_process_lock, language):
+    _account("lichess", "alice")
+    settings = Settings.load()
+    settings.set("ui.language", language)
+    settings.set("app.data_lock_seconds", 1)
+    settings.save()
+    client = TestClient(create_app(data_dir), base_url=BASE_URL, raise_server_exceptions=False)
+    token = _token(client)
+    busy = t("settings.reset.busy.error", language)
+    other_process_lock(data_dir)
+
+    reset = _post(client, "/settings/reset", token, {"confirm": "true"})
+    download = _post(client, "/data/backup", token)
+
+    assert reset.status_code == 409
+    assert _alerts(reset.text) == [("/settings/reset", busy)]
+    assert download.status_code == 409
+    assert _alerts(download.text) == [("/data/backup", busy)]
+    assert _count("profiles") == 1 and _count("games") == 1
+    assert Settings.load().get("profiles.current") == "lichess:alice"
