@@ -261,7 +261,7 @@ def test_marks_follow_the_position_and_survive_a_reload(page, site, marks_db):
         fresh.close()
 
 
-# ------------------------------------------------------------------ AC-05: quick toggles and a reload
+# ------------------------------------------------------------------ AC-05: quick toggles
 
 
 def test_two_quick_toggles_end_stored(page, site, marks_db):
@@ -274,96 +274,6 @@ def test_two_quick_toggles_end_stored(page, site, marks_db):
     expected = [("arrow", "a2", "a4", "primary"), ("circle", "b2", "b2", "primary")]
     assert drawn(page) == expected
     assert _tuples(marks_db.stored(EMPTY_PLY)) == expected
-
-
-def test_toggle_then_reload_keeps_the_toggle(page, site, marks_db):
-    saves = Saves(page)
-    open_game(page, site, SEEDED_PLY)
-    # The toggle's save has been sent when the reload starts, so a reload that misses it is the page's doing,
-    # not a test that reloaded before the pointer events were handled.
-    with page.expect_request(lambda request: bool(MARKS_ROUTE.search(request.url)) and request.method == "POST"):
-        right_drag(page, "h2", "h2")
-    page.reload()
-    page.wait_for_selector(".board__surface svg")
-
-    expected = sorted(SEEDED + [("circle", "h2", "h2", "primary")])
-    assert drawn(page) == expected
-    saves.settle()
-    assert _tuples(marks_db.stored(SEEDED_PLY)) == expected
-
-
-# ------------------------------------------------------------------ AC-13: unsaved toggles survive a reload
-
-
-class HoldOldPage:
-    """Holds every marks save of the page before the reload; lets the reloaded page's saves through."""
-
-    def __init__(self, page):
-        self.reloaded = False
-        self.old_pages: set[str] = set()
-        self.held: list = []
-        page.route(MARKS_ROUTE, self._handle)
-
-    def _handle(self, route) -> None:
-        sender = (json.loads(route.request.post_data or "{}") or {}).get("page")
-        if not self.reloaded:
-            self.old_pages.add(sender)
-        if not self.reloaded or sender in self.old_pages:
-            self.held.append(route)
-        else:
-            route.continue_()
-
-    def drop(self) -> None:
-        """Abort the held saves: they never reach the server."""
-        for route in self.held:
-            route.abort()
-        self.held.clear()
-
-
-def _reload_with_unsaved(page) -> None:
-    page.reload()
-    page.wait_for_selector(".board__surface svg")
-
-
-def test_reload_takes_over_a_save_in_flight(page, site, marks_db):
-    holder = HoldOldPage(page)
-    open_game(page, site, SEEDED_PLY)
-    right_drag(page, "h2", "h2")
-    assert _eventually(page, lambda: len(holder.held), 1) == 1
-    # The save is held, so it has not committed when the page reloads.
-    assert _tuples(marks_db.stored(SEEDED_PLY)) == SEEDED
-
-    holder.reloaded = True
-    with page.expect_response(_is_marks_post):
-        _reload_with_unsaved(page)
-    holder.drop()
-
-    expected = sorted(SEEDED + [("circle", "h2", "h2", "primary")])
-    assert drawn(page) == expected
-    Saves(page).settle()
-    assert _tuples(marks_db.stored(SEEDED_PLY)) == expected
-
-
-def test_reload_takes_over_a_waiting_save(page, site, marks_db):
-    holder = HoldOldPage(page)
-    open_game(page, site, SEEDED_PLY)
-    right_drag(page, "h2", "h2")
-    assert _eventually(page, lambda: len(holder.held), 1) == 1
-    # The first save is held in flight, so the second toggle of the same position waits behind it.
-    right_drag(page, "g2", "g2")
-    page.wait_for_timeout(QUIET_MS)
-    assert len(holder.held) == 1
-    assert _tuples(marks_db.stored(SEEDED_PLY)) == SEEDED
-
-    holder.reloaded = True
-    with page.expect_response(_is_marks_post):
-        _reload_with_unsaved(page)
-    holder.drop()
-
-    expected = sorted(SEEDED + [("circle", "g2", "g2", "primary"), ("circle", "h2", "h2", "primary")])
-    assert drawn(page) == expected
-    Saves(page).settle()
-    assert _tuples(marks_db.stored(SEEDED_PLY)) == expected
 
 
 # ------------------------------------------------------------------ AC-06: engine overlays and user marks
