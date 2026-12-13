@@ -1,12 +1,15 @@
 [build-system]
-requires = ["setuptools>=68"]
+# setuptools 77: the plain-string `license` (PEP 639).
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "chess-coach"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A chess coach that shows which kinds of mistakes cost a player the most rating points."
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "python-chess",
     "httpx",
@@ -31,16 +34,25 @@ dependencies = [
     "chess-detect==0.2.1",
 ]
 
+[project.urls]
+Homepage = "https://github.com/etobod/chess-coach"
+
 [project.optional-dependencies]
 # playwright: the browser tests of tests/web/browser/ (Apache-2.0, installed by pip;
 # its browser is kept in Playwright's own cache outside the repository).
 dev = ["pytest", "playwright"]
+# pyinstaller: builds the Windows program folder (tools/build_installer.py). A build tool
+# (GPL-2.0 with the bootloader exception), never shipped in the repository.
+build = ["pyinstaller"]
 
 [project.scripts]
 coach = "chess_coach.cli:app"
 
 [project.gui-scripts]
 coach-app = "chess_coach.launcher:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "chess_coach.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

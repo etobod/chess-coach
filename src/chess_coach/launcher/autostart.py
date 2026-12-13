@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from chess_coach import resources
+
 APP_NAME = "Chess Coach"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = APP_NAME
@@ -24,11 +26,20 @@ LAUNCH_AGENT_LABEL = "io.github.etobod.chess-coach"
 DESKTOP_FILE = "chess-coach.desktop"
 BACKGROUND = "--background"
 MODULE = "chess_coach.launcher"
-ICON_DIR = Path(__file__).resolve().parent.parent / "web" / "static" / "img"
+
+
+def icon_dir() -> Path:
+    """The folder of the app icons (logo.ico, logo-256.png, logo.icns)."""
+    return resources.package_dir() / "web" / "static" / "img"
 
 
 def launcher_command(executable: str | None = None, platform: str | None = None) -> list[str]:
-    """The `coach-app` beside the running Python, else `pythonw`/`python -m chess_coach.launcher`."""
+    """The `coach-app` beside the running Python, else `pythonw`/`python -m chess_coach.launcher`.
+
+    In the frozen Windows build the running `Chess Coach.exe` is the launcher itself.
+    """
+    if resources.frozen():
+        return [sys.executable]
     platform = platform or sys.platform
     python = Path(executable or sys.executable)
     # The folder is resolved (the project path may be a junction); the interpreter itself is not,
@@ -114,7 +125,7 @@ def apply_linux(enabled: bool, command: list[str], home: Path, environ: dict[str
     path = autostart_path(home, environ)
     if enabled:
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = desktop_entry(command + [BACKGROUND], ICON_DIR / "logo-256.png",
+        text = desktop_entry(command + [BACKGROUND], icon_dir() / "logo-256.png",
                              {"X-GNOME-Autostart-enabled": "true"})
         path.write_text(text, encoding="utf-8")
     else:

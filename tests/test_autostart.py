@@ -141,3 +141,19 @@ def test_launcher_command_elsewhere(tmp_path):
     found = autostart.launcher_command(executable=str(python), platform="linux")
 
     assert len(found) == 1 and _same(found[0], bin_dir / "coach-app")
+
+
+# ------------------------------------------- plan 073 M1: the frozen Windows build (AC-03)
+
+
+def test_launcher_command_frozen(tmp_path, monkeypatch):
+    exe = tmp_path / "Programs" / "Chess Coach" / "Chess Coach.exe"
+    monkeypatch.setattr(autostart.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(autostart.sys, "executable", str(exe))
+    registry = _FakeWinreg()
+
+    assert autostart.launcher_command(platform="win32") == [str(exe)]
+
+    autostart.apply(True, platform="win32", winreg=registry)
+
+    assert registry.keys == {("HKCU", RUN_KEY): {"Chess Coach": (registry.REG_SZ, f'"{exe}" --background')}}

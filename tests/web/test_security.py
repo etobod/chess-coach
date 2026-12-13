@@ -129,3 +129,35 @@ def test_csrf_required(data_dir):
     )
 
     assert accepted.status_code in (200, 303), accepted.status_code
+
+
+# ------------------------------------------- plan 073 M6: the update routes of Settings › App (AC-12)
+
+UPDATE_ROUTES = ("/settings/app/check", "/settings/app/update", "/settings/app/install")
+
+
+def test_update_routes_need_token_and_local_host(data_dir, monkeypatch):
+    from chess_coach import updates
+
+    calls = []
+    monkeypatch.setattr(updates, "check", lambda *args, **kwargs: calls.append("check") or {})
+    monkeypatch.setattr(updates, "launch", lambda path: calls.append("launch"))
+    client = _client(data_dir)
+    page = client.get("/settings")
+    assert page.status_code == 200
+    field, token = _csrf_token(page.text)
+
+    for route in UPDATE_ROUTES:
+        without_token = client.post(route, data={}, follow_redirects=False)
+        assert without_token.status_code == 403, route
+
+        foreign = client.post(route, data={field: token, "csrf_token": token},
+                              headers={"X-CSRF-Token": token, "Host": "evil.example"}, follow_redirects=False)
+        assert foreign.status_code == 403, route
+
+    assert calls == []
+    conn = db.connect()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM jobs WHERE kind = 'update_app'").fetchone()[0] == 0
+    finally:
+        conn.close()

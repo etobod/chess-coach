@@ -1441,6 +1441,109 @@ code {
   line-height: var(--cc-lh);
 }
 
+/* ---------- Version row (settings, App group) ---------- */
+
+/* the mockup's button row: the label on the left; the check's result, then the next step, on the right */
+.update-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-4);
+  margin: 0;
+  padding: var(--cc-space-3) 0;
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.update-row__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.update-row__controls {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-3);
+}
+
+.update-row__status {
+  font-size: var(--cc-fs-xs);
+  line-height: var(--cc-lh);
+  color: var(--cc-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.update-row__version {
+  font-family: var(--cc-font-mono);
+  color: var(--cc-text);
+}
+
+.update-row__status--available .update-row__news {
+  color: var(--cc-text);
+  font-weight: var(--cc-fw-medium);
+}
+
+.update-row__button {
+  white-space: nowrap;
+}
+
+/* the download while `update_app` runs: a slim bar and its count, in place of the Update button */
+.update-row__progress {
+  flex: 1 1 var(--cc-settings-label-min);
+  max-width: var(--cc-settings-label-min);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-1);
+}
+
+.update-row__bar {
+  width: 100%;
+  height: var(--cc-space-2);
+  border-radius: var(--cc-radius-pill);
+}
+
+.update-row__bar::-webkit-progress-value {
+  border-radius: var(--cc-radius-pill);
+}
+
+.update-row__count {
+  font-size: var(--cc-fs-xs);
+  color: var(--cc-text-muted);
+}
+
+/* a pip/uv install: the README's upgrade command, selectable in one click */
+.update-row__command {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.update-row__command-help {
+  font-size: var(--cc-fs-xs);
+  color: var(--cc-text-muted);
+}
+
+.update-row__code {
+  padding: var(--cc-space-1) var(--cc-space-2);
+  border: var(--cc-border-w) solid var(--cc-border);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-2);
+  color: var(--cc-text);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-sm);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.update-row > .field__error {
+  flex: 1 1 100%;
+}
+
 .data-row__button {
   flex: none;
   white-space: nowrap;
@@ -1581,10 +1684,11 @@ code {
   border-top: var(--cc-border-w) solid var(--cc-border);
 }
 
-/* ---------- Progress bars (shared by the jobs card and the top-bar line) ---------- */
+/* ---------- Progress bars (shared by the jobs card, the top-bar line and the update row) ---------- */
 
 .jobs__bar,
-.jobline__bar {
+.jobline__bar,
+.update-row__bar {
   --bar-fill: var(--cc-link);
   --bar-track: var(--cc-surface-3);
   display: block;
@@ -1595,23 +1699,27 @@ code {
 }
 
 .jobs__bar::-webkit-progress-bar,
-.jobline__bar::-webkit-progress-bar {
+.jobline__bar::-webkit-progress-bar,
+.update-row__bar::-webkit-progress-bar {
   background: var(--bar-track);
 }
 
 .jobs__bar::-webkit-progress-value,
-.jobline__bar::-webkit-progress-value {
+.jobline__bar::-webkit-progress-value,
+.update-row__bar::-webkit-progress-value {
   background: var(--bar-fill);
 }
 
 .jobs__bar::-moz-progress-bar,
-.jobline__bar::-moz-progress-bar {
+.jobline__bar::-moz-progress-bar,
+.update-row__bar::-moz-progress-bar {
   background: var(--bar-fill);
 }
 
 /* no total known yet: a short segment sweeps along the track */
 .jobs__bar:indeterminate,
-.jobline__bar:indeterminate {
+.jobline__bar:indeterminate,
+.update-row__bar:indeterminate {
   background: linear-gradient(to right, transparent, var(--bar-fill), transparent) no-repeat,
     var(--bar-track);
   background-size: var(--cc-sweep-size) 100%, auto;
@@ -1619,12 +1727,14 @@ code {
 }
 
 .jobs__bar:indeterminate::-webkit-progress-bar,
-.jobline__bar:indeterminate::-webkit-progress-bar {
+.jobline__bar:indeterminate::-webkit-progress-bar,
+.update-row__bar:indeterminate::-webkit-progress-bar {
   background: transparent;
 }
 
 .jobs__bar:indeterminate::-moz-progress-bar,
-.jobline__bar:indeterminate::-moz-progress-bar {
+.jobline__bar:indeterminate::-moz-progress-bar,
+.update-row__bar:indeterminate::-moz-progress-bar {
   background: transparent;
 }
 
@@ -7768,7 +7878,8 @@ a.wr__arrow:hover {
 
   /* a still segment in the middle of the track instead of the sweep */
   .jobs__bar:indeterminate,
-  .jobline__bar:indeterminate {
+  .jobline__bar:indeterminate,
+  .update-row__bar:indeterminate {
     animation: none;
     background-position: center, 0 0;
   }

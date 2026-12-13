@@ -607,3 +607,27 @@ def test_reset_refused_busy_when_data_lock_held_too_long(data, other_process_loc
     assert refused.value.reason == "busy"
     assert 0.9 <= time.monotonic() - started < 30
     assert _state(data) == before
+
+
+# ------------------------------------------------------------ plan 073: the update check's files
+
+
+def test_update_files_left_out_and_kept(data, tmp_path):
+    """The update check's `update.json` and the `updates/` installer folder are neither backed up nor reset."""
+    state = data / "update.json"
+    state.write_text('{"latest": null}', encoding="utf-8")
+    installer = data / "updates" / "ChessCoach-Setup-9.9.9.exe"
+    installer.parent.mkdir()
+    installer.write_bytes(b"MZ installer")
+    target = tmp_path / "backup.zip"
+
+    backup.write_backup(target)
+
+    with zipfile.ZipFile(target) as archive:
+        names = archive.namelist()
+    assert not any(name.startswith("update") for name in names), names
+
+    backup.reset_all()
+
+    assert state.read_text(encoding="utf-8") == '{"latest": null}'
+    assert installer.read_bytes() == b"MZ installer"

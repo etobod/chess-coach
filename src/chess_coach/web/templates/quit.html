@@ -13,7 +13,7 @@
   <main id="main" class="page">
     <section class="empty">
       <h1 class="empty__title">{{ t('quit.title') }}</h1>
-      <p class="empty__text">{{ t('quit.text') }} <code>coach-app</code>.</p>
+      {% if updating %}<p class="empty__text">{{ t('quit.updating') }}</p>{% else %}<p class="empty__text">{{ t('quit.text') }} <code>coach-app</code>.</p>{% endif %}
     </section>
   </main>
 </body>

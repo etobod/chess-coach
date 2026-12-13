@@ -41,7 +41,7 @@ from chess_coach.sync import AccountNotFound, sync_profile
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("sync", "analyze", "setup_engine", "lenses", "explain", "drills")
+KINDS = ("sync", "analyze", "setup_engine", "lenses", "explain", "drills", "update_app")
 FINISHED = ("done", "failed", "cancelled")
 COLUMNS = (
     "id", "kind", "params_json", "state", "done", "total", "message", "stats_json",
@@ -297,6 +297,37 @@ def queued_ids(kind: str, conn: sqlite3.Connection | None = None) -> list[int]:
             conn.close()
 
 
+def active(kind: str, conn: sqlite3.Connection | None = None) -> dict[str, Any] | None:
+    """The oldest queued or running job of `kind`, or None.
+
+    A running job being cancelled counts: it runs on until its next progress call (a download
+    may still be replacing its file), so nothing may start beside it.
+    """
+    own = conn is None
+    conn = conn if conn is not None else db_module.connect()
+    try:
+        row = conn.execute(
+            f"SELECT {', '.join(COLUMNS)} FROM jobs WHERE kind = ? AND state IN ('queued', 'running')"
+            " ORDER BY id LIMIT 1", (kind,)).fetchone()
+        return None if row is None else _job_dict(row)
+    finally:
+        if own:
+            conn.close()
+
+
+def last(kind: str, conn: sqlite3.Connection | None = None) -> dict[str, Any] | None:
+    """The newest job of `kind` in any state, or None."""
+    own = conn is None
+    conn = conn if conn is not None else db_module.connect()
+    try:
+        row = conn.execute(
+            f"SELECT {', '.join(COLUMNS)} FROM jobs WHERE kind = ? ORDER BY id DESC LIMIT 1", (kind,)).fetchone()
+        return None if row is None else _job_dict(row)
+    finally:
+        if own:
+            conn.close()
+
+
 def cancel(job_id: int, conn: sqlite3.Connection | None = None) -> None:
     """A queued job is cancelled at once; a running one stops at its next progress call."""
     own = conn is None
@@ -444,6 +475,18 @@ def _run_setup_engine(params: dict, conn: sqlite3.Connection, settings: Settings
     finally:
         client.close()
     return {"path": str(path)}
+
+
+def _run_update_app(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
+    """Download and verify the newer release's installer (the frozen Windows build only).
+
+    The job downloads the version it was queued for: when a check has since found another release,
+    it is refused, so its `version` param always names what it tried to download.
+    """
+    from chess_coach import updates
+
+    return updates.download_installer(settings, progress=lambda done, total: progress(done, total, "downloading"),
+                                      version=params.get("version"))
 
 
 def _run_lenses(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
@@ -770,6 +813,7 @@ RUNNERS: dict[str, Callable[[dict, sqlite3.Connection, Settings, Progress], dict
     "analyze": _run_analyze,
     "sync": _run_sync,
     "setup_engine": _run_setup_engine,
+    "update_app": _run_update_app,
 }
 
 

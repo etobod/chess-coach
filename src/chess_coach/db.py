@@ -11,11 +11,18 @@ import re
 import sqlite3
 from pathlib import Path
 
-from chess_coach import paths
+from chess_coach import paths, resources
 
 DB_FILE = "coach.sqlite3"
-MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 _MIGRATION_NAME = re.compile(r"^(\d+)_[^/\\]*\.sql$")
+
+
+def migrations_dir() -> Path:
+    """The shipped migrations folder."""
+    return resources.package_dir() / "migrations"
+
+
+_shipped_migrations = migrations_dir  # the parameter of the same name below hides it
 
 
 class MigrationError(RuntimeError):
@@ -24,7 +31,7 @@ class MigrationError(RuntimeError):
 
 def migrations(migrations_dir: Path | None = None) -> list[tuple[int, Path]]:
     """The migration files of the folder, sorted by number."""
-    folder = Path(migrations_dir) if migrations_dir is not None else MIGRATIONS_DIR
+    folder = Path(migrations_dir) if migrations_dir is not None else _shipped_migrations()
     found: dict[int, Path] = {}
     for file in folder.iterdir():
         match = _MIGRATION_NAME.match(file.name)

@@ -26,7 +26,6 @@ from chess_coach.launcher import autostart
 APP_NAME = autostart.APP_NAME
 BUNDLE_ID = autostart.LAUNCH_AGENT_LABEL
 BUNDLE_EXECUTABLE = "chess-coach"
-ICON_DIR = autostart.ICON_DIR
 EXECUTABLE_MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
 
 # Fixed text: every value comes from $env:CC_*.
@@ -58,7 +57,7 @@ def create_windows(command: list[str], runner: Callable[..., subprocess.Complete
     env.update({
         "CC_TARGET": command[0],
         "CC_ARGS": subprocess.list2cmdline(command[1:]),
-        "CC_ICON": str(ICON_DIR / "logo.ico"),
+        "CC_ICON": str(autostart.icon_dir() / "logo.ico"),
         "CC_NAME": APP_NAME,
     })
     result = runner(["powershell", "-NoProfile", "-NonInteractive", "-Command", SCRIPT], env=env,
@@ -100,7 +99,7 @@ def _desktop_dir(home: Path, environ: dict[str, str],
 def create_linux(command: list[str], home: Path, environ: dict[str, str] | None = None,
                  runner: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> list[Path]:
     environ = dict(os.environ if environ is None else environ)
-    text = autostart.desktop_entry(command, ICON_DIR / "logo-256.png", {"Categories": "Game;BoardGame;"})
+    text = autostart.desktop_entry(command, autostart.icon_dir() / "logo-256.png", {"Categories": "Game;BoardGame;"})
     data_home = Path(environ.get("XDG_DATA_HOME") or home / ".local" / "share")
     menu = data_home / "applications" / autostart.DESKTOP_FILE
     menu.parent.mkdir(parents=True, exist_ok=True)
@@ -134,7 +133,7 @@ def create_macos(command: list[str], home: Path) -> list[Path]:
     stub = contents / "MacOS" / BUNDLE_EXECUTABLE
     stub.write_text(f"#!/bin/sh\nexec {shlex.join(command)} \"$@\"\n", encoding="utf-8")
     stub.chmod(EXECUTABLE_MODE)
-    shutil.copyfile(ICON_DIR / "logo.icns", contents / "Resources" / "logo.icns")
+    shutil.copyfile(autostart.icon_dir() / "logo.icns", contents / "Resources" / "logo.icns")
     return [bundle]
 
 

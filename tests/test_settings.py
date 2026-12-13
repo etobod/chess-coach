@@ -563,3 +563,44 @@ def test_report_settings(data_dir):
             assert catalogue.get(field.label), (language, field.label)
     for language, catalogue in catalogues.items():
         assert catalogue.get("settings.group.report"), language
+
+
+# ------------------------------------------- plan 073 M5, M8: update check and doctor settings (AC-14, AC-16)
+
+
+def _app_int_setting(key, default, low, high):
+    settings = _load()
+    assert _values(settings)[key] == default, key
+    field = settings.field(key)
+    assert (field.group, field.type, field.minimum, field.maximum) == ("app", "int", low, high), key
+    for bad in (low - 1, high + 1):
+        with pytest.raises(SettingsError):
+            settings.set(key, bad)
+    with pytest.raises(SettingsError):
+        settings.set_text(key, "often")
+    settings.set(key, low)
+    settings.set(key, high)
+    settings.save()
+    assert _values(_load())[key] == high, key
+
+
+def test_update_check_hours_setting(data_dir):
+    _app_int_setting("app.update_check_hours", 24, 1, 720)
+
+
+def test_doctor_engine_seconds_setting(data_dir):
+    _app_int_setting("app.doctor_engine_seconds", 10, 1, 120)
+
+
+def test_update_repo_setting(data_dir):
+    settings = _load()
+    assert _values(settings)["app.update_repo"] == "etobod/chess-coach"
+    field = settings.field("app.update_repo")
+    assert (field.group, field.type) == ("app", "str")
+    for bad in ("chess-coach", "etobod/", "/chess-coach", "etobod/chess coach", "a/b/c",
+                "https://github.com/etobod/chess-coach"):
+        with pytest.raises(SettingsError):
+            settings.set("app.update_repo", bad)
+    settings.set("app.update_repo", "Some-One/my.repo_2")
+    settings.save()
+    assert _values(_load())["app.update_repo"] == "Some-One/my.repo_2"

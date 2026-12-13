@@ -22,23 +22,16 @@ def test_cost_from_prices():
                            cache_write_tokens=500_000) == pytest.approx(4.0)
 
 
-def test_model_list_is_package_data(monkeypatch):
-    calls = []
-    real_files = resources.files
-
-    def recording_files(package):
-        calls.append(package)
-        return real_files(package)
-
-    monkeypatch.setattr(resources, "files", recording_files)
+def test_model_list_is_package_data():
+    # Plan 073 AC-02: the lookup goes through `resources.package_dir()`, proved in
+    # tests/test_resources.py::test_copy_models_file_is_read; here the shipped list itself.
     models.load.cache_clear()
     try:
         loaded = models.load()
     finally:
         models.load.cache_clear()
 
-    assert calls == ["chess_coach"]
-    shipped = json.loads(real_files("chess_coach").joinpath("ai_models.json").read_text(encoding="utf-8"))
+    shipped = json.loads(resources.files("chess_coach").joinpath("ai_models.json").read_text(encoding="utf-8"))
     assert [m.id for m in loaded] == [m["id"] for m in shipped["models"]]
     assert [m.id for m in loaded] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 

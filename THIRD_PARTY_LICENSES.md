@@ -47,3 +47,17 @@ of their code is copied into this repository or shipped with it.
 | pystray | the tray icon of the desktop launcher (`coach-app`) | LGPL-3.0 (installed as a separate package, never copied into the repository) | https://github.com/moses-palmer/pystray |
 | Pillow | the tray icon image and the icon builder `tools/build_icons.py` | HPND (MIT-CMU) | https://github.com/python-pillow/Pillow |
 | chess-detect | the tactical motif tags of mistakes (`src/chess_coach/lenses/motifs.py`) | MIT | https://github.com/aslyamov/chess_detect |
+
+## Tools used to build the Windows installer (not shipped in the repository)
+
+`tools/build_installer.py` uses these tools to build `ChessCoach-Setup-<version>.exe`.
+They are not part of this repository and are not shipped in it.
+
+| Component | Used for | Licence | Source |
+|---|---|---|---|
+| PyInstaller | packs the app and its own Python into the program folder `Chess Coach` | GPL-2.0 with the bootloader exception (the built program is not covered by the GPL) | https://github.com/pyinstaller/pyinstaller |
+| Inno Setup | builds the installer and uninstaller from `packaging/chess-coach.iss` | Inno Setup License (modified BSD) | https://jrsoftware.org/isinfo.php |
+
+The Windows installer bundles the Python packages of `pyproject.toml`, among them
+python-chess (GPL-3.0), so the installer is distributed under GPL-3.0; its notice
+is in `packaging/INSTALLER-LICENSE.txt`.

@@ -30,7 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
 from chess_coach import (annotations, backup, db, drills, exports, games, i18n, jobs, notes, paths, profiles,
-                          repertoire)
+                          repertoire, resources, updates)
 from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
 from chess_coach.engine.setup import find_engine
 from chess_coach.launcher import autostart
@@ -40,8 +40,14 @@ from chess_coach.settings import Settings, SettingsError
 
 logger = logging.getLogger(__name__)
 
-WEB_DIR = Path(__file__).parent
 SECRET_FILE = "web_session.key"
+
+
+def web_dir() -> Path:
+    """The folder of the templates and static files."""
+    return resources.package_dir() / "web"
+
+
 SESSION_COOKIE = "coach_session"
 CSRF_FIELD = "csrf_token"
 CSRF_HEADER = "x-csrf-token"
@@ -210,8 +216,9 @@ def create_app(
     # Added last, so it runs first: the guards above read the session.
     app.add_middleware(SessionMiddleware, secret_key=_session_secret(folder), session_cookie=SESSION_COOKIE,
                        same_site="strict", https_only=False)
-    app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
-    templates = Jinja2Templates(directory=WEB_DIR / "templates")
+    web = web_dir()
+    app.mount("/static", StaticFiles(directory=web / "static"), name="static")
+    templates = Jinja2Templates(directory=web / "templates")
 
     def page(request: Request, template: str, current: str | None, **context: Any) -> HTMLResponse:
         settings = Settings.load()
@@ -717,6 +724,74 @@ def create_app(
         if left:
             return reset_page(request, "left", left=left.files, autostart_left=left.autostart)
         return RedirectResponse("/", status_code=303)
+
+    # The update controls of Settings › App (plan 073); registered before POST /settings/{group} too.
+    def app_section(request: Request, error: str | None = None, poll: bool = False) -> Response:
+        """The App section after an update action; `error` is the catalogue key of a refusal; `poll`:
+        the answer of the status poll, whose action forms come out of band."""
+        settings = Settings.load()
+        t = i18n.translator(settings.get("ui.language"))
+        section = settings_view.group_view(settings, "app", t, profile_keys=profile_choices(),
+                                           update_error=t(error) if error else None)
+        section["update"]["poll"] = poll
+        if error and request.headers.get("hx-request") != "true":
+            # A plain form POST would be redirected and lose the error: the whole page shows it.
+            sections = [section if s.get("name") == "app" else s for s in settings_sections(settings, t)]
+            response = page(request, "settings.html", "settings", sections=sections)
+            response.status_code = 400
+            return response
+        return group_response(request, settings, section)
+
+    @app.get("/settings/app/status")
+    def settings_app_status(request: Request) -> Response:
+        # The App section polled while an `update_app` job runs (htmx), else the page at the App group.
+        if request.headers.get("hx-request") != "true":
+            return RedirectResponse("/settings#group-app", status_code=303)
+        # The poll swaps the Version row alone (hx-select), so unsaved edits of the App fields survive;
+        # the row's action forms come out of band, so a button the row gains when the job ends works.
+        return app_section(request, poll=True)
+
+    @app.post("/settings/app/check")
+    async def settings_app_check(request: Request) -> Response:
+        settings = Settings.load()
+        # A network request: off the event loop.
+        await run_in_threadpool(updates.check, settings, None, True)
+        return app_section(request)
+
+    @app.post("/settings/app/update")
+    def settings_app_update(request: Request) -> Response:
+        if not resources.frozen():
+            return app_section(request, "settings.update.error.not_frozen")
+        stored = updates.state()
+        if not updates.result(stored)["available"]:
+            return app_section(request, "settings.update.error.no_update")
+        if not updates.downloadable(stored):
+            return app_section(request, "settings.update.error.no_asset")
+        if jobs.active("update_app") is None:
+            jobs.queue("update_app", {"version": stored.get("latest")})
+        return app_section(request)
+
+    @app.post("/settings/app/install")
+    def settings_app_install(request: Request) -> Response:
+        # Not while a download runs: it may replace the file between the check and the start.
+        busy = jobs.active("update_app") is not None
+        installer = updates.verified_installer() if resources.frozen() and not busy else None
+        if installer is None:
+            return app_section(request, "settings.update.error.no_installer")
+        try:
+            updates.launch(installer)
+        except OSError:
+            logger.exception("The installer %s could not be started", installer)
+            return app_section(request, "settings.update.error.launch")
+        hook = app.state.shutdown
+        if hook is not None:
+            hook()
+        response = templates.TemplateResponse(request, "quit.html", {**_look(Settings.load()), "updating": True})
+        if request.headers.get("hx-request") == "true":
+            # The app has stopped: the quit page replaces the whole page, not only the App section.
+            response.headers["HX-Retarget"] = "body"
+            response.headers["HX-Reswap"] = "innerHTML"
+        return response
 
     @app.post("/settings/{group}")
     async def save_settings_group(request: Request, group: str) -> Response:

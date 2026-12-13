@@ -400,7 +400,7 @@ def test_0016_annotations(tmp_path, data_dir):
 
     upgraded = db.connect(path)
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == db.migrations()[-1][0]
         columns = [row[1] for row in upgraded.execute("PRAGMA table_info(annotations)").fetchall()]
         assert columns == ["game_id", "ply", "kind", "orig", "dest", "colour"]
         key = sorted((row[5], row[1]) for row in upgraded.execute("PRAGMA table_info(annotations)") if row[5])

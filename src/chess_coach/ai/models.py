@@ -8,7 +8,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from functools import lru_cache
-from importlib import resources
+
+from chess_coach import resources
 
 FILE_NAME = "ai_models.json"
 MTOK = 1_000_000
@@ -25,7 +26,7 @@ class Model:
 @lru_cache(maxsize=1)
 def load() -> tuple[Model, ...]:
     """The model list in file order; the first model is the default."""
-    text = resources.files("chess_coach").joinpath(FILE_NAME).read_text(encoding="utf-8")
+    text = (resources.package_dir() / FILE_NAME).read_text(encoding="utf-8")
     return tuple(
         Model(id=item["id"], label=item["label"], input_usd_per_mtok=float(item["input_usd_per_mtok"]),
               output_usd_per_mtok=float(item["output_usd_per_mtok"]))

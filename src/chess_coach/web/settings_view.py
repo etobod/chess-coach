@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping
 
 from datetime import datetime, timezone
 
-from chess_coach import db, repertoire, winpct
+from chess_coach import __version__, db, jobs, repertoire, resources, updates, winpct
 from chess_coach.ai import models as ai_models
 from chess_coach.ai import spend
 from chess_coach.settings import Field, Settings, SettingsError
@@ -130,8 +130,9 @@ def win_formula() -> dict[str, str]:
 
 def group_view(settings: Settings, group: str, t: Translate, *, submitted: Mapping[str, Any] | None = None,
                errors: Mapping[str, str] | None = None, profile_keys: list[tuple[str, str]] = (),
-               saved: bool = False, repertoire_notes: Mapping[str, tuple[str, str]] | None = None) -> dict[str, Any]:
-    """One section of the settings page."""
+               saved: bool = False, repertoire_notes: Mapping[str, tuple[str, str]] | None = None,
+               update_error: str | None = None) -> dict[str, Any]:
+    """One section of the settings page; `update_error` is the App group's refused update action."""
     errors = errors or {}
     fields = []
     for field in settings.fields.values():
@@ -152,7 +153,48 @@ def group_view(settings: Settings, group: str, t: Translate, *, submitted: Mappi
     if group == "repertoire":
         # The file rows are rendered with the group whatever was posted, so every answer holds them.
         view["repertoire"] = repertoire_rows(t, repertoire_notes)
+    if group == "app":
+        view["update"] = update_view(update_error, int(settings.get("ui.poll_seconds")))
     return view
+
+
+# The upgrade command of a pip/uv install, as the README's "Updating" section gives it.
+UPGRADE_COMMAND = "uv tool upgrade chess-coach"
+
+
+def update_view(error: str | None = None, poll_seconds: int = 2) -> dict[str, Any]:
+    """The Version row of the App group (plan 073): the version, the last check's result and what can be done.
+
+    `status` is `never` (no check stored), `current` or `available`; `job` is the queued or running
+    `update_app` job (`state`, `done`, `total`, `percent`), when there is one; `downloadable`: the release has
+    the installer and SHA256SUMS assets; `failed`: the message of the last `update_app` job when it failed
+    downloading the latest version found (only while "Update" can be offered); `error` is a refused action;
+    `poll_seconds` is how often the section reloads itself (GET /settings/app/status) while the job runs.
+    """
+    stored = updates.state()
+    found = updates.result(stored)
+    status = "never" if not found["checked_at"] else "available" if found["available"] else "current"
+    active = jobs.active("update_app")
+    job = None
+    if active is not None:
+        done, total = int(active["done"] or 0), int(active["total"] or 0)
+        job = {"state": active["state"], "done": done, "total": total,
+               "percent": min(100, round(100 * done / total)) if total > 0 else None}
+    frozen = resources.frozen()
+    # Not while a download runs: hashing the file would hold it open while the job replaces it (Windows).
+    installer_ready = frozen and job is None and updates.verified_installer() is not None
+    failed = None
+    downloadable = updates.downloadable(stored)
+    # Only where "Update" is the offered action: the Windows app, nothing running, no installer ready.
+    if frozen and job is None and status == "available" and downloadable and not installer_ready:
+        newest = jobs.last("update_app")
+        if (newest is not None and newest["state"] == "failed"
+                and (newest["params"] or {}).get("version") == found["latest"]):
+            failed = newest["message"] or ""
+    return {"version": __version__, "status": status, "latest": found["latest"], "frozen": frozen, "job": job,
+            "installer_ready": installer_ready,
+            "downloadable": downloadable, "failed": failed,
+            "upgrade_command": UPGRADE_COMMAND, "error": error, "poll_seconds": poll_seconds}
 
 
 # The downloads of the Exports block, in the order shown; each posts to /data/export/<kind>.
@@ -182,6 +224,8 @@ def _error(field: Field, raw: Any, t: Translate) -> str:
     if field.type == "intlist":
         return t("settings.error.increasing_list", minimum=_text(field, field.minimum),
                  maximum=_text(field, field.maximum))
+    if field.key == "app.update_repo":
+        return t("settings.error.update_repo")
     return t("settings.error.choice")
 
 

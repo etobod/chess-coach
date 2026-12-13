@@ -11,10 +11,14 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from chess_coach import i18n
+from chess_coach import i18n, resources
 
 ICON_NAME = "chess-coach"
-ICON_FILE = Path(__file__).resolve().parent.parent / "web" / "static" / "img" / "logo-64.png"
+
+
+def icon_file() -> Path:
+    """The tray picture."""
+    return resources.package_dir() / "web" / "static" / "img" / "logo-64.png"
 
 
 def _language() -> str:
@@ -113,7 +117,7 @@ def run(running, on_open: Callable[[], None], on_quit: Callable[[], None]) -> No
         pystray.MenuItem(text("tray.open"), lambda icon, item: on_open(), default=True),
         pystray.MenuItem(text("tray.quit"), lambda icon, item: on_quit()),
     )
-    with Image.open(ICON_FILE) as image:
+    with Image.open(icon_file()) as image:
         image.load()
         icon = _icon_class(pystray)(ICON_NAME, image.copy(), i18n.t("tray.title", _language()), menu)
     running.on_stop.append(icon.stop)

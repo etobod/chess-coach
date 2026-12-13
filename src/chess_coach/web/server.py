@@ -154,11 +154,38 @@ def _write_unless_live(data_dir: Path, port: int, token: str, timeout: float) ->
     instance.write(data_dir, port, token)
 
 
+def _update_check() -> None:
+    from chess_coach import updates
+    from chess_coach.settings import Settings
+
+    try:
+        updates.check(Settings.load())
+    except Exception:
+        logger.exception("The update check failed")
+
+
+def start_update_check() -> threading.Thread | None:
+    """When an update check is due, run it on a daemon thread (the start does not wait for it)."""
+    from chess_coach import updates
+    from chess_coach.settings import Settings
+
+    try:
+        if not updates.due(Settings.load()):
+            return None
+    except Exception:
+        logger.exception("The update check could not be planned")
+        return None
+    thread = threading.Thread(target=_update_check, name="coach-update-check", daemon=True)
+    thread.start()
+    return thread
+
+
 def serve(running: Running) -> None:
     """Run the job worker and the server until it stops; then remove `instance.json`."""
     from chess_coach import jobs
 
     jobs.start()
+    start_update_check()
     try:
         running.server.run()
     finally:

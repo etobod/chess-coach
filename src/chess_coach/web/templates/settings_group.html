@@ -2,13 +2,52 @@
 {#- In the repertoire group, the Save form and every file form swap the same section: while one
     of them is in flight, every control of the section is disabled, so no second request can
     land on a section already replaced. -#}
-{% set lock = ' hx-disabled-elt="#' ~ section.id ~ ' button, #' ~ section.id ~ ' input, #' ~ section.id ~ ' select"' if section.repertoire else '' %}
+{#- `section.get`: a dict's `.update` would be its method, never the App group's Version row. -#}
+{% set update = section.get('update') %}
+{% set lock = ' hx-disabled-elt="#' ~ section.id ~ ' button, #' ~ section.id ~ ' input, #' ~ section.id ~ ' select"' if section.repertoire or update else '' %}
 <section class="settings-group" id="{{ section.id }}" aria-labelledby="{{ section.id }}-title">
   <h2 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h2>
   <form class="settings-group__form" method="post" action="/settings/{{ section.name }}" hx-post="/settings/{{ section.name }}" hx-target="closest section" hx-swap="outerHTML"{{ lock|safe }} novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% set update_after = 'app.check_updates' if update and 'app.check_updates' in section.fields|map(attribute='key')|list else none %}
     {% for f in section.fields %}
     {{ settings_field(f) }}
+    {% if update and (f.key == update_after or (loop.last and not update_after)) %}
+    {#- The Version row, right after "Check for updates" as in the mockup. Its buttons belong to the
+        separate POST forms after the group form (`form` attribute): forms cannot nest, and Enter in a
+        field still submits Save. While `update_app` runs, the progress polls GET /settings/app/status
+        and swaps this row alone, so unsaved edits of the fields survive. -#}
+    {% set row_id = section.id ~ '-version' %}
+    {% set status_key = 'settings.update.status.' ~ update.status %}
+    <div class="update-row" id="{{ row_id }}">
+      <div class="update-row__text">
+        <span class="field__label" id="{{ row_id }}-label">{{ t('settings.update.label') }}</span>
+      </div>
+      <div class="update-row__controls">
+        <span class="update-row__status update-row__status--{{ update.status }}" id="{{ row_id }}-status"{% if not update.job %} role="status"{% endif %}><span class="update-row__version">v{{ update.version }}</span> · <span class="update-row__news">{{ t(status_key, latest=update.latest) }}</span></span>
+        {% if update.job %}
+        {% set queued = update.job.state == 'queued' %}
+        <div class="update-row__progress" hx-get="/settings/app/status" hx-trigger="every {{ update.poll_seconds }}s" hx-select="#{{ row_id }}" hx-target="#{{ row_id }}" hx-swap="outerHTML" hx-disabled-elt="unset">
+          <progress class="update-row__bar"{% if update.job.percent is not none %} max="100" value="{{ update.job.percent }}"{% endif %} aria-labelledby="{{ row_id }}-progress"></progress>
+          <span class="update-row__count" id="{{ row_id }}-progress">{% if queued %}{{ t('settings.update.queued') }}{% elif update.job.percent is not none %}{{ t('settings.update.downloading_percent', percent=update.job.percent) }}{% else %}{{ t('settings.update.downloading') }}{% endif %}</span>
+        </div>
+        {% elif update.status == 'available' and not update.frozen %}
+        <div class="update-row__command">
+          <span class="update-row__command-help" id="{{ row_id }}-command-help">{{ t('settings.update.command_help') }}</span>
+          <code class="update-row__code" aria-describedby="{{ row_id }}-command-help">{{ update.upgrade_command }}</code>
+        </div>
+        {% elif update.status == 'available' and update.installer_ready %}
+        <button type="submit" form="{{ row_id }}-install" class="button button--primary update-row__button" aria-describedby="{{ row_id }}-status">{{ t('settings.update.install') }}</button>
+        {% elif update.status == 'available' and update.downloadable %}
+        <button type="submit" form="{{ row_id }}-update" class="button button--primary update-row__button" aria-describedby="{{ row_id }}-status">{{ t('settings.update.update') }}</button>
+        {% endif %}
+        <button type="submit" form="{{ row_id }}-check" class="button button--outline update-row__button" aria-describedby="{{ row_id }}-label {{ row_id }}-status">{{ t('settings.update.check') }}</button>
+      </div>
+      {% if update.status == 'available' and update.frozen and not update.job and not update.downloadable %}<span class="field__help">{{ t('settings.update.no_asset') }}</span>{% endif %}
+      {% if update.failed is not none %}<span class="field__error" role="alert">{{ t('settings.update.error.download_failed', message=update.failed) }}</span>{% endif %}
+      {% if update.error %}<span class="field__error" role="alert">{{ update.error }}</span>{% endif %}
+    </div>
+    {% endif %}
     {% endfor %}
     {% if section.win_formula %}
     <div class="field field--readonly">
@@ -35,6 +74,23 @@
       <button type="submit" class="button button--outline">{{ t('settings.save') }}</button>
     </div>
   </form>
+  {% if update %}
+  {#- The Version row's actions: one hidden POST form each, outside the group form; the row's buttons
+      point at them with `form`, so each works without scripts and swaps the section with htmx. Only
+      the forms of the buttons shown are rendered. The status poll swaps the row alone (unsaved edits of
+      the fields survive) and brings these forms out of band, so a button the row gains finds its form. -#}
+  {% set next_action = none %}
+  {% if not update.job and update.status == 'available' and update.frozen %}
+  {% set next_action = 'install' if update.installer_ready else 'update' if update.downloadable else none %}
+  {% endif %}
+  <div id="{{ section.id }}-version-forms"{% if update.poll %} hx-swap-oob="true"{% endif %}>
+  {% for action in ['check'] + ([next_action] if next_action else []) %}
+  <form id="{{ section.id }}-version-{{ action }}" method="post" action="/settings/app/{{ action }}" hx-post="/settings/app/{{ action }}" hx-target="closest section" hx-swap="outerHTML"{{ lock|safe }} hidden>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+  {% endfor %}
+  </div>
+  {% endif %}
   {% if section.repertoire %}
   <div class="repertoire-files">
     <h3 class="repertoire-files__title">{{ t('settings.repertoire.files') }}</h3>

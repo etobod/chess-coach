@@ -15,6 +15,22 @@ def _no_shared_rate_limit():
     http._HOST_NOT_BEFORE.clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_update_check_network(monkeypatch):
+    """The update check a started server runs (plan 073) never reaches GitHub: a mock answers 404."""
+    import httpx
+
+    from chess_coach import updates
+
+    real = updates.make_client
+
+    def make_client(settings, transport=None, event_hooks=None):
+        transport = transport or httpx.MockTransport(lambda request: httpx.Response(404))
+        return real(settings, transport, event_hooks)
+
+    monkeypatch.setattr(updates, "make_client", make_client)
+
+
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
     """A temporary data folder, named through CHESS_COACH_DATA."""

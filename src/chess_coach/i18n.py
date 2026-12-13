@@ -13,19 +13,25 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
+from chess_coach import resources
+
 logger = logging.getLogger(__name__)
 
-LOCALES_DIR = Path(__file__).parent / "locales"
 LANGUAGES = ("en", "pl")
 SOURCE = "en"
 
 _reported: set[tuple[str, str]] = set()
 
 
+def locales_dir() -> Path:
+    """The shipped catalogues folder."""
+    return resources.package_dir() / "locales"
+
+
 @lru_cache(maxsize=None)
 def catalogue(language: str) -> dict[str, str]:
     """The texts of one language, read once."""
-    path = LOCALES_DIR / f"{language}.json"
+    path = locales_dir() / f"{language}.json"
     return json.loads(path.read_text(encoding="utf-8"))
 
 

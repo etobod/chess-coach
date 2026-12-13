@@ -20,6 +20,7 @@ from typing import Any, Callable, Iterable
 import httpx
 
 from chess_coach import paths
+from chess_coach.download import stream_to_file
 from chess_coach.settings import Settings
 from chess_coach.sources.http import HttpError, PoliteClient, RateLimited
 
@@ -142,21 +143,9 @@ def _release(client: PoliteClient) -> dict:
 
 
 def _download(client: PoliteClient, asset: dict, target: Path, progress: Callable[[int, int], Any]) -> None:
-    url = str(asset.get("browser_download_url", ""))
     size = asset.get("size") if isinstance(asset.get("size"), int) else 0
-    try:
-        with client.stream(url) as response, open(target, "wb") as handle:
-            total = size or int(response.headers.get("Content-Length") or 0)
-            done = 0
-            progress(done, total)
-            for chunk in response.iter_bytes():
-                handle.write(chunk)
-                done += len(chunk)
-                progress(done, max(total, done))
-    except (HttpError, RateLimited, httpx.HTTPError) as error:
-        raise EngineDownloadError(f"the Stockfish download failed: {error}; try again") from None
-    if total and done != total:
-        raise EngineDownloadError(f"the Stockfish download stopped at {done} of {total} bytes; try again")
+    stream_to_file(client.stream, str(asset.get("browser_download_url", "")), target, progress,
+                   EngineDownloadError, "Stockfish", size=size, failures=(HttpError, RateLimited))
 
 
 def _extract(archive: Path, stem: str, target: Path) -> None:

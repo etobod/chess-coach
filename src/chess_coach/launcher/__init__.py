@@ -42,6 +42,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--data", type=Path, default=None, help="Use this data folder instead of the user's.")
     parser.add_argument("--background", action="store_true",
                         help="Start in the tray without opening the browser (start at login).")
+    parser.add_argument("--version", action="store_true", help="Print the version and exit.")
     return parser.parse_args(argv)
 
 
@@ -148,8 +149,39 @@ def _wait_started(running, thread: threading.Thread, seconds: float) -> bool:
     return True
 
 
+def _write_version() -> None:
+    """Print `__version__` from a process that may have no console (the windowed `Chess Coach.exe`).
+
+    A console or a pipe given as standard output gets the line; a windowed process
+    started from a console attaches to that console. Never the devnull of `_ensure_streams`.
+    """
+    from chess_coach import __version__
+
+    line = f"{__version__}\n"
+    if sys.stdout is not None:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        return
+    try:
+        os.fstat(1)
+    except OSError:
+        if sys.platform != "win32":
+            return
+        import ctypes
+
+        if not ctypes.windll.kernel32.AttachConsole(-1):
+            return
+        with open("CONOUT$", "w", encoding="utf-8") as console:
+            console.write(line)
+        return
+    os.write(1, line.encode("utf-8"))
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the launcher; 0 after a normal stop, 1 after an error."""
+    if "--version" in (sys.argv[1:] if argv is None else argv):
+        _write_version()
+        return 0
     _ensure_streams()
     args = _parse(argv)
     if args.data is not None:

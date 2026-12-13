@@ -491,6 +491,73 @@ def shortcut() -> None:
         _say(str(path))
 
 
+def _doctor_checks(settings: Settings | None) -> list[tuple[str, bool, str]]:
+    """The `coach doctor` checks after the settings line: `(name, passed, detail)` each."""
+    import sys
+    import tempfile
+
+    import chess.engine
+
+    found: list[tuple[str, bool, str]] = []
+    folder = paths.data_dir()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        handle, probe = tempfile.mkstemp(prefix="doctor-", dir=folder)
+        os.close(handle)
+        os.remove(probe)
+        found.append(("data", True, str(folder)))
+    except OSError as error:
+        found.append(("data", False, f"{folder}: {error}"))
+    newest = max((number for number, _ in db.migrations()), default=0)
+    try:
+        conn = db.connect()
+        try:
+            level = conn.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            conn.close()
+        found.append(("database", level == newest, f"{level}/{newest}"))
+    except (sqlite3.Error, OSError) as error:
+        found.append(("database", False, str(error)))
+    settings = settings if settings is not None else Settings()
+    engine = find_engine(settings)
+    if engine is None:
+        found.append(("engine", False, ""))
+    else:
+        try:
+            process = chess.engine.SimpleEngine.popen_uci(
+                str(engine), timeout=float(settings.get("app.doctor_engine_seconds")))
+            process.quit()
+            found.append(("engine", True, str(engine)))
+        except (chess.engine.EngineError, OSError, TimeoutError) as error:
+            found.append(("engine", False, f"{engine}: {error or type(error).__name__}"))
+    return [("version", True, __version__), ("python", True, sys.version.split()[0])] + found
+
+
+@app.command("doctor")
+def doctor() -> None:
+    """Check this install: version, Python, data folder, settings, database and Stockfish."""
+    settings: Settings | None
+    try:
+        settings = Settings.load()
+        settings_ok, settings_detail = not settings.warnings, "; ".join(settings.warnings) or str(settings.path)
+    except (OSError, SettingsError) as error:
+        settings, settings_ok, settings_detail = None, False, str(error)
+    language = str(settings.get("ui.language")) if settings is not None else Settings().get("ui.language")
+    t = i18n.translator(str(language))
+    checks = _doctor_checks(settings)
+    checks.insert(3, ("settings", settings_ok, settings_detail))
+    for name, passed, detail in checks:
+        if name == "engine" and not passed and not detail:
+            detail = t("doctor.engine_missing")
+        mark = t("doctor.ok") if passed else t("doctor.failed")
+        line = f"{mark}  {t('doctor.check.' + name)}"
+        _say(f"{line}: {detail}" if detail else line)
+    failed = sum(1 for _, passed, _ in checks if not passed)
+    _say(t("doctor.summary_ok") if not failed else t("doctor.summary_failed", count=failed))
+    if failed:
+        raise typer.Exit(1)
+
+
 @app.command("serve")
 def serve(
     port: Optional[int] = typer.Option(None, "--port", min=1024, max=65535, help="Port on 127.0.0.1 (default: ui.port)."),

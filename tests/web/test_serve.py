@@ -434,3 +434,67 @@ def test_instance_route_without_token(data_dir):
     client = TestClient(create_app(data_dir), base_url="http://127.0.0.1:8765")
 
     assert client.get("/instance").status_code == 404
+
+
+# ------------------------------------------- plan 073 M5: the update check at start (AC-10)
+
+
+def test_update_check_runs_in_background(data_dir, monkeypatch, caplog):
+    import threading
+
+    from chess_coach import updates
+    from chess_coach.settings import Settings
+
+    release = threading.Event()
+    called = threading.Event()
+    threads = []
+
+    def slow_failing_check(settings, *args, **kwargs):
+        threads.append(threading.current_thread())
+        called.set()
+        release.wait(20)
+        raise RuntimeError("the update check broke")
+
+    monkeypatch.setattr(updates, "check", slow_failing_check)
+    assert updates.due(Settings.load())
+
+    port = _free_pair()
+    running, thread = _run_serve(monkeypatch, port)
+    try:
+        # The server listens while the check still waits: the start did not wait for it.
+        assert called.wait(20), "no update check ran"
+        assert not release.is_set()
+        assert _accepts(running.port)
+        assert threads[0] is not threading.main_thread() and threads[0] is not thread
+        assert threads[0].daemon
+
+        release.set()
+        threads[0].join(20)
+        assert not threads[0].is_alive()
+        assert thread.is_alive()
+        assert _accepts(running.port)
+    finally:
+        release.set()
+        running.shutdown()
+        thread.join(20)
+    assert not thread.is_alive()
+
+
+def test_no_update_check_when_not_due(data_dir, monkeypatch):
+    from chess_coach import updates
+    from chess_coach.settings import Settings
+
+    settings = Settings.load()
+    settings.set("app.check_updates", False)
+    settings.save()
+    calls = []
+    monkeypatch.setattr(updates, "check", lambda *args, **kwargs: calls.append(args))
+
+    port = _free_pair()
+    running, thread = _run_serve(monkeypatch, port)
+    try:
+        assert _accepts(running.port)
+    finally:
+        running.shutdown()
+        thread.join(20)
+    assert calls == []

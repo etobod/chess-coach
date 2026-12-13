@@ -64,7 +64,7 @@
           <td role="cell">{{ h.title }}</td>
           <td role="cell" class="jobs__muted">{{ h.started }}</td>
           <td role="cell" class="jobs__mono">{{ h.duration }}</td>
-          <td role="cell" class="jobs__muted">{{ h.result }}{% if h.detail %} <span class="jobs__detail">{{ h.detail }}</span>{% endif %}{% if h.next_step %} <span class="jobs__next">{{ h.next_step }}</span>{% endif %}{% if h.detail_full %}<details class="jobs__full" id="job-{{ h.id }}-full" hx-preserve="true"><summary>{{ t('jobs.result.full') }}</summary><span class="jobs__detail">{{ h.detail_full }}</span></details>{% endif %}</td>
+          <td role="cell" class="jobs__muted">{{ h.result }}{% if h.detail %} <span class="jobs__detail">{{ h.detail }}</span>{% endif %}{% if h.next_step %} <span class="jobs__next">{% if h.next_href %}<a href="{{ h.next_href }}">{{ h.next_step }}</a>{% else %}{{ h.next_step }}{% endif %}</span>{% endif %}{% if h.detail_full %}<details class="jobs__full" id="job-{{ h.id }}-full" hx-preserve="true"><summary>{{ t('jobs.result.full') }}</summary><span class="jobs__detail">{{ h.detail_full }}</span></details>{% endif %}</td>
           <td role="cell"><span class="status status--{{ h.state }}"><span class="status__dot" aria-hidden="true"></span>{{ h.state_label }}</span></td>
         </tr>
         {% endfor %}

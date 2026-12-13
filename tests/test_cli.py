@@ -230,3 +230,143 @@ def test_backup_command_busy(data_dir, tmp_path, other_process_lock):
     assert isinstance(result.exception, SystemExit)
     assert [line for line in result.output.splitlines() if line.startswith("error: ")], result.output
     assert not target.exists()
+
+
+# ------------------------------------------------------------ plan 073 M8: coach doctor (AC-16)
+
+DOCTOR_CHECKS = ("version", "python", "data", "settings", "database", "engine")
+
+
+class _FakeEngine:
+    def __init__(self):
+        self.closed = False
+
+    def quit(self):
+        self.closed = True
+
+
+def _doctor_engine(monkeypatch, found, answers=True):
+    """`find_engine` returns `found`; the engine answers `uci` when `answers`, else times out."""
+    import chess.engine
+
+    from chess_coach import cli
+
+    started = []
+
+    def popen_uci(command, timeout=None, **kwargs):
+        started.append((command, timeout))
+        if not answers:
+            raise TimeoutError("no answer")
+        return _FakeEngine()
+
+    monkeypatch.setattr(cli, "find_engine", lambda settings: found)
+    monkeypatch.setattr(chess.engine.SimpleEngine, "popen_uci", popen_uci)
+    return started
+
+
+def _doctor_lines(output, language="en"):
+    """{check: line} for every check label found in the output."""
+    from chess_coach import i18n
+
+    t = i18n.translator(language)
+    lines = output.splitlines()
+    found = {}
+    for check in DOCTOR_CHECKS:
+        label = t(f"doctor.check.{check}")
+        matching = [line for line in lines if label in line]
+        assert len(matching) == 1, (check, output)
+        found[check] = matching[0]
+    return found, t
+
+
+def _passed(line, t):
+    marks = (t("doctor.ok").strip(), t("doctor.failed").strip())
+    assert marks[0] != marks[1]
+    assert (marks[0] in line) != (marks[1] in line), line
+    return marks[0] in line
+
+
+def test_doctor_all_pass(data_dir, tmp_path, monkeypatch):
+    engine = tmp_path / "stockfish.exe"
+    engine.write_bytes(b"")
+    started = _doctor_engine(monkeypatch, engine)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0, result.output
+    lines, t = _doctor_lines(result.output)
+    assert all(_passed(line, t) for line in lines.values()), result.output
+    assert chess_coach.__version__ in lines["version"]
+    import platform
+
+    assert platform.python_version() in lines["python"]
+    assert str(data_dir) in lines["data"]
+    assert started == [(str(engine), 10.0)]
+
+
+def test_doctor_without_stockfish(data_dir, monkeypatch):
+    started = _doctor_engine(monkeypatch, None)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 1, result.output
+    lines, t = _doctor_lines(result.output)
+    assert not _passed(lines["engine"], t)
+    assert "coach setup" in lines["engine"]
+    assert all(_passed(lines[check], t) for check in DOCTOR_CHECKS if check != "engine")
+    assert started == []
+
+
+def test_doctor_engine_time_limit(data_dir, tmp_path, monkeypatch):
+    engine = tmp_path / "stockfish.exe"
+    engine.write_bytes(b"")
+    settings = Settings.load()
+    settings.set("app.doctor_engine_seconds", 3)
+    settings.save()
+    started = _doctor_engine(monkeypatch, engine, answers=False)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 1
+    lines, t = _doctor_lines(result.output)
+    assert not _passed(lines["engine"], t)
+    assert started == [(str(engine), 3.0)]
+
+
+def test_doctor_unreadable_settings(data_dir, tmp_path, monkeypatch):
+    from chess_coach.settings import SettingsError
+
+    engine = tmp_path / "stockfish.exe"
+    engine.write_bytes(b"")
+    _doctor_engine(monkeypatch, engine)
+
+    def broken(*args, **kwargs):
+        raise SettingsError("unreadable")
+
+    monkeypatch.setattr(Settings, "load", classmethod(broken))
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 1
+    lines, t = _doctor_lines(result.output)
+    assert not _passed(lines["settings"], t)
+    assert _passed(lines["database"], t) and _passed(lines["data"], t)
+
+
+def test_doctor_polish(data_dir, tmp_path, monkeypatch):
+    settings = Settings.load()
+    settings.set("ui.language", "pl")
+    settings.save()
+    _doctor_engine(monkeypatch, None)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 1
+    lines, t = _doctor_lines(result.output, "pl")
+    from chess_coach import i18n
+
+    english = i18n.translator("en")
+    for check in DOCTOR_CHECKS:
+        assert t(f"doctor.check.{check}") != english(f"doctor.check.{check}"), check
+        assert english(f"doctor.check.{check}") not in result.output, check
+    assert "coach setup" in lines["engine"]

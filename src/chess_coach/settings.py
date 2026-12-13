@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,8 @@ class Field:
     minimum: float | None = None
     maximum: float | None = None
     choices: tuple = ()
+    # A `str` field's value must match this regular expression as a whole.
+    pattern: str | None = None
 
     def validate(self, value: Any) -> Any:
         """Return the value in the field's type, or raise `SettingsError`."""
@@ -55,6 +58,8 @@ class Field:
         elif self.type in ("str", "secret"):
             if not isinstance(value, str):
                 raise SettingsError(f"{self.key}: expected text, got {value!r}")
+            if self.pattern is not None and not re.fullmatch(self.pattern, value):
+                raise SettingsError(f"{self.key}: {value!r} does not have the expected form")
         elif self.type == "choice":
             if value not in self.choices:
                 allowed = ", ".join(map(str, self.choices))
@@ -438,6 +443,15 @@ FIELDS: list[Field] = [
     Field(key="app.auto_sync_on_start", type="bool", default=True, group="app", label="settings.app.auto_sync_on_start"),
     Field(key="app.start_with_windows", type="bool", default=False, group="app", label="settings.app.start_with_windows"),
     Field(key="app.check_updates", type="bool", default=True, group="app", label="settings.app.check_updates"),
+    # The update check (plan 073): the GitHub repository whose latest release is asked for, and the
+    # hours between two automatic checks.
+    Field(key="app.update_repo", type="str", default="etobod/chess-coach", group="app",
+          label="settings.app.update_repo", pattern=r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+"),
+    Field(key="app.update_check_hours", type="int", default=24, group="app",
+          label="settings.app.update_check_hours", minimum=1, maximum=720),
+    # `coach doctor` (plan 073): how long the engine has to answer `uci`.
+    Field(key="app.doctor_engine_seconds", type="int", default=10, group="app",
+          label="settings.app.doctor_engine_seconds", minimum=1, maximum=120),
     # The launcher (plan 050): how long it waits for a running instance to answer, and for the start
     # lock that another launcher holds while its server starts.
     Field(key="app.instance_timeout_seconds", type="float", default=1.0, group="app",

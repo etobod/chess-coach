@@ -6,7 +6,9 @@ import re
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from importlib import resources
+from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -995,3 +997,812 @@ def test_plan_062_labels_polish(data_dir):
         assert polish[label] in text, (key, polish[label])
         assert english[label] not in text, (key, english[label])
         assert f'name="{key}"' in page.text, key
+
+
+# ------------------------------------------------------------ plan 073 M6-M7: Settings › App version row (AC-12-AC-14)
+
+UPGRADE_COMMAND = "uv tool upgrade chess-coach"
+README = Path(__file__).resolve().parents[2] / "README.md"
+
+
+def _higher_version():
+    import chess_coach
+
+    parts = chess_coach.__version__.split(".")
+    parts[-1] = str(int(parts[-1]) + 1)
+    return ".".join(parts)
+
+
+def _store_update(**values):
+    from chess_coach import updates
+
+    record = {"checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "latest": None,
+              "url": None, "asset": None, "sha_asset": None}
+    record.update(values)
+    updates.state_path().parent.mkdir(parents=True, exist_ok=True)
+    updates.state_path().write_text(json.dumps(record), encoding="utf-8")
+
+
+def _verified_installer(version):
+    """A downloaded installer of `version` with its SHA-256 recorded, as the update job leaves it."""
+    import hashlib
+
+    from chess_coach import updates
+
+    name = f"ChessCoach-Setup-{version}.exe"
+    body = b"MZ verified installer"
+    updates.updates_dir().mkdir(parents=True, exist_ok=True)
+    (updates.updates_dir() / name).write_bytes(body)
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/{name}"
+    _store_update(latest=version, asset=asset, sha_asset=asset.replace(name, "SHA256SUMS.txt"),
+                  installer=name, sha256=hashlib.sha256(body).hexdigest(), version=version)
+    return updates.updates_dir() / name
+
+
+def _app_section(html):
+    """(elements, index of the App group's section)."""
+    elements = _tree(html)
+    return elements, _section_of(elements, _control(elements, "app.check_updates"))
+
+
+def _section_text(elements, section):
+    return " ".join(_text(elements[section]).split())
+
+
+def _section_forms(elements, section, action):
+    return [i for i in _forms_posting(elements, action) if _inside(elements, i, section)]
+
+
+def _post_token(client, url, html):
+    field, token = _csrf_token(html)
+    # The update forms post through htmx and swap the App section.
+    return client.post(url, data={field: token, "csrf_token": token},
+                       headers={"X-CSRF-Token": token, "HX-Request": "true"}, follow_redirects=False)
+
+
+def _t():
+    from chess_coach import i18n
+
+    return i18n.translator(Settings.load().get("ui.language"))
+
+
+def _frozen(monkeypatch, on):
+    import sys
+
+    if on:
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+    else:
+        monkeypatch.delattr(sys, "frozen", raising=False)
+
+
+def _github_answers(monkeypatch, version):
+    import httpx
+
+    from chess_coach import updates
+
+    real = updates.make_client
+    release = {"tag_name": f"v{version}", "html_url": f"https://github.com/etobod/chess-coach/releases/tag/v{version}",
+               "assets": []}
+
+    def make_client(settings, transport=None, event_hooks=None):
+        return real(settings, httpx.MockTransport(lambda request: httpx.Response(200, json=release)), event_hooks)
+
+    monkeypatch.setattr(updates, "make_client", make_client)
+
+
+def test_version_row_never_checked(data_dir, monkeypatch):
+    import chess_coach
+
+    _frozen(monkeypatch, False)
+    page = _client(data_dir).get(SETTINGS_URL)
+
+    assert page.status_code == 200
+    elements, section = _app_section(page.text)
+    text = _section_text(elements, section)
+    t = _t()
+    assert t("settings.update.label") in text
+    assert f"v{chess_coach.__version__}" in text
+    assert t("settings.update.status.never") in text
+    assert len(_section_forms(elements, section, "/settings/app/check")) == 1
+    assert _section_forms(elements, section, "/settings/app/update") == []
+    # The Check now form sits outside the group's own form and carries the token.
+    check = _section_forms(elements, section, "/settings/app/check")[0]
+    assert _form_of(elements, check) is None
+    _, token = _csrf_token(page.text)
+    assert [elements[i]["attrs"].get("value") for i in range(len(elements))
+            if _inside(elements, i, check) and elements[i]["attrs"].get("name") == "csrf_token"] == [token]
+
+
+def test_check_now_shows_newer_version_and_upgrade_command(data_dir, monkeypatch):
+    _frozen(monkeypatch, False)
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+    version = _higher_version()
+    _github_answers(monkeypatch, version)
+
+    response = _post_token(client, "/settings/app/check", page.text)
+
+    assert response.status_code == 200, response.status_code
+    elements, section = _app_section(response.text)
+    text = _section_text(elements, section)
+    assert _t()("settings.update.status.available", latest=version) in text
+    codes = [_text(e) for i, e in enumerate(elements) if e["tag"] == "code" and _inside(elements, i, section)]
+    assert UPGRADE_COMMAND in codes
+    assert UPGRADE_COMMAND in README.read_text(encoding="utf-8")
+    assert _section_forms(elements, section, "/settings/app/update") == []
+    assert _section_forms(elements, section, "/settings/app/install") == []
+
+
+def test_check_now_up_to_date(data_dir, monkeypatch):
+    import chess_coach
+
+    _frozen(monkeypatch, True)
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+    _github_answers(monkeypatch, chess_coach.__version__)
+
+    response = _post_token(client, "/settings/app/check", page.text)
+
+    assert response.status_code == 200
+    elements, section = _app_section(response.text)
+    assert _t()("settings.update.status.current") in _section_text(elements, section)
+    assert _section_forms(elements, section, "/settings/app/update") == []
+
+
+def test_frozen_build_offers_update_then_progress_then_install(data_dir, monkeypatch):
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/ChessCoach-Setup-{version}.exe"
+    _store_update(latest=version, asset=asset, sha_asset=asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt")
+    client = _client(data_dir)
+
+    page = client.get(SETTINGS_URL)
+    elements, section = _app_section(page.text)
+    assert len(_section_forms(elements, section, "/settings/app/update")) == 1
+    assert UPGRADE_COMMAND not in _section_text(elements, section)
+
+    queued = _post_token(client, "/settings/app/update", page.text)
+    assert queued.status_code == 200
+    conn = db.connect()
+    try:
+        rows = conn.execute("SELECT id, state FROM jobs WHERE kind = 'update_app'").fetchall()
+        assert [row[1] for row in rows] == ["queued"]
+        conn.execute("UPDATE jobs SET state = 'running', done = 50, total = 200, owner_pid = ? WHERE id = ?",
+                     (os.getpid(), rows[0][0]))
+        conn.commit()
+    finally:
+        conn.close()
+
+    running = client.get(SETTINGS_URL)
+    elements, section = _app_section(running.text)
+    bars = [e for i, e in enumerate(elements) if e["tag"] == "progress" and _inside(elements, i, section)]
+    assert len(bars) == 1 and bars[0]["attrs"].get("value") == "25"
+    assert _section_forms(elements, section, "/settings/app/update") == []
+
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'done', finished_at = datetime('now') WHERE kind = 'update_app'")
+        conn.commit()
+    finally:
+        conn.close()
+    _verified_installer(version)
+
+    ready = client.get(SETTINGS_URL)
+    elements, section = _app_section(ready.text)
+    assert len(_section_forms(elements, section, "/settings/app/install")) == 1
+    assert _section_forms(elements, section, "/settings/app/update") == []
+
+
+def test_update_refused_outside_frozen_build(data_dir, monkeypatch):
+    _frozen(monkeypatch, False)
+    version = _higher_version()
+    _store_update(latest=version, asset="https://github.com/x", sha_asset="https://github.com/y")
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+
+    response = _post_token(client, "/settings/app/update", page.text)
+
+    assert response.status_code == 200
+    elements, section = _app_section(response.text)
+    assert any(_is_error_marker(e) for i, e in enumerate(elements) if _inside(elements, i, section))
+    conn = db.connect()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM jobs WHERE kind = 'update_app'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_install_starts_verified_installer_and_quits(data_dir, monkeypatch):
+    from chess_coach import updates
+
+    _frozen(monkeypatch, True)
+    installer = _verified_installer(_higher_version())
+    launched, stopped = [], []
+    monkeypatch.setattr(updates, "launch", launched.append)
+    client = _client(data_dir)
+    client.app.state.shutdown = lambda: stopped.append(True)
+    page = client.get(SETTINGS_URL)
+
+    response = _post_token(client, "/settings/app/install", page.text)
+
+    assert response.status_code == 200
+    assert launched == [installer]
+    assert stopped == [True]
+
+
+def test_install_launch_arguments(monkeypatch, tmp_path):
+    import subprocess
+
+    from chess_coach import updates
+
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: started.append((args, kwargs)))
+
+    updates.launch(tmp_path / "ChessCoach-Setup-9.9.9.exe")
+
+    assert len(started) == 1
+    args, kwargs = started[0]
+    assert args == [str(tmp_path / "ChessCoach-Setup-9.9.9.exe"), "/SILENT", "/SUPPRESSMSGBOXES"]
+    if os.name == "nt":
+        assert kwargs["creationflags"] & subprocess.DETACHED_PROCESS
+
+
+def test_install_without_verified_installer_starts_nothing(data_dir, monkeypatch):
+    from chess_coach import updates
+
+    _frozen(monkeypatch, True)
+    installer = _verified_installer(_higher_version())
+    installer.write_bytes(b"changed after the check")
+    launched, stopped = [], []
+    monkeypatch.setattr(updates, "launch", launched.append)
+    client = _client(data_dir)
+    client.app.state.shutdown = lambda: stopped.append(True)
+    page = client.get(SETTINGS_URL)
+
+    response = _post_token(client, "/settings/app/install", page.text)
+
+    assert response.status_code == 200
+    assert launched == [] and stopped == []
+    elements, section = _app_section(response.text)
+    assert any(_is_error_marker(e) for i, e in enumerate(elements) if _inside(elements, i, section))
+
+
+def test_install_without_installer_plain_post_shows_error(data_dir, monkeypatch):
+    """AC-12: a plain form POST (no htmx) without a verified installer shows the error in the App section."""
+    from chess_coach import updates
+
+    _frozen(monkeypatch, True)
+    launched = []
+    monkeypatch.setattr(updates, "launch", launched.append)
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+    field, token = _csrf_token(page.text)
+
+    response = client.post("/settings/app/install", data={field: token, "csrf_token": token},
+                           headers={"X-CSRF-Token": token}, follow_redirects=True)
+
+    assert launched == []
+    elements, section = _app_section(response.text)
+    assert any(_is_error_marker(e) for i, e in enumerate(elements) if _inside(elements, i, section))
+
+
+def test_older_installer_offers_update_not_install(data_dir, monkeypatch):
+    """AC-23: a verified installer older than the latest version found offers Update; install starts nothing."""
+    from chess_coach import updates
+
+    _frozen(monkeypatch, True)
+    downloaded = _higher_version()
+    parts = downloaded.split(".")
+    parts[-1] = str(int(parts[-1]) + 1)
+    latest = ".".join(parts)
+    installer = _verified_installer(downloaded)
+    stored = json.loads(updates.state_path().read_text(encoding="utf-8"))
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{latest}/ChessCoach-Setup-{latest}.exe"
+    stored.update(latest=latest, asset=asset, sha_asset=asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt")
+    updates.state_path().write_text(json.dumps(stored), encoding="utf-8")
+    launched, stopped = [], []
+    monkeypatch.setattr(updates, "launch", launched.append)
+    client = _client(data_dir)
+    client.app.state.shutdown = lambda: stopped.append(True)
+
+    page = client.get(SETTINGS_URL)
+    elements, section = _app_section(page.text)
+    assert len(_section_forms(elements, section, "/settings/app/update")) == 1
+    assert _section_forms(elements, section, "/settings/app/install") == []
+
+    response = _post_token(client, "/settings/app/install", page.text)
+
+    assert launched == [] and stopped == []
+    elements, section = _app_section(response.text)
+    assert any(_is_error_marker(e) for i, e in enumerate(elements) if _inside(elements, i, section))
+    assert installer.exists()
+
+    # The same installer once it is the latest version found is offered.
+    stored.update(latest=downloaded)
+    updates.state_path().write_text(json.dumps(stored), encoding="utf-8")
+    elements, section = _app_section(client.get(SETTINGS_URL).text)
+    assert len(_section_forms(elements, section, "/settings/app/install")) == 1
+    assert _section_forms(elements, section, "/settings/app/update") == []
+
+
+def test_install_htmx_success_replaces_whole_page(data_dir, monkeypatch):
+    """AC-12: after an htmx install the app has stopped, so the answer replaces the page body, not the App section."""
+    from chess_coach import updates
+
+    _frozen(monkeypatch, True)
+    _verified_installer(_higher_version())
+    monkeypatch.setattr(updates, "launch", lambda path: None)
+    client = _client(data_dir)
+    client.app.state.shutdown = lambda: None
+    page = client.get(SETTINGS_URL)
+
+    response = _post_token(client, "/settings/app/install", page.text)
+
+    assert response.status_code == 200
+    assert response.headers.get("HX-Retarget") == "body"
+
+
+def test_version_row_between_check_updates_and_save(data_dir, monkeypatch):
+    """The Version row comes right after the "Check for updates" control and before the group's Save button."""
+    _frozen(monkeypatch, False)
+    page = _client(data_dir).get(SETTINGS_URL)
+    elements = _tree(page.text)
+    check_updates = _control(elements, "app.check_updates")
+    group_form = _form_of(elements, check_updates)
+    rows = [i for i, e in enumerate(elements) if e["attrs"].get("id") == "group-app-version"]
+    save_text = _t()("settings.save")
+    saves = [i for i, e in enumerate(elements) if e["tag"] == "button" and "form" not in e["attrs"]
+             and _form_of(elements, i) == group_form and _text(e) == save_text]
+
+    assert len(rows) == 1 and len(saves) == 1
+    assert check_updates < rows[0] < saves[0]
+    assert _form_of(elements, rows[0]) == group_form
+    # No other field of the group sits between "Check for updates" and the Version row.
+    fields_between = [i for i in range(check_updates + 1, rows[0])
+                      if elements[i]["tag"] in ("input", "select", "textarea") and elements[i]["attrs"].get("name")
+                      and "csrf" not in elements[i]["attrs"]["name"].lower()
+                      and elements[i]["attrs"]["name"] != "app.check_updates"]
+    assert fields_between == []
+
+
+def _status(client):
+    return client.get("/settings/app/status", headers={"HX-Request": "true"}, follow_redirects=False)
+
+
+VERSION_ROW = "group-app-version"
+VERSION_FORMS = "group-app-version-forms"
+
+
+def _ids(elements, element_id):
+    return [i for i, e in enumerate(elements) if e["attrs"].get("id") == element_id]
+
+
+def _row_button_form(elements, row, action):
+    """The form a button of the Version row points at (`form` attribute) that posts to `action`, or None."""
+    for i, e in enumerate(elements):
+        if e["tag"] == "button" and _inside(elements, i, row) and e["attrs"].get("form"):
+            forms = [f for f in _ids(elements, e["attrs"]["form"]) if elements[f]["tag"] == "form"]
+            if len(forms) == 1 and elements[forms[0]]["attrs"].get("action") == action:
+                return forms[0]
+    return None
+
+
+def test_status_poll_swaps_row_and_brings_forms_out_of_band(data_dir, monkeypatch):
+    """AC-13, AC-27: the status poll swaps the Version row alone (no retarget to the whole App section, so unsaved
+    edits of the App fields stay); the row's action forms come out of band, so the Install button the row gains
+    when the job ends finds its form."""
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/ChessCoach-Setup-{version}.exe"
+    _store_update(latest=version, asset=asset, sha_asset=asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt")
+    from chess_coach import jobs
+
+    client = _client(data_dir)
+    conn = db.connect()
+    try:
+        job_id = jobs.queue("update_app", {"version": version}, conn)
+        conn.execute("UPDATE jobs SET state = 'running', done = 10, total = 100, owner_pid = ? WHERE id = ?",
+                     (os.getpid(), job_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # The page while the job runs: the poller selects and replaces the Version row only.
+    elements = _tree(client.get(SETTINGS_URL).text)
+    rows = _ids(elements, VERSION_ROW)
+    assert len(rows) == 1
+    pollers = [e for i, e in enumerate(elements) if e["attrs"].get("hx-get") == "/settings/app/status"]
+    assert len(pollers) == 1
+    assert pollers[0]["attrs"].get("hx-select") == f"#{VERSION_ROW}"
+    assert pollers[0]["attrs"].get("hx-target") == f"#{VERSION_ROW}"
+    assert pollers[0]["attrs"].get("hx-swap") == "outerHTML"
+    # The full page has the forms holder (the out-of-band target), not marked out of band itself.
+    holders = _ids(elements, VERSION_FORMS)
+    assert len(holders) == 1 and "hx-swap-oob" not in elements[holders[0]]["attrs"]
+    assert not _inside(elements, holders[0], rows[0])
+
+    running = _status(client)
+    assert running.status_code == 200
+    for header in ("HX-Retarget", "HX-Reselect", "HX-Reswap"):
+        assert header not in running.headers, header
+
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'done', finished_at = datetime('now') WHERE id = ?", (job_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    _verified_installer(version)
+
+    ended = _status(client)
+
+    assert ended.status_code == 200
+    for header in ("HX-Retarget", "HX-Reselect", "HX-Reswap"):
+        assert header not in ended.headers, header
+    elements = _tree(ended.text)
+    rows = _ids(elements, VERSION_ROW)
+    holders = _ids(elements, VERSION_FORMS)
+    assert len(rows) == 1 and len(holders) == 1
+    assert elements[holders[0]]["attrs"].get("hx-swap-oob") == "true"
+    assert not _inside(elements, holders[0], rows[0])
+    # The row's Install button points at a form inside the out-of-band holder.
+    install = _row_button_form(elements, rows[0], "/settings/app/install")
+    assert install is not None
+    assert _inside(elements, install, holders[0])
+    assert elements[install]["attrs"].get("method", "").lower() == "post"
+    _, token = _csrf_token(ended.text)
+    assert [elements[i]["attrs"].get("value") for i in range(len(elements))
+            if _inside(elements, i, install) and elements[i]["attrs"].get("name") == "csrf_token"] == [token]
+
+
+def test_check_and_update_answers_have_no_out_of_band_forms(data_dir, monkeypatch):
+    """AC-27: only the poll answer carries the forms out of band; the answers that swap the whole App section
+    keep them inside it."""
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/ChessCoach-Setup-{version}.exe"
+    _store_update(latest=version, asset=asset, sha_asset=asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt")
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+
+    queued = _post_token(client, "/settings/app/update", page.text)
+
+    assert queued.status_code == 200
+    elements, section = _app_section(queued.text)
+    holders = _ids(elements, VERSION_FORMS)
+    assert len(holders) == 1 and _inside(elements, holders[0], section)
+    assert "hx-swap-oob" not in elements[holders[0]]["attrs"]
+
+
+@pytest.mark.parametrize("missing", ["asset", "sha_asset"])
+def test_update_needs_both_release_assets(data_dir, monkeypatch, missing):
+    """AC-25: without the installer or the SHA256SUMS asset no Update is offered and POST /settings/app/update
+    queues nothing."""
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/ChessCoach-Setup-{version}.exe"
+    record = {"latest": version, "asset": asset, "sha_asset": asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt"}
+    record[missing] = None
+    _store_update(**record)
+    client = _client(data_dir)
+
+    page = client.get(SETTINGS_URL)
+    elements, section = _app_section(page.text)
+    assert _t()("settings.update.status.available", latest=version) in _section_text(elements, section)
+    assert _section_forms(elements, section, "/settings/app/update") == []
+    assert _section_forms(elements, section, "/settings/app/install") == []
+
+    response = _post_token(client, "/settings/app/update", page.text)
+
+    assert response.status_code == 200
+    elements, section = _app_section(response.text)
+    assert any(_is_error_marker(e) for i, e in enumerate(elements) if _inside(elements, i, section))
+    conn = db.connect()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM jobs WHERE kind = 'update_app'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_update_twice_queues_one_job(data_dir, monkeypatch):
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/ChessCoach-Setup-{version}.exe"
+    _store_update(latest=version, asset=asset, sha_asset=asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt")
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+
+    _post_token(client, "/settings/app/update", page.text)
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'running', owner_pid = ? WHERE kind = 'update_app'", (os.getpid(),))
+        conn.commit()
+    finally:
+        conn.close()
+    _post_token(client, "/settings/app/update", page.text)
+
+    conn = db.connect()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM jobs WHERE kind = 'update_app'").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_failed_update_job_error_in_version_row(data_dir, monkeypatch):
+    """AC-25, AC-29: a failed `update_app` job of the latest version shows its error in the Version row while the
+    newer version is available."""
+    from chess_coach import jobs
+
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/ChessCoach-Setup-{version}.exe"
+    _store_update(latest=version, asset=asset, sha_asset=asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt")
+    message = "the downloaded file does not match its SHA-256"
+    job_id = jobs.queue("update_app", {"version": version})
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'failed', message = ?, finished_at = datetime('now') WHERE id = ?",
+                     (message, job_id))
+        conn.commit()
+    finally:
+        conn.close()
+    client = _client(data_dir)
+
+    elements = _tree(client.get(SETTINGS_URL).text)
+    rows = [i for i, e in enumerate(elements) if e["attrs"].get("id") == "group-app-version"]
+    assert len(rows) == 1
+    errors = [e for i, e in enumerate(elements) if _is_error_marker(e) and _inside(elements, i, rows[0])]
+    assert len(errors) == 1 and message in _text(errors[0])
+    # Update can be tried again.
+    elements, section = _app_section(client.get(SETTINGS_URL).text)
+    assert len(_section_forms(elements, section, "/settings/app/update")) == 1
+
+    # Once no newer version is known, the old failure is not shown.
+    import chess_coach
+
+    _store_update(latest=chess_coach.__version__)
+    elements = _tree(client.get(SETTINGS_URL).text)
+    rows = [i for i, e in enumerate(elements) if e["attrs"].get("id") == "group-app-version"]
+    assert message not in _text(elements[rows[0]])
+
+
+def _failed_update_job(version, message):
+    from chess_coach import jobs
+
+    job_id = jobs.queue("update_app", {"version": version})
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'failed', message = ?, finished_at = datetime('now') WHERE id = ?",
+                     (message, job_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _row_errors(html):
+    elements = _tree(html)
+    rows = _ids(elements, VERSION_ROW)
+    assert len(rows) == 1
+    return elements, rows[0], [e for i, e in enumerate(elements) if _is_error_marker(e) and _inside(elements, i, rows[0])]
+
+
+def test_update_job_queued_with_latest_version(data_dir, monkeypatch):
+    """AC-29: "Update" queues the `update_app` job with the latest version found as its `version` param."""
+    from chess_coach import jobs
+
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/ChessCoach-Setup-{version}.exe"
+    _store_update(latest=version, asset=asset, sha_asset=asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt")
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+
+    response = _post_token(client, "/settings/app/update", page.text)
+
+    assert response.status_code == 200
+    job = jobs.last("update_app")
+    assert job is not None and job["params"] == {"version": version}
+
+
+def test_failed_update_job_error_only_for_its_version(data_dir, monkeypatch):
+    """AC-29: a failed job that downloaded an older version shows no error once a newer version is found."""
+    _frozen(monkeypatch, True)
+    older = _higher_version()
+    parts = older.split(".")
+    parts[-1] = str(int(parts[-1]) + 1)
+    latest = ".".join(parts)
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{latest}/ChessCoach-Setup-{latest}.exe"
+    _store_update(latest=latest, asset=asset, sha_asset=asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt")
+    message = "the downloaded file does not match its SHA-256"
+    _failed_update_job(older, message)
+    client = _client(data_dir)
+
+    elements, row, errors = _row_errors(client.get(SETTINGS_URL).text)
+
+    assert errors == []
+    assert message not in _text(elements[row])
+    # Update is offered for the newer version.
+    elements, section = _app_section(client.get(SETTINGS_URL).text)
+    assert len(_section_forms(elements, section, "/settings/app/update")) == 1
+
+
+@pytest.mark.parametrize("case", ["no_sha_asset", "no_installer_asset", "not_frozen", "installer_ready"])
+def test_failed_update_job_error_only_when_update_offered(data_dir, monkeypatch, case):
+    """AC-29: the failed job of the latest version shows its error only when "Update" is offered."""
+    version = _higher_version()
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/ChessCoach-Setup-{version}.exe"
+    record = {"latest": version, "asset": asset, "sha_asset": asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt"}
+    if case == "no_sha_asset":
+        record["sha_asset"] = None
+    if case == "no_installer_asset":
+        record["asset"] = None
+    _frozen(monkeypatch, case != "not_frozen")
+    if case == "installer_ready":
+        _verified_installer(version)
+    else:
+        _store_update(**record)
+    message = "the downloaded file does not match its SHA-256"
+    _failed_update_job(version, message)
+    client = _client(data_dir)
+
+    html = client.get(SETTINGS_URL).text
+    elements, section = _app_section(html)
+    assert _section_forms(elements, section, "/settings/app/update") == []
+    elements, row, errors = _row_errors(html)
+    assert errors == []
+    assert message not in _text(elements[row])
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "cancelling"])
+def test_install_refused_while_update_job_active(data_dir, monkeypatch, state):
+    """AC-28: POST /settings/app/install starts nothing while an `update_app` job is queued or running, also
+    when it is being cancelled but still runs."""
+    from chess_coach import jobs, updates
+
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    installer = _verified_installer(version)
+    conn = db.connect()
+    try:
+        job_id = jobs.queue("update_app", {"version": version}, conn)
+        if state in ("running", "cancelling"):
+            conn.execute("UPDATE jobs SET state = 'running', owner_pid = ? WHERE id = ?", (os.getpid(), job_id))
+        if state == "cancelling":
+            conn.execute("UPDATE jobs SET cancel_requested = 1 WHERE id = ?", (job_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    launched, stopped = [], []
+    monkeypatch.setattr(updates, "launch", launched.append)
+    client = _client(data_dir)
+    client.app.state.shutdown = lambda: stopped.append(True)
+    page = client.get(SETTINGS_URL)
+
+    response = _post_token(client, "/settings/app/install", page.text)
+
+    assert launched == [] and stopped == []
+    assert response.headers.get("HX-Retarget") != "body"
+    elements, section = _app_section(response.text)
+    assert any(_is_error_marker(e) for i, e in enumerate(elements) if _inside(elements, i, section))
+    assert installer.exists()
+
+    # Once the job has ended, the same installer is started.
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'done', finished_at = datetime('now') WHERE id = ?", (job_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    _post_token(client, "/settings/app/install", page.text)
+    assert launched == [installer] and stopped == [True]
+
+
+def test_no_second_update_job_while_cancelled_one_runs(data_dir, monkeypatch):
+    """AC-25, AC-28: "Update" queues no second `update_app` job while a cancelled one still runs."""
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/ChessCoach-Setup-{version}.exe"
+    _store_update(latest=version, asset=asset, sha_asset=asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt")
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+    _post_token(client, "/settings/app/update", page.text)
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'running', owner_pid = ?, cancel_requested = 1 WHERE kind = 'update_app'",
+                     (os.getpid(),))
+        conn.commit()
+    finally:
+        conn.close()
+
+    _post_token(client, "/settings/app/update", page.text)
+
+    conn = db.connect()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM jobs WHERE kind = 'update_app'").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_failed_update_job_error_hidden_while_update_job_runs(data_dir, monkeypatch):
+    """AC-29: while a new `update_app` job runs, "Update" is not offered and the earlier failure is not shown."""
+    from chess_coach import jobs
+
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    asset = f"https://github.com/etobod/chess-coach/releases/download/v{version}/ChessCoach-Setup-{version}.exe"
+    _store_update(latest=version, asset=asset, sha_asset=asset.rsplit("/", 1)[0] + "/SHA256SUMS.txt")
+    message = "the downloaded file does not match its SHA-256"
+    _failed_update_job(version, message)
+    conn = db.connect()
+    try:
+        job_id = jobs.queue("update_app", {"version": version}, conn)
+        conn.execute("UPDATE jobs SET state = 'running', owner_pid = ? WHERE id = ?", (os.getpid(), job_id))
+        conn.commit()
+    finally:
+        conn.close()
+    client = _client(data_dir)
+
+    html = client.get(SETTINGS_URL).text
+    elements, section = _app_section(html)
+    assert _section_forms(elements, section, "/settings/app/update") == []
+    elements, row, errors = _row_errors(html)
+    assert errors == []
+    assert message not in _text(elements[row])
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_status_poll_opens_no_update_file_while_job_active(data_dir, monkeypatch, state):
+    """AC-30: while an `update_app` job is queued or running, the status poll opens no file in `<data>/updates/`."""
+    import builtins
+    import io
+
+    from chess_coach import jobs, updates
+
+    _frozen(monkeypatch, True)
+    version = _higher_version()
+    installer = _verified_installer(version)
+    conn = db.connect()
+    try:
+        job_id = jobs.queue("update_app", {"version": version}, conn)
+        if state == "running":
+            conn.execute("UPDATE jobs SET state = 'running', owner_pid = ? WHERE id = ?", (os.getpid(), job_id))
+        conn.commit()
+    finally:
+        conn.close()
+    client = _client(data_dir)
+    folder = updates.updates_dir().resolve()
+    opened = []
+
+    def recording(real):
+        def wrapper(file, *args, **kwargs):
+            if isinstance(file, (str, bytes, os.PathLike)):
+                path = Path(os.fsdecode(file)).resolve()
+                if path == folder or folder in path.parents:
+                    opened.append(path)
+            return real(file, *args, **kwargs)
+        return wrapper
+
+    monkeypatch.setattr(builtins, "open", recording(builtins.open))
+    monkeypatch.setattr(io, "open", recording(io.open))
+    monkeypatch.setattr(os, "open", recording(os.open))
+
+    response = _status(client)
+
+    assert response.status_code == 200
+    assert opened == []
+    # The recorder sees a read of the installer.
+    installer.read_bytes()
+    assert opened == [installer.resolve()]
+
+
+def test_update_settings_invalid_value_field_error(data_dir):
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+
+    for key, bad in (("app.update_repo", "not a repository"), ("app.update_check_hours", "0"),
+                     ("app.update_check_hours", "721"), ("app.doctor_engine_seconds", "121")):
+        response = _save_group(client, page.text, key, bad)
+        assert _has_field_error(response.text, key), (key, bad)
+    stored = Settings.load()
+    assert (stored.get("app.update_repo"), stored.get("app.update_check_hours"),
+            stored.get("app.doctor_engine_seconds")) == ("etobod/chess-coach", 24, 10)

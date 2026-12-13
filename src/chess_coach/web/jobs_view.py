@@ -14,6 +14,8 @@ from chess_coach.settings import Settings
 Translate = Callable[..., str]
 
 _URL = re.compile(r"https?://\S+")
+# The page a failed job's next step links to, by kind.
+NEXT_HREF = {"update_app": "/settings#group-app"}
 
 
 def _short(message: str) -> str:
@@ -52,7 +54,7 @@ def _duration(start: str | None, end: str | None) -> str:
 
 
 def _title(job: dict[str, Any], by_id: dict[int, profiles.Profile], t: Translate) -> str:
-    if job["kind"] in ("setup_engine", "lenses", "explain", "drills"):
+    if job["kind"] in ("setup_engine", "lenses", "explain", "drills", "update_app"):
         # Not tied to one account.
         return t(f"jobs.kind.{job['kind']}")
     profile = by_id.get(job["params"].get("profile_id"))
@@ -86,11 +88,17 @@ def _result(job: dict[str, Any], t: Translate) -> str:
         line = t(key, written=stats.get("written", 0), cost=f"{float(stats.get('cost_usd') or 0):.2f}")
         reviewed = int(stats.get("reviewed") or 0)
         return f"{line} · {t('jobs.result.reviewed', reviewed=reviewed)}" if reviewed > 0 else line
+    if job["kind"] == "update_app":
+        return t("jobs.result.update_app", version=stats.get("version", ""))
     return t("jobs.result.setup_engine")
 
 
 def next_step(job: dict[str, Any], t: Translate) -> str:
     """The advice for a failed job, by its cause (`jobs.failure_cause`); older jobs without one get the general line."""
+    if job["kind"] == "update_app":
+        # Its next step is in Settings › App ("Check now", then "Update"), never the engine download.
+        return t("jobs.next.update_app", settings=t("nav.settings"), app_group=t("settings.group.app"),
+                 check=t("settings.update.check"), update=t("settings.update.update"))
     cause = (job["stats"] or {}).get("cause")
     if cause not in jobs.FAILURE_CAUSES:
         cause = "other"
@@ -126,6 +134,8 @@ def _item(job: dict[str, Any], by_id: dict[int, profiles.Profile], t: Translate)
         "detail_full": failed_text if _short(failed_text) != failed_text else "",
         # What the player can do about a failed job, in the UI language.
         "next_step": next_step(job, t) if job["state"] == "failed" else "",
+        # Where the next step is done, when it is a page of its own (a failed app update: Settings › App).
+        "next_href": NEXT_HREF.get(job["kind"], "") if job["state"] == "failed" else "",
         "cancelling": bool(job.get("cancel_requested")),
         "started": started.strftime("%Y-%m-%d %H:%M") if started else "",
         "duration": _duration(job["started_at"], job["finished_at"]),

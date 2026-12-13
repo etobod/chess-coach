@@ -1,0 +1,59 @@
+# Builds the Windows installer for a pushed version tag (v<version>) and attaches it,
+# with its checksums, to the GitHub release of that tag.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the package with the dev and build extras
+        run: python -m pip install -e ".[dev,build]"
+
+      - name: Check that the tag matches chess_coach.__version__
+        shell: bash
+        run: python tools/check_tag.py "$GITHUB_REF_NAME"
+
+      - name: Fast tests
+        run: python -m pytest -q --ignore=tests/web
+
+      - name: Inno Setup (preinstalled on the runner, else from Chocolatey)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $default = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not $iscc -and -not (Test-Path $default)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build the program folder and the installer
+        run: python tools/build_installer.py
+
+      - name: Check that the installer was built
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          test -f "dist/ChessCoach-Setup-${version}.exe"
+          test -f dist/SHA256SUMS.txt
+
+      - name: Create the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME"
+          "dist/ChessCoach-Setup-${GITHUB_REF_NAME#v}.exe" dist/SHA256SUMS.txt
+          --title "Chess Coach ${GITHUB_REF_NAME#v}"
+          --notes-file packaging/RELEASE-NOTES.md

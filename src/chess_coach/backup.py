@@ -238,7 +238,8 @@ def reset_all() -> ResetLeft:
     app starts again at the welcome screen. A start-at-login entry the settings had turned on is removed with them,
     and so are the copies of the data left in the data folder by an interrupted download or snapshot.
     The database file and its schema stay, so connections opened before keep working; the downloaded engine,
-    the logs, the session key and the instance files are not touched.
+    the logs, the session key, the instance files, the update check's `update.json` and the downloaded installer
+    folder `updates/` are not touched.
     Refused with `ResetRefused` while a job is queued or running: the check and the deletion are one
     `BEGIN IMMEDIATE` transaction. The reset holds the data lock `data.lock`, shared across processes, from before
     that transaction to the end of its sweep: a backup being written, in this process or another one, is waited

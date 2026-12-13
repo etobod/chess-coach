@@ -600,3 +600,51 @@ def test_explain_reviewed_line(data_dir, monkeypatch):
              for word in after[j1:j2]]
     assert added, "the page reads the same with 5 notes reviewed as with none"
     assert any("5" in word for word in added), added
+
+
+# ------------------------------------------- plan 073 M6: the app update job on the Jobs page (AC-15)
+
+
+def test_update_app_job_texts(data_dir, monkeypatch):
+    _no_network(monkeypatch)
+    _settings(app__auto_sync_on_start=False)
+    done = _insert_job("update_app", {}, "done", finished=True)
+    _set_stats(done, {"installer": "ChessCoach-Setup-7.8.9.exe", "sha256": "0" * 64, "version": "7.8.9"})
+    failed = _insert_job("update_app", {}, "failed", finished=True)
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE jobs SET message = ? WHERE id = ?", ("the downloaded file does not match", failed))
+        conn.commit()
+    finally:
+        conn.close()
+    _set_stats(failed, {"cause": "other"})
+
+    page = _client(data_dir).get("/jobs")
+
+    assert page.status_code == 200, page.status_code
+    html = _unescaped(page.text)
+    t = i18n.translator(Settings.load().get("ui.language"))
+    assert t("jobs.kind.update_app") in html
+    assert t("jobs.account_gone") not in html
+    result = t("jobs.result.update_app", version="7.8.9")
+    assert result in html and "7.8.9" in result
+
+    elements = _tree(page.text)
+    links = [e for e in elements if e["tag"] == "a" and e["attrs"].get("href") == "/settings#group-app"]
+    assert len(links) == 1
+    advice = _unescaped(" ".join("".join(links[0]["text"]).split()))
+    assert advice
+    assert t("jobs.engine.download") not in advice
+
+
+def test_update_app_running_text(data_dir, monkeypatch):
+    _no_network(monkeypatch)
+    _settings(app__auto_sync_on_start=False)
+    _insert_job("update_app", {}, "running", done=10, total=100, owner_pid=os.getpid())
+
+    page = _client(data_dir).get("/jobs")
+
+    assert page.status_code == 200
+    t = i18n.translator(Settings.load().get("ui.language"))
+    assert t("jobs.running.update_app") in _unescaped(page.text)
+    assert t("jobs.kind.update_app") in _unescaped(page.text)
