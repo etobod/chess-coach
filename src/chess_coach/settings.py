@@ -429,6 +429,12 @@ FIELDS: list[Field] = [
     Field(key="app.auto_sync_on_start", type="bool", default=True, group="app", label="settings.app.auto_sync_on_start"),
     Field(key="app.start_with_windows", type="bool", default=False, group="app", label="settings.app.start_with_windows"),
     Field(key="app.check_updates", type="bool", default=True, group="app", label="settings.app.check_updates"),
+    # The launcher (plan 050): how long it waits for a running instance to answer, and for the start
+    # lock that another launcher holds while its server starts.
+    Field(key="app.instance_timeout_seconds", type="float", default=1.0, group="app",
+          label="settings.app.instance_timeout_seconds", minimum=0.1, maximum=10),
+    Field(key="app.start_lock_seconds", type="int", default=30, group="app",
+          label="settings.app.start_lock_seconds", minimum=1, maximum=300),
 ]
 
 

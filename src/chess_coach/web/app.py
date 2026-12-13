@@ -29,6 +29,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from chess_coach import db, drills, games, i18n, jobs, notes, paths, profiles, repertoire
 from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
 from chess_coach.engine.setup import find_engine
+from chess_coach.launcher import autostart
 from chess_coach.web import (accounts, dashboard_view, endgames_view, games_view, jobs_view, mistakes_view,
                              openings_view, report_view, settings_view, train_view)
 from chess_coach.settings import Settings, SettingsError
@@ -41,6 +42,8 @@ SESSION_COOKIE = "coach_session"
 CSRF_FIELD = "csrf_token"
 CSRF_HEADER = "x-csrf-token"
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
+# The setting whose change writes or removes the start-at-login entry (plan 050).
+AUTOSTART_KEY = "app.start_with_windows"
 # The form field of a repertoire upload.
 REPERTOIRE_FIELD = "file"
 
@@ -175,6 +178,10 @@ def create_app(
                   lifespan=_lifespan)
     app.state.port = port
     app.state.shutdown = shutdown
+    # The token of instance.json while a launcher or `coach serve` runs this app (plan 050).
+    app.state.instance_token = None
+    # Calls after each POST that succeeded, e.g. the tray refreshing its texts after a language change.
+    app.state.after_post = []
     allowed = {f"{host}:{port}" for host in LOCAL_HOSTS}
 
     @app.exception_handler(_Refused)
@@ -187,7 +194,14 @@ def create_app(
         # the browser at 127.0.0.1 (DNS rebinding) sends its own host name.
         if request.headers.get("host", "").lower() not in allowed:
             return PlainTextResponse("Forbidden", status_code=403)
-        return await call_next(request)
+        response = await call_next(request)
+        if request.method == "POST" and response.status_code < 400:
+            for call in list(app.state.after_post):
+                try:
+                    call()
+                except Exception:
+                    logger.exception("An after-POST call failed")
+        return response
 
     # Added last, so it runs first: the guards above read the session.
     app.add_middleware(SessionMiddleware, secret_key=_session_secret(folder), session_cookie=SESSION_COOKIE,
@@ -611,10 +625,17 @@ def create_app(
         lenses_before = jobs.lenses_values(settings)
         explain_before = jobs.explain_values(settings)
         training_before = jobs.training_values(settings)
+        autostart_before = settings.get(AUTOSTART_KEY)
         t = i18n.translator(settings.get("ui.language"))
         form = await request.form()
         choices = profile_choices()
         submitted, errors = settings_view.save_group(settings, group, form, t, {key for key, _ in choices})
+        if not errors and settings.get(AUTOSTART_KEY) != autostart_before:
+            # The login entry is written before the setting is saved: a failed write saves nothing.
+            try:
+                autostart.apply(bool(settings.get(AUTOSTART_KEY)))
+            except OSError as error:
+                errors = {AUTOSTART_KEY: t("settings.app.autostart_failed", error=str(error))}
         if errors:
             section = settings_view.group_view(Settings.load(), group, t, submitted=submitted, errors=errors,
                                                profile_keys=choices)
@@ -996,6 +1017,14 @@ def create_app(
     def cancel_job(request: Request, job_id: int) -> Response:
         jobs.cancel(job_id)
         return RedirectResponse("/jobs", status_code=303)
+
+    @app.get("/instance")
+    def instance_token(request: Request) -> Response:
+        # A launcher asks this to tell a live server from a stale instance.json.
+        token = app.state.instance_token
+        if token is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        return JSONResponse({"token": token})
 
     @app.post("/quit")
     def quit_app(request: Request) -> HTMLResponse:

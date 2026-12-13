@@ -17,7 +17,7 @@
     {% if f.widget == 'number' %}
     <input class="input input--number" id="{{ f.id }}" type="number" name="{{ f.key }}" value="{{ f.value }}"{% if f.min is not none %} min="{{ f.min }}"{% endif %}{% if f.max is not none %} max="{{ f.max }}"{% endif %} step="{{ f.step }}" inputmode="decimal"{% if f.error %} aria-invalid="true" aria-describedby="{{ err_id }}"{% endif %}>
     {% elif f.widget == 'toggle' %}
-    <input class="toggle" id="{{ f.id }}" type="checkbox" role="switch" name="{{ f.key }}" value="true"{% if f.checked %} checked{% endif %}>
+    <input class="toggle" id="{{ f.id }}" type="checkbox" role="switch" name="{{ f.key }}" value="true"{% if f.checked %} checked{% endif %}{% if f.error %} aria-invalid="true" aria-describedby="{{ err_id }}"{% endif %}>
     {% elif f.widget == 'segmented' %}
     <div class="segmented{% if swatches %} segmented--swatches{% endif %}" role="radiogroup" aria-labelledby="{{ f.id }}-label"{% if f.error %} aria-invalid="true" aria-describedby="{{ err_id }}"{% endif %}>
       {% for o in f.options %}

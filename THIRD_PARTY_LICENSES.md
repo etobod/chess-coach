@@ -36,3 +36,13 @@ The cm-chessboard licence text is in `src/chess_coach/web/static/vendor/cm-chess
 | Component | Files | Licence | Source |
 |---|---|---|---|
 | Impact Sounds by Kenney (kenney.nl), unchanged | `src/chess_coach/web/static/sounds/impactWood_light_000.ogg` (move), `src/chess_coach/web/static/sounds/impactWood_heavy_000.ogg` (capture) | CC0 1.0 | https://kenney.nl/assets/impact-sounds (files taken from the copy in https://github.com/drwhut/tabletop-club, `game/Sounds/`, which credits this pack as CC0) |
+
+## Python packages installed by pip
+
+Packages the app needs that pip installs from PyPI as separate packages. None
+of their code is copied into this repository or shipped with it.
+
+| Component | Used for | Licence | Source |
+|---|---|---|---|
+| pystray | the tray icon of the desktop launcher (`coach-app`) | LGPL-3.0 (installed as a separate package, never copied into the repository) | https://github.com/moses-palmer/pystray |
+| Pillow | the tray icon image and the icon builder `tools/build_icons.py` | HPND (MIT-CMU) | https://github.com/python-pillow/Pillow |

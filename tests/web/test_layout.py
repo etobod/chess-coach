@@ -244,3 +244,24 @@ def test_all_nav_pages_render(data_dir):
         response = client.get(href)
         assert response.status_code == 200, (href, response.status_code)
         assert _theme(response.text) == "dark", href
+
+
+def test_quit_page_names_launcher(data_dir):
+    """Plan 050 AC-15: the stopped page names `coach-app`, not `coach serve`, in both languages."""
+    _add_profile("chesscom", "alice")
+    texts = {}
+    for language in ("en", "pl"):
+        settings = Settings.load()
+        settings.set("ui.language", language)
+        settings.save()
+        app, client = _client(data_dir)
+        setattr(app.state, SHUTDOWN_ATTR, mock.Mock())
+        page = client.get("/")
+
+        response = _post(client, "/quit", page.text)
+
+        assert response.status_code == 200, response.status_code
+        assert "<code>coach-app</code>" in response.text
+        assert "coach serve" not in response.text
+        texts[language] = response.text
+    assert texts["en"] != texts["pl"]

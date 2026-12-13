@@ -53,3 +53,47 @@ def test_version():
     assert result.exit_code == 0
     assert result.stdout.strip() == chess_coach.__version__
     assert result.stdout.strip() == "0.1.0"
+
+
+# ------------------------------------------- plan 050 M4: start at login (AC-10, AC-11)
+
+
+def _record_autostart(monkeypatch, error=None):
+    from chess_coach.launcher import autostart
+
+    calls = []
+
+    def fake_apply(enabled, **kwargs):
+        calls.append(enabled)
+        if error is not None:
+            raise error
+
+    monkeypatch.setattr(autostart, "apply", fake_apply)
+    return calls
+
+
+def test_set_start_at_login_applies(data_dir, monkeypatch):
+    calls = _record_autostart(monkeypatch)
+
+    on = runner.invoke(app, ["settings", "set", "app.start_with_windows", "true"])
+
+    assert on.exit_code == 0, on.output
+    assert calls == [True]
+    assert _stored("app.start_with_windows") is True
+
+    off = runner.invoke(app, ["settings", "set", "app.start_with_windows", "false"])
+
+    assert off.exit_code == 0, off.output
+    assert calls == [True, False]
+    assert _stored("app.start_with_windows") is False
+
+
+def test_set_start_at_login_error(data_dir, monkeypatch):
+    calls = _record_autostart(monkeypatch, OSError("registry locked 3391"))
+
+    result = runner.invoke(app, ["settings", "set", "app.start_with_windows", "true"])
+
+    assert result.exit_code == 1
+    assert calls == [True]
+    assert "registry locked 3391" in result.output
+    assert _stored("app.start_with_windows") is False

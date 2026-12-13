@@ -760,3 +760,128 @@ def test_training_section(data_dir):
     shown = _page_text(refused.text)
     for part in message:
         assert part in shown, (part, shown)
+
+
+# ------------------------------------------- plan 050 M4: start at login (AC-10, AC-11, AC-12)
+
+AUTOSTART_KEY = "app.start_with_windows"
+
+
+def _record_autostart(monkeypatch, error=None):
+    from chess_coach.launcher import autostart
+
+    calls = []
+
+    def fake_apply(enabled, **kwargs):
+        calls.append(enabled)
+        if error is not None:
+            raise error
+
+    monkeypatch.setattr(autostart, "apply", fake_apply)
+    return calls
+
+
+def _save_toggle(client, html, key, on):
+    """Submit the group form holding the toggle `key`, checked or not."""
+    elements = _tree(html)
+    form = _form_of(elements, _control(elements, key))
+    values = _form_values(elements, form)
+    if on:
+        values[key] = [elements[_control(elements, key)]["attrs"].get("value", "on")]
+    else:
+        values.pop(key, None)
+    return _post(client, _form_url(elements, form), html, values)
+
+
+def test_start_at_login_saved(data_dir, monkeypatch):
+    _add_profile("chesscom", "alice")
+    calls = _record_autostart(monkeypatch)
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+
+    saved = _save_toggle(client, page.text, AUTOSTART_KEY, True)
+
+    assert saved.status_code in (200, 303), saved.status_code
+    assert calls == [True]
+    assert Settings.load().get(AUTOSTART_KEY) is True
+
+    page = client.get(SETTINGS_URL)
+    cleared = _save_toggle(client, page.text, AUTOSTART_KEY, False)
+
+    assert cleared.status_code in (200, 303), cleared.status_code
+    assert calls == [True, False]
+    assert Settings.load().get(AUTOSTART_KEY) is False
+
+
+def test_start_at_login_unchanged_not_applied(data_dir, monkeypatch):
+    _add_profile("chesscom", "alice")
+    calls = _record_autostart(monkeypatch)
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+
+    saved = _save_toggle(client, page.text, AUTOSTART_KEY, False)
+
+    assert saved.status_code in (200, 303), saved.status_code
+    assert calls == []
+
+
+def test_start_at_login_error(data_dir, monkeypatch):
+    _add_profile("chesscom", "alice")
+    calls = _record_autostart(monkeypatch, OSError("registry locked 3391"))
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+
+    response = _save_toggle(client, page.text, AUTOSTART_KEY, True)
+
+    assert calls == [True]
+    assert _has_field_error(response.text, AUTOSTART_KEY), response.text
+    assert "registry locked 3391" in response.text
+    assert Settings.load().get(AUTOSTART_KEY) is False
+    stored = data_dir / "settings.json"
+    if stored.is_file():
+        assert json.loads(stored.read_text(encoding="utf-8")).get(AUTOSTART_KEY) in (None, False)
+
+
+def test_start_at_login_label_by_system(monkeypatch):
+    import types
+
+    from chess_coach import i18n
+    from chess_coach.settings import FIELDS
+    from chess_coach.web import settings_view
+
+    field = next(field for field in FIELDS if field.key == AUTOSTART_KEY)
+    for language in ("en", "pl"):
+        t = i18n.translator(language)
+        windows, login = t("settings.app.start_with_windows"), t("settings.app.start_at_login")
+        assert "Windows" in windows and "Windows" not in login
+        for platform, expected in (("win32", windows), ("linux", login), ("darwin", login)):
+            monkeypatch.setattr(settings_view, "sys", types.SimpleNamespace(platform=platform))
+            assert settings_view.field_view(field, False, t)["label"] == expected, (language, platform)
+
+
+# ------------------------------------------- plan 050 AC-07: calls after a POST (the tray's language refresh)
+
+
+def test_after_post_calls_after_saved_post_only(data_dir):
+    _add_profile("chesscom", "alice")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(data_dir)
+    calls = []
+    app.state.after_post.append(lambda: calls.append(Settings.load().get("ui.language")))
+    client = TestClient(app, base_url=BASE_URL)
+    language = Settings.load().get("ui.language")
+    other = "pl" if language != "pl" else "en"
+
+    # A GET calls nothing.
+    page = client.get(SETTINGS_URL)
+    assert calls == []
+
+    # A POST without the CSRF token is refused and calls nothing.
+    refused = client.post(SETTINGS_URL + "/ui", data={"ui.language": other}, follow_redirects=False)
+    assert refused.status_code >= 400
+    assert calls == []
+
+    # A saved language change calls it once, after the new value is stored.
+    saved = _save_group(client, page.text, "ui.language", other)
+    assert saved.status_code in (200, 303), saved.status_code
+    assert calls == [other]

@@ -26,6 +26,8 @@ app.add_typer(repertoire_app, name="repertoire")
 
 
 _COLOR_HELP = "white or black"
+# Saving this setting also writes or removes the start-at-login entry (plan 050).
+AUTOSTART_KEY = "app.start_with_windows"
 
 
 def _say(text: str, err: bool = False) -> None:
@@ -162,7 +164,17 @@ def settings_set(key: str, value: str) -> None:
     try:
         before = jobs.lenses_values(settings)
         explain_before = jobs.explain_values(settings)
+        autostart_before = settings.get(AUTOSTART_KEY)
         settings.set_text(key, value)
+        if settings.get(AUTOSTART_KEY) != autostart_before:
+            from chess_coach.launcher import autostart
+
+            # The login entry first: when it cannot be written, the setting is not saved.
+            try:
+                autostart.apply(bool(settings.get(AUTOSTART_KEY)))
+            except OSError as error:
+                _say(f"error: {error}", err=True)
+                raise typer.Exit(1)
         settings.save()
     except SettingsError as error:
         _fail(error)
@@ -406,6 +418,20 @@ def analyze(
             failed = True
     if failed:
         raise typer.Exit(1)
+
+
+@app.command("shortcut")
+def shortcut() -> None:
+    """Put a Chess Coach icon on the desktop and in the Start menu (a second run replaces them)."""
+    from chess_coach.launcher import shortcut as shortcut_module
+
+    try:
+        made = shortcut_module.create()
+    except (shortcut_module.ShortcutError, OSError) as error:
+        _say(f"error: {error}", err=True)
+        raise typer.Exit(1)
+    for path in made:
+        _say(str(path))
 
 
 @app.command("serve")

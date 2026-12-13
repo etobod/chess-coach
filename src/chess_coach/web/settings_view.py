@@ -7,6 +7,7 @@ when one is refused. A secret input left empty keeps the stored value.
 from __future__ import annotations
 
 import math
+import sys
 from typing import Any, Callable, Mapping
 
 from datetime import datetime, timezone
@@ -80,13 +81,20 @@ def _widget(field: Field) -> str:
     }[field.type]
 
 
+def _label_key(field: Field) -> str:
+    """The field's label key; start at login is named after Windows only on Windows."""
+    if field.key == "app.start_with_windows" and sys.platform != "win32":
+        return "settings.app.start_at_login"
+    return field.label
+
+
 def field_view(field: Field, value: Any, t: Translate, *, error: str | None = None,
                profile_keys: list[tuple[str, str]] = (), is_set: bool = False) -> dict[str, Any]:
     """What the `settings_field` macro needs for one field; `value` is stored or as submitted."""
     view: dict[str, Any] = {
         "key": field.key,
         "id": "set-" + field.key.replace(".", "-"),
-        "label": t(field.label),
+        "label": t(_label_key(field)),
         "widget": _widget(field),
         "error": error,
     }
