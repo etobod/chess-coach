@@ -13,6 +13,7 @@ import logging
 import os
 import secrets
 import sqlite3
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
@@ -20,13 +21,14 @@ from urllib.parse import urlsplit
 
 import chess
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse,
+                               Response)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-from chess_coach import db, drills, games, i18n, jobs, notes, paths, profiles, repertoire
+from chess_coach import backup, db, drills, exports, games, i18n, jobs, notes, paths, profiles, repertoire
 from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
 from chess_coach.engine.setup import find_engine
 from chess_coach.launcher import autostart
@@ -43,7 +45,7 @@ CSRF_FIELD = "csrf_token"
 CSRF_HEADER = "x-csrf-token"
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 # The setting whose change writes or removes the start-at-login entry (plan 050).
-AUTOSTART_KEY = "app.start_with_windows"
+AUTOSTART_KEY = backup.AUTOSTART_KEY
 # The form field of a repertoire upload.
 REPERTOIRE_FIELD = "file"
 
@@ -583,14 +585,30 @@ def create_app(
             "error": error,
         }
 
+    def current_account(settings: Settings, t: settings_view.Translate) -> dict[str, str] | None:
+        """The account the Exports block downloads for: its `source:nick` key, nick and source name."""
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return None
+        return {"key": profile_key(profile), "username": profile.username,
+                "source_label": t(f"source.{profile.source}")}
+
+    def data_view(settings: Settings, t: settings_view.Translate) -> dict[str, Any]:
+        """The Data group of the settings page: backup, reset and the exports of the current account."""
+        return settings_view.data_view(current_account(settings, t), t)
+
     def settings_sections(settings: Settings, t: settings_view.Translate,
                           accounts_section: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        """Every group of the settings page, with Accounts after the interface group (mockup order)."""
+        """Every group of the settings page, with Accounts after the interface group and Data after the App
+        group (mockup order)."""
         choices = profile_choices()
         sections = [settings_view.group_view(settings, group, t, profile_keys=choices)
                     for group in settings_view.groups(settings)]
         place = next((i + 1 for i, s in enumerate(sections) if s["name"] == "ui"), 0)
         sections.insert(place, accounts_section or accounts_view(t))
+        # The Data group follows the App group, as a group of its own (mockup order).
+        place = next((i + 1 for i, s in enumerate(sections) if s.get("name") == "app"), len(sections))
+        sections.insert(place, data_view(settings, t))
         return sections
 
     @app.get("/settings", response_class=HTMLResponse)
@@ -616,6 +634,35 @@ def create_app(
             return page(request, "settings.html", "settings", sections=sections)
         return RedirectResponse(f"/settings#{section['id']}", status_code=303)
 
+    def reset_page(request: Request, error: str | None = None, status_code: int = 200,
+                   left: list[str] | None = None, autostart_left: bool = False) -> HTMLResponse:
+        """The confirmation page of the reset; `error` is `confirm` (box not ticked), `jobs` (a job queued
+        or running) or `left` (the data is deleted, but the files in `left` could not be, or the start-at-login
+        entry could not be removed when `autostart_left`)."""
+        response = page(request, "settings_reset.html", "settings",
+                        reset={"error": error, "left": left or [], "autostart_left": autostart_left})
+        response.status_code = status_code
+        return response
+
+    # Registered before POST /settings/{group}, which would answer 404 for the unknown group "reset".
+    @app.get("/settings/reset", response_class=HTMLResponse)
+    def settings_reset(request: Request) -> HTMLResponse:
+        return reset_page(request)
+
+    @app.post("/settings/reset")
+    async def settings_reset_confirm(request: Request) -> Response:
+        form = await request.form()
+        if not form.get("confirm"):
+            return reset_page(request, "confirm", 400)
+        try:
+            # Deleting every row may wait on a job's write lock: off the event loop.
+            left = await run_in_threadpool(backup.reset_all)
+        except backup.ResetRefused:
+            return reset_page(request, "jobs", 409)
+        if left:
+            return reset_page(request, "left", left=left.files, autostart_left=left.autostart)
+        return RedirectResponse("/", status_code=303)
+
     @app.post("/settings/{group}")
     async def save_settings_group(request: Request, group: str) -> Response:
         settings = Settings.load()
@@ -638,7 +685,7 @@ def create_app(
                 errors = {AUTOSTART_KEY: t("settings.app.autostart_failed", error=str(error))}
         if errors:
             section = settings_view.group_view(Settings.load(), group, t, submitted=submitted, errors=errors,
-                                               profile_keys=choices)
+                                 profile_keys=choices)
             return group_response(request, settings, section)
         settings.save()
         # Changed thresholds or lenses settings recompute the mistake categories (no engine).
@@ -661,7 +708,7 @@ def create_app(
         settings = Settings.load()
         t = i18n.translator(settings.get("ui.language"))
         section = settings_view.group_view(settings, "repertoire", t, profile_keys=profile_choices(),
-                                           repertoire_notes={color: (kind, text)})
+                             repertoire_notes={color: (kind, text)})
         if request.headers.get("hx-request") == "true":
             return templates.TemplateResponse(
                 request, "settings_group.html",
@@ -727,6 +774,56 @@ def create_app(
         t = i18n.translator(settings.get("ui.language"))
         section = settings_view.group_view(settings, field.group, t, profile_keys=profile_choices(), saved=True)
         return group_response(request, settings, section)
+
+    class TemporaryFileResponse(FileResponse):
+        """A file response that deletes its file once sending ends, also when the browser goes away or the
+        server stops mid-send (a background task is skipped then), and when the response is dropped unsent."""
+
+        def __init__(self, path: Path, **kwargs: Any) -> None:
+            super().__init__(path, **kwargs)
+            # Release runs once: at the end of sending, or when a response never sent is collected.
+            self._release = weakref.finalize(self, backup.release, Path(path))
+
+        async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                self._release()
+
+    @app.post("/data/backup")
+    async def download_backup(request: Request) -> Response:
+        target = backup.start_download()
+        try:
+            # Copying the database and zipping it may take a while: off the event loop. A request cancelled
+            # meanwhile releases the file, so the next download or a reset deletes it.
+            await run_in_threadpool(backup.write_backup, target)
+        except BaseException:
+            backup.release(target)
+            raise
+        name = f"chess-coach-backup-{date.today().isoformat()}.zip"
+        return TemporaryFileResponse(target, media_type="application/zip", filename=name)
+
+    def export_sync(kind: str) -> Response:
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return PlainTextResponse("No account", status_code=409)
+        found = exports.KINDS[kind]
+        conn = db.connect()
+        try:
+            text = found.render(conn, profile.id, settings)
+        finally:
+            conn.close()
+        name = exports.file_name(kind, profile, date.today())
+        return Response(text.encode("utf-8"), media_type=f"{found.media_type}; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.post("/data/export/{kind}")
+    async def download_export(request: Request, kind: str) -> Response:
+        if kind not in exports.KINDS:
+            return PlainTextResponse("Not Found", status_code=404)
+        # The Anki deck builds every game's facts: off the event loop.
+        return await run_in_threadpool(export_sync, kind)
 
     def accounts_response(request: Request, section: dict[str, Any]) -> Response:
         """The Accounts section after a change: the section alone for htmx, else the whole page."""

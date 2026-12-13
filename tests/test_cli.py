@@ -1,6 +1,11 @@
+import datetime as dt
+import zipfile
+from pathlib import Path
+
 from typer.testing import CliRunner
 
 import chess_coach
+from chess_coach import db, exports
 from chess_coach.cli import app
 from chess_coach.settings import Settings
 
@@ -97,3 +102,112 @@ def test_set_start_at_login_error(data_dir, monkeypatch):
     assert calls == [True]
     assert "registry locked 3391" in result.output
     assert _stored("app.start_with_windows") is False
+
+
+# ------------------------------------------- plan 054 M4: backup and export commands (AC-19, AC-20)
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _account(source, username, pgn_file):
+    """One account with one analysed game read from `pgn_file`; returns the profile id."""
+    conn = db.connect()
+    try:
+        profile_id = conn.execute("INSERT INTO profiles (source, username) VALUES (?, ?)",
+                                  (source, username)).lastrowid
+        conn.execute(
+            "INSERT INTO games (profile_id, source_game_id, played_at, color, result, time_class, pgn,"
+            " analyzed_at, analysis_engine_key) VALUES (?, ?, '2026-12-01T12:00:00Z', 'white', 'loss', 'rapid',"
+            " ?, '2026-12-02T00:00:00Z', 'e')",
+            (profile_id, f"{username}-1", (FIXTURES / pgn_file).read_text(encoding="utf-8")))
+        conn.commit()
+        return profile_id
+    finally:
+        conn.close()
+
+
+def _render(kind, profile_id):
+    conn = db.connect()
+    try:
+        return exports.KINDS[kind].render(conn, profile_id, Settings.load())
+    finally:
+        conn.close()
+
+
+def test_backup_command(data_dir, tmp_path, monkeypatch):
+    _account("lichess", "alice", "blunder_game.pgn")
+    target = tmp_path / "out" / "my-backup.zip"
+    target.parent.mkdir()
+
+    result = runner.invoke(app, ["backup", "--out", str(target)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == str(target)
+    with zipfile.ZipFile(target) as archive:
+        assert sorted(archive.namelist()) == ["coach.sqlite3", "manifest.json", "settings.json"]
+
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+
+    default = runner.invoke(app, ["backup"])
+
+    assert default.exit_code == 0, default.output
+    name = f"chess-coach-backup-{dt.date.today().isoformat()}.zip"
+    assert [path.name for path in here.iterdir()] == [name]
+    assert zipfile.is_zipfile(here / name)
+
+
+def test_export_command(data_dir, tmp_path, monkeypatch):
+    alice = _account("lichess", "alice", "blunder_game.pgn")
+    bob = _account("chesscom", "bob", "daily.pgn")
+    settings = Settings.load()
+    settings.set("profiles.current", "lichess:alice")
+    settings.save()
+    target = tmp_path / "alice.pgn"
+
+    result = runner.invoke(app, ["export", "pgn", "--out", str(target)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == str(target)
+    assert target.read_bytes() == _render("pgn", alice).encode("utf-8")
+
+    other = tmp_path / "bob.pgn"
+    picked = runner.invoke(app, ["export", "pgn", "--out", str(other), "--profile", "chesscom:bob"])
+
+    assert picked.exit_code == 0, picked.output
+    assert other.read_bytes() == _render("pgn", bob).encode("utf-8")
+    assert other.read_bytes() != target.read_bytes()
+
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+
+    default = runner.invoke(app, ["export", "csv"])
+
+    assert default.exit_code == 0, default.output
+    name = f"chess-coach-csv-lichess-alice-{dt.date.today().isoformat()}.csv"
+    assert [path.name for path in here.iterdir()] == [name]
+    assert (here / name).read_bytes() == _render("csv", alice).encode("utf-8")
+    assert (here / name).read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_export_command_errors(data_dir, tmp_path):
+    target = tmp_path / "out.txt"
+
+    none = runner.invoke(app, ["export", "anki", "--out", str(target)])
+
+    assert none.exit_code == 1
+    assert none.output.strip().startswith("error:")
+    assert not target.exists()
+
+    _account("lichess", "alice", "blunder_game.pgn")
+    unknown_kind = runner.invoke(app, ["export", "docx", "--out", str(target)])
+
+    assert unknown_kind.exit_code == 2
+    assert not target.exists()
+
+    unknown_profile = runner.invoke(app, ["export", "anki", "--out", str(target), "--profile", "lichess:nobody"])
+
+    assert unknown_profile.exit_code == 1
+    assert unknown_profile.output.strip().startswith("error:")
+    assert not target.exists()

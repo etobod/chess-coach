@@ -399,6 +399,12 @@
   --cc-wr-ba-value-min: 52px;     /* the value column, so "7.9 s" and "−0.38" line up right */
 }
 
+/* Reset confirmation page (theme-independent) */
+:root {
+  --cc-reset-side-min: 260px;     /* "Deleted" beside "Kept" when both fit, stacked on a phone */
+  --cc-reset-check: 18px;         /* the confirm checkbox: larger than a settings tick, it gates a delete */
+}
+
 [data-theme="light"] {
   color-scheme: light;
 

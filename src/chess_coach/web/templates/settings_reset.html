@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}{{ t('settings.reset.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+<div class="settings reset">
+  <div class="reset__body">
+    <h1 class="settings__title">{{ t('settings.reset.title') }}</h1>
+    <p class="reset__intro">{{ t('settings.reset.intro') }}</p>
+
+    <div class="reset__ledger">
+      <section class="reset__side reset__side--deleted" aria-labelledby="reset-deleted-title">
+        <h2 class="reset__side-title" id="reset-deleted-title"><svg class="reset__mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg>{{ t('settings.reset.deleted.title') }}</h2>
+        <ul class="reset__list">
+          <li>{{ t('settings.reset.deleted.accounts') }}</li>
+          <li>{{ t('settings.reset.deleted.games') }}</li>
+          <li>{{ t('settings.reset.deleted.notes') }}</li>
+          <li>{{ t('settings.reset.deleted.drills') }}</li>
+          <li>{{ t('settings.reset.deleted.settings') }}</li>
+          <li>{{ t('settings.reset.deleted.repertoire') }}</li>
+        </ul>
+      </section>
+      <section class="reset__side reset__side--kept" aria-labelledby="reset-kept-title">
+        <h2 class="reset__side-title" id="reset-kept-title"><svg class="reset__mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12l5 5 9-10"/></svg>{{ t('settings.reset.kept.title') }}</h2>
+        <ul class="reset__list">
+          <li>{{ t('settings.reset.kept.engine') }}</li>
+          <li>{{ t('settings.reset.kept.ai_spend') }}</li>
+          <li>{{ t('settings.reset.kept.remote') }}</li>
+        </ul>
+      </section>
+    </div>
+
+    {#- A plain form without hx-* attributes, so the browser saves the file. -#}
+    <form class="reset__panel data-row" method="post" action="/data/backup">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="data-row__text">
+        <span class="field__label">{{ t('settings.reset.backup.label') }}</span>
+        <span class="field__help" id="reset-backup-help">{{ t('settings.reset.backup.help') }}</span>
+      </div>
+      <button type="submit" class="button button--outline data-row__button" aria-describedby="reset-backup-help">{{ t('settings.reset.backup.button') }}</button>
+    </form>
+
+    <form class="reset__panel reset__confirm" method="post" action="/settings/reset">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="reset__check">
+        <input type="checkbox" name="confirm" value="true" required{% if reset.error == "confirm" %} aria-invalid="true" aria-describedby="reset-confirm-error"{% endif %}>
+        <span>{{ t('settings.reset.confirm.label') }}</span>
+      </label>
+      {% if reset.error == "confirm" %}<p class="field__error" id="reset-confirm-error" role="alert">{{ t('settings.reset.confirm.error') }}</p>{% endif %}
+      {% if reset.error == "jobs" %}<p class="field__error" role="alert">{{ t('settings.reset.jobs.error') }} <a class="reset__link" href="/jobs">{{ t('settings.reset.jobs.link') }}</a></p>{% endif %}
+      {% if reset.error == "left" %}<p class="field__error" role="alert">{% if reset.left %}{{ t('settings.reset.left.error', files=reset.left|join(', ')) }}{% endif %}{% if reset.left and reset.autostart_left %} {% endif %}{% if reset.autostart_left %}{{ t('settings.reset.left.autostart') }}{% endif %}</p>{% endif %}
+      <div class="reset__actions">
+        <a class="button button--ghost" href="/settings">{{ t('settings.reset.cancel') }}</a>
+        <button type="submit" class="button button--danger">{{ t('settings.reset.submit') }}</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

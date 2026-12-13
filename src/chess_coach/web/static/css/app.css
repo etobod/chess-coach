@@ -1373,6 +1373,200 @@ code {
   margin: 0;
 }
 
+/* ---------- Data and Exports blocks (settings, App group) ---------- */
+
+/* the same rhythm as the repertoire files: a titled block, then one row per action */
+.data-block {
+  margin-top: var(--cc-space-4);
+  padding-top: var(--cc-space-4);
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.data-block__title {
+  margin: 0 0 var(--cc-space-1);
+  font-size: var(--cc-fs-md);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.data-block__help {
+  margin: 0 0 var(--cc-space-3);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+  color: var(--cc-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.data-block__help--empty {
+  margin-bottom: var(--cc-space-1);
+}
+
+.data-block__link {
+  color: var(--cc-link);
+  font-weight: var(--cc-fw-medium);
+}
+
+/* text on the left, the button on the right, wrapping under at narrow widths */
+.data-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-4);
+  margin: 0;
+  padding: var(--cc-space-3) 0;
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.data-row__text {
+  flex: 1 1 var(--cc-settings-label-min);
+  min-width: 0;
+}
+
+.data-row__text .field__help {
+  margin-top: var(--cc-space-1);
+  line-height: var(--cc-lh);
+}
+
+.data-row__button {
+  flex: none;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+/* ---------- Reset confirmation page ---------- */
+
+/* the settings column's left edge, one reading column wide */
+.reset__body {
+  max-width: var(--cc-settings-main-max);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-4);
+}
+
+.reset__intro {
+  margin: 0;
+  max-width: var(--cc-read-measure);
+  line-height: var(--cc-lh);
+  color: var(--cc-text-muted);
+}
+
+/* what goes beside what stays: the one loud surface of the page is the "Deleted" side */
+.reset__ledger {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--cc-reset-side-min)), 1fr));
+  gap: var(--cc-space-4);
+}
+
+.reset__side {
+  min-width: 0;
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.reset__side--deleted {
+  background: var(--cc-blunder-soft);
+}
+
+.reset__side-title {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+  margin: 0 0 var(--cc-space-3);
+  font-size: var(--cc-fs-lg);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+.reset__side--deleted .reset__side-title {
+  color: var(--cc-blunder-text);
+}
+
+.reset__side--kept .reset__side-title {
+  color: var(--cc-good);
+}
+
+.reset__mark {
+  flex: none;
+  width: var(--cc-icon-sm);
+  height: var(--cc-icon-sm);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--cc-step-stroke);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.reset__list {
+  margin: 0;
+  padding-left: var(--cc-space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+  font-size: var(--cc-fs-md);
+  line-height: var(--cc-lh);
+  overflow-wrap: anywhere;
+}
+
+.reset__list li::marker {
+  color: var(--cc-text-faint);
+}
+
+/* the backup row and the confirm form: plain panels, the row keeps its data-row layout */
+.reset .reset__panel {
+  margin: 0;
+  padding: var(--cc-space-3) var(--cc-space-4);
+  border: 0;
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+}
+
+.reset__confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.reset__check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cc-space-3);
+  min-height: var(--cc-hit);
+  padding-top: var(--cc-space-2);
+  font-weight: var(--cc-fw-medium);
+  line-height: var(--cc-lh);
+  cursor: pointer;
+}
+
+.reset__check input {
+  flex: none;
+  width: var(--cc-reset-check);
+  height: var(--cc-reset-check);
+  margin: calc((var(--cc-lh) * 1em - var(--cc-reset-check)) / 2) 0 0;
+  accent-color: var(--cc-blunder);
+  cursor: pointer;
+}
+
+.reset__confirm .field__error {
+  flex: none;
+  line-height: var(--cc-lh);
+}
+
+.reset__link {
+  color: var(--cc-link);
+  font-weight: var(--cc-fw-medium);
+}
+
+.reset__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--cc-space-3);
+  padding-top: var(--cc-space-3);
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
 /* ---------- Progress bars (shared by the jobs card and the top-bar line) ---------- */
 
 .jobs__bar,

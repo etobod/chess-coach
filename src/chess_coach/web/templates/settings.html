@@ -13,7 +13,7 @@
     </nav>
     <div class="settings__groups">
       {% for section in sections %}
-      {% if section.kind == "accounts" %}{% include "settings_accounts.html" %}{% else %}{% include "settings_group.html" %}{% endif %}
+      {% if section.kind == "accounts" %}{% include "settings_accounts.html" %}{% elif section.kind == "data" %}{% include "settings_data.html" %}{% else %}{% include "settings_group.html" %}{% endif %}
       {% endfor %}
     </div>
   </div>

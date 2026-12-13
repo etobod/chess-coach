@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import enum
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 import httpx
 import typer
 
-from chess_coach import __version__, db, i18n, jobs, paths, profiles, repertoire
+from chess_coach import __version__, db, exports, i18n, jobs, paths, profiles, repertoire
 from chess_coach import sync as sync_module
 from chess_coach.engine.evaluate import EngineMissing
 from chess_coach.engine.setup import find_engine
@@ -418,6 +421,60 @@ def analyze(
             failed = True
     if failed:
         raise typer.Exit(1)
+
+
+# The kinds of `coach export`, a choice Typer checks (an unknown kind exits 2).
+ExportKind = enum.Enum("ExportKind", {kind: kind for kind in exports.KINDS}, type=str)
+
+
+@app.command("backup")
+def backup_command(
+    out: Optional[Path] = typer.Option(None, "--out", help="The zip to write (default: chess-coach-backup-<date>.zip here)."),
+) -> None:
+    """Write a backup zip of games, analyses, notes, drills, settings (without the API key) and repertoire files."""
+    from chess_coach import backup
+
+    target = out if out is not None else Path(f"chess-coach-backup-{dt.date.today().isoformat()}.zip")
+    try:
+        backup.write_backup(target)
+    except (OSError, sqlite3.Error) as error:
+        _say(f"error: the backup could not be written ({error})", err=True)
+        raise typer.Exit(1)
+    _say(str(target))
+
+
+@app.command("export")
+def export_command(
+    kind: ExportKind = typer.Argument(..., help="anki, pgn, csv or json."),
+    out: Optional[Path] = typer.Option(None, "--out", help="The file to write (default: the export's name here)."),
+    profile: Optional[str] = typer.Option(None, "--profile", help="Another account, as <source>:<nick>."),
+) -> None:
+    """Export the current account's mistakes or games: an Anki deck, a PGN with arrows, a CSV or a JSON file."""
+    settings = _load()
+    conn = db.connect()
+    try:
+        if profile is None:
+            target = profiles.current(settings.get("profiles.current"), profiles.list_profiles(conn))
+            if target is None:
+                typer.echo("error: no account; add one with: coach sync --profile <source>:<nick>", err=True)
+                raise typer.Exit(1)
+        else:
+            source, separator, nick = profile.partition(":")
+            target = profiles.find_profile(source.strip().lower(), nick.strip(), conn) if separator else None
+            if target is None:
+                _say(f"error: no profile {profile}; add it with: coach sync --profile <source>:<nick>", err=True)
+                raise typer.Exit(1)
+        text = exports.KINDS[kind.value].render(conn, target.id, settings)
+    finally:
+        conn.close()
+    path = out if out is not None else Path(exports.file_name(kind.value, target, dt.date.today()))
+    try:
+        # Bytes, so the CSV keeps its byte-order mark and no line ending is changed.
+        path.write_bytes(text.encode("utf-8"))
+    except OSError as error:
+        _say(f"error: {path} could not be written ({error})", err=True)
+        raise typer.Exit(1)
+    _say(str(path))
 
 
 @app.command("shortcut")

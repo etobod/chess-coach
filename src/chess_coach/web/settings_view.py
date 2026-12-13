@@ -131,6 +131,7 @@ def win_formula() -> dict[str, str]:
 def group_view(settings: Settings, group: str, t: Translate, *, submitted: Mapping[str, Any] | None = None,
                errors: Mapping[str, str] | None = None, profile_keys: list[tuple[str, str]] = (),
                saved: bool = False, repertoire_notes: Mapping[str, tuple[str, str]] | None = None) -> dict[str, Any]:
+    """One section of the settings page."""
     errors = errors or {}
     fields = []
     for field in settings.fields.values():
@@ -152,6 +153,18 @@ def group_view(settings: Settings, group: str, t: Translate, *, submitted: Mappi
         # The file rows are rendered with the group whatever was posted, so every answer holds them.
         view["repertoire"] = repertoire_rows(t, repertoire_notes)
     return view
+
+
+# The downloads of the Exports block, in the order shown; each posts to /data/export/<kind>.
+EXPORT_KINDS = ("anki", "pgn", "csv", "json")
+
+
+def data_view(current_account: Mapping[str, str] | None, t: Translate) -> dict[str, Any]:
+    """The Data group: backup and reset, then the exports of `current_account` (`key`, `username`,
+    `source_label`), or the add-an-account text when it is None."""
+    return {"kind": "data", "id": "group-data", "title": t("settings.data.title"),
+            "data": {"account": dict(current_account) if current_account else None,
+                     "exports": list(EXPORT_KINDS)}}
 
 
 def _error(field: Field, raw: Any, t: Translate) -> str:

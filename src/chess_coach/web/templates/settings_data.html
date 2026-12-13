@@ -1,0 +1,41 @@
+{#- The Data group: its own card after the App group (mockup order). Every download is a plain form
+    without hx-* attributes, so the browser saves the file. -#}
+<section class="settings-group" id="{{ section.id }}" aria-labelledby="{{ section.id }}-title">
+  <h2 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h2>
+  <form class="data-row" method="post" action="/data/backup">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="data-row__text">
+      <span class="field__label" id="{{ section.id }}-backup-label">{{ t('settings.data.backup.label') }}</span>
+      <span class="field__help" id="{{ section.id }}-backup-help">{{ t('settings.data.backup.help') }}</span>
+    </div>
+    <button type="submit" class="button button--outline data-row__button" aria-describedby="{{ section.id }}-backup-help">{{ t('settings.data.backup.button') }}</button>
+  </form>
+  <div class="data-row">
+    <div class="data-row__text">
+      <span class="field__label">{{ t('settings.data.reset.label') }}</span>
+      <span class="field__help" id="{{ section.id }}-reset-help">{{ t('settings.data.reset.help') }}</span>
+    </div>
+    <a class="button button--danger data-row__button" href="/settings/reset" aria-describedby="{{ section.id }}-reset-help">{{ t('settings.data.reset.button') }}</a>
+  </div>
+  <div class="data-block" aria-labelledby="{{ section.id }}-exports-title" role="group" data-exports>
+    <h3 class="data-block__title" id="{{ section.id }}-exports-title">{{ t('settings.data.exports.title') }}</h3>
+    {% if section.data.account %}
+    <p class="data-block__help">{{ t('settings.data.exports.help', account=section.data.account.username, source=section.data.account.source_label) }}</p>
+    {% for kind in section.data.exports %}
+    {% set label_key = 'settings.data.export.' ~ kind ~ '.label' %}
+    {% set help_key = 'settings.data.export.' ~ kind ~ '.help' %}
+    {% set row_id = section.id ~ '-export-' ~ kind %}
+    <form class="data-row" method="post" action="/data/export/{{ kind }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="data-row__text">
+        <span class="field__label" id="{{ row_id }}-label">{{ t(label_key) }}</span>
+        <span class="field__help" id="{{ row_id }}-help">{{ t(help_key) }}</span>
+      </div>
+      <button type="submit" class="button button--outline data-row__button" id="{{ row_id }}-button" aria-labelledby="{{ row_id }}-button {{ row_id }}-label" aria-describedby="{{ row_id }}-help">{{ t('settings.data.exports.button') }}</button>
+    </form>
+    {% endfor %}
+    {% else %}
+    <p class="data-block__help data-block__help--empty">{{ t('settings.data.exports.none') }} <a class="data-block__link" href="#group-accounts">{{ t('settings.data.exports.add_account') }}</a></p>
+    {% endif %}
+  </div>
+</section>

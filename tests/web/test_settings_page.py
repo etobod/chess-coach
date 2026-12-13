@@ -885,3 +885,88 @@ def test_after_post_calls_after_saved_post_only(data_dir):
     saved = _save_group(client, page.text, "ui.language", other)
     assert saved.status_code in (200, 303), saved.status_code
     assert calls == [other]
+
+
+# ------------------------------------------------------------ plan 054 M5: Data and Exports blocks (AC-12, AC-15)
+
+EXPORT_ACTIONS = ["/data/export/anki", "/data/export/pgn", "/data/export/csv", "/data/export/json"]
+
+
+def _section_of(elements, index):
+    for ancestor in _ancestors(elements, index):
+        if elements[ancestor]["tag"] == "section":
+            return ancestor
+    raise AssertionError("the element is in no section")
+
+
+def _inside(elements, index, container):
+    return container in _ancestors(elements, index)
+
+
+def _forms_posting(elements, prefix):
+    return [index for index, element in enumerate(elements)
+            if element["tag"] == "form" and element["attrs"].get("action", "").startswith(prefix)]
+
+
+def _plain_post_with_token(elements, form, token):
+    """The form posts without htmx and carries the page's CSRF token."""
+    assert elements[form]["attrs"].get("method", "").lower() == "post"
+    members = [form] + [i for i in range(len(elements)) if _inside(elements, i, form)]
+    assert not any(name.startswith("hx-") for i in members for name in elements[i]["attrs"])
+    tokens = [elements[i]["attrs"].get("value") for i in members
+              if elements[i]["tag"] == "input" and elements[i]["attrs"].get("name") == "csrf_token"]
+    assert tokens == [token]
+    assert any(elements[i]["tag"] == "button" and elements[i]["attrs"].get("type", "submit") == "submit"
+               for i in members)
+
+
+def test_app_data_and_exports_blocks(data_dir):
+    client = _client(data_dir)
+    _add_profile("lichess", "alice")
+    settings = Settings.load()
+    settings.set("profiles.current", "lichess:alice")
+    settings.save()
+
+    page = client.get(SETTINGS_URL)
+
+    assert page.status_code == 200
+    elements = _tree(page.text)
+    _, token = _csrf_token(page.text)
+    backups = _forms_posting(elements, "/data/backup")
+    assert len(backups) == 1
+    section = _section_of(elements, backups[0])
+    # Data is a group of its own, right after the App group, with its own title and outside the App form.
+    app_section = _section_of(elements, _control(elements, "app.start_with_windows"))
+    assert section != app_section
+    groups = [i for i, e in enumerate(elements) if e["tag"] == "section"
+              and not any(elements[a]["tag"] == "section" for a in _ancestors(elements, i))]
+    assert groups.index(section) == groups.index(app_section) + 1
+    titles = [i for i, e in enumerate(elements) if e["tag"] in ("h2", "h3") and _inside(elements, i, section)
+              and _text(e)]
+    assert titles and elements[titles[0]]["tag"] == "h2"
+    assert _form_of(elements, backups[0]) is None
+    assert not _inside(elements, section, app_section)
+    _plain_post_with_token(elements, backups[0], token)
+    resets = [i for i, e in enumerate(elements) if e["tag"] == "a" and e["attrs"].get("href") == "/settings/reset"]
+    assert len(resets) == 1 and _inside(elements, resets[0], section)
+    assert "button--danger" in elements[resets[0]]["attrs"].get("class", "").split()
+    downloads = _forms_posting(elements, "/data/export/")
+    assert [elements[i]["attrs"]["action"] for i in downloads] == EXPORT_ACTIONS
+    for form in downloads:
+        assert _inside(elements, form, section)
+        _plain_post_with_token(elements, form, token)
+
+
+def test_exports_block_without_account(data_dir):
+    client = _client(data_dir)
+
+    page = client.get(SETTINGS_URL)
+
+    assert page.status_code == 200
+    elements = _tree(page.text)
+    assert _forms_posting(elements, "/data/export/") == []
+    assert len(_forms_posting(elements, "/data/backup")) == 1
+    blocks = [e for e in elements if "data-exports" in e["attrs"]]
+    assert len(blocks) == 1 and _text(blocks[0])
+    assert not any(e["tag"] in ("button", "input") for i, e in enumerate(elements)
+                   if any(elements[a] is blocks[0] for a in _ancestors(elements, i)))
