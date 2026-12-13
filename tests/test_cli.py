@@ -457,3 +457,64 @@ def test_restore_command_reports_files_left(data_dir, tmp_path, monkeypatch):
     assert result.exit_code == 1, result.output
     assert [line for line in result.output.splitlines() if line.startswith("error: ") and "settings.json" in line]
     assert _profiles() == [("lichess", "alice")]
+
+
+# ------------------------------------------------------------ plan 081 M2: coach restore asks about the update source (AC-03)
+
+LOCAL_REPO = "local-owner/local-repo"
+ZIP_REPO = "someone/their-fork"
+
+
+def _set_repo(value):
+    settings = Settings.load()
+    settings.set("app.update_repo", value)
+    settings.save()
+
+
+def _restore_backup_with_repo(tmp_path, zip_repo, local_repo):
+    """A backup zip whose update source is `zip_repo`; the data folder then uses `local_repo`."""
+    _set_repo(zip_repo)
+    target = _restore_backup(tmp_path)
+    _set_repo(local_repo)
+    return target
+
+
+def _question_lines(output):
+    return [line for line in output.splitlines() if LOCAL_REPO in line and ZIP_REPO in line]
+
+
+def test_restore_command_asks_about_the_update_source(data_dir, tmp_path):
+    target = _restore_backup_with_repo(tmp_path, ZIP_REPO, LOCAL_REPO)
+    for second, expected in (("n\n", LOCAL_REPO), ("\n", LOCAL_REPO), ("y\n", ZIP_REPO)):
+        if _profiles() == [("lichess", "alice")]:
+            _account("chesscom", "bob", "daily.pgn")
+        _set_repo(LOCAL_REPO)
+
+        result = runner.invoke(app, ["restore", str(target)], input="y\n" + second)
+
+        assert result.exit_code == 0, (second, result.output)
+        assert len(_question_lines(result.output)) == 1, (second, result.output)
+        assert _profiles() == [("lichess", "alice")], second
+        assert Settings.load().get("app.update_repo") == expected, second
+
+
+def test_restore_command_equal_sources_asks_once(data_dir, tmp_path):
+    target = _restore_backup_with_repo(tmp_path, LOCAL_REPO, LOCAL_REPO)
+
+    result = runner.invoke(app, ["restore", str(target)], input="y\n")
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count("[y/N]") == 1, result.output
+    assert _profiles() == [("lichess", "alice")]
+    assert Settings.load().get("app.update_repo") == LOCAL_REPO
+
+
+def test_restore_command_yes_keeps_the_local_source(data_dir, tmp_path):
+    target = _restore_backup_with_repo(tmp_path, ZIP_REPO, LOCAL_REPO)
+
+    result = runner.invoke(app, ["restore", str(target), "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "[y/N]" not in result.output and _question_lines(result.output) == []
+    assert _profiles() == [("lichess", "alice")]
+    assert Settings.load().get("app.update_repo") == LOCAL_REPO

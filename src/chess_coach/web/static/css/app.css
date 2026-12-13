@@ -1797,6 +1797,78 @@ code {
   line-height: var(--cc-lh);
 }
 
+/* the second step: which update source to keep, two stacked rows, the chosen one edged in brass */
+.restore__choice {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+}
+
+.restore__legend {
+  padding: 0;
+  margin-bottom: var(--cc-space-1);
+  line-height: var(--cc-lh);
+}
+
+.restore__choice-help {
+  margin: 0 0 var(--cc-space-1);
+  max-width: var(--cc-read-measure);
+  line-height: var(--cc-lh);
+}
+
+.restore__option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cc-space-3);
+  min-height: var(--cc-hit);
+  box-sizing: border-box;
+  padding: var(--cc-space-2) var(--cc-space-3);
+  border: var(--cc-border-w) solid var(--cc-border);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface);
+  line-height: var(--cc-lh);
+  cursor: pointer;
+}
+
+.restore__option:hover {
+  border-color: var(--cc-border-strong);
+}
+
+.restore__option:has(input:checked) {
+  border-color: var(--cc-accent);
+  background: var(--cc-accent-soft);
+}
+
+.restore__option input {
+  flex: none;
+  width: var(--cc-reset-check);
+  height: var(--cc-reset-check);
+  margin: calc((var(--cc-lh) * 1em - var(--cc-reset-check)) / 2) 0 0;
+  accent-color: var(--cc-accent);
+  cursor: pointer;
+}
+
+.restore__option-text {
+  min-width: 0;
+  font-weight: var(--cc-fw-medium);
+  overflow-wrap: anywhere;
+}
+
+/* the repository moves to the next line whole; it breaks only when longer than the row itself */
+.restore__option-text code {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: var(--cc-border-w) solid var(--cc-border-strong);
+  background: var(--cc-surface-2);
+  font-weight: var(--cc-fw-regular);
+  vertical-align: baseline;
+}
+
 /* ---------- Progress bars (shared by the jobs card, the top-bar line and the update row) ---------- */
 
 .jobs__bar,

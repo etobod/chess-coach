@@ -1132,7 +1132,7 @@
   "settings.restore.kept.engine": "The path to the chess engine",
   "settings.restore.kept.autostart": "Start with Windows",
   "settings.restore.kept.port": "The port of the local site",
-  "settings.restore.kept.update_repo": "The update source, so a backup never chooses where updates come from",
+  "settings.restore.kept.update_repo": "The update source, unless the backup's is different and you choose to take it",
   "settings.restore.kept.ai_spend": "This month's AI spend, so the monthly budget still holds",
   "settings.restore.backup.label": "Backup first",
   "settings.restore.backup.help": "Download the current data first if you may want it back.",
@@ -1153,6 +1153,11 @@
   "settings.restore.busy.error": "A backup, a reset or a restore is running right now. Try again in a moment.",
   "settings.restore.failed.error": "The backup could not be restored ({error}). Nothing was changed.",
   "settings.restore.left.error": "The games, analyses, notes and drills are restored, but these files could not be written: {files}. Close any program that has them open and restore again.",
+  "settings.restore.choice.legend": "This backup has a different update source",
+  "settings.restore.choice.help": "The app downloads and runs its updates from the GitHub repository you select below. Take the backup's only if you trust this backup.",
+  "settings.restore.choice.local": "Keep this computer's: {repo}",
+  "settings.restore.choice.backup": "Take the backup's: {repo}",
+  "settings.restore.expired.error": "The chosen backup is no longer waiting. Choose the .zip again.",
   "settings.restore.submit": "Restore",
   "settings.restore.cancel": "Cancel"
 }

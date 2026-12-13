@@ -1340,3 +1340,218 @@ def test_restore_refusal_is_not_replaced_by_a_cleanup_error(data, tmp_path, monk
     assert failed, "the restore never tried to remove its temporary database"
     assert refused.value.reason == refusal
     assert _restore_state(data) == before
+
+
+# ------------------------------------------------------------ plan 081: the update source of a backup
+
+DEFAULT_REPO = "etobod/chess-coach"
+LOCAL_REPO = "local-owner/local-repo"
+ZIP_REPO = "someone/their-fork"
+MISSING = object()
+
+
+@pytest.fixture
+def no_waiting_upload(monkeypatch):
+    """No uploaded copy waits for a choice before the test, and none is left waiting after it."""
+    monkeypatch.setattr(backup, "_waiting", None)
+
+
+def _set_local_repo(value):
+    settings = Settings.load()
+    settings.set("app.update_repo", value)
+    settings.save()
+
+
+def _zip_with_repo(tmp_path, value, name="repo.zip"):
+    """A backup of the data folder whose settings give `value` as the update source (`MISSING`: no entry)."""
+    entries = _entries(_backup(tmp_path, f"plain-{name}"))
+    zip_settings = json.loads(entries["settings.json"])
+    zip_settings.pop("app.update_repo", None)
+    if value is not MISSING:
+        zip_settings["app.update_repo"] = value
+    entries["settings.json"] = json.dumps(zip_settings).encode("utf-8")
+    return _write_zip(tmp_path / name, entries)
+
+
+def _whole_state(data):
+    return _restore_state(data), _digests(data)
+
+
+# ------------------------------------------------------------ plan 081 AC-01
+
+
+@pytest.mark.parametrize("local, zipped, expected", [
+    (LOCAL_REPO, ZIP_REPO, (LOCAL_REPO, ZIP_REPO)),
+    (DEFAULT_REPO, ZIP_REPO, (DEFAULT_REPO, ZIP_REPO)),
+    (LOCAL_REPO, MISSING, (LOCAL_REPO, DEFAULT_REPO)),
+    (LOCAL_REPO, "not a repository!", (LOCAL_REPO, DEFAULT_REPO)),
+    (LOCAL_REPO, LOCAL_REPO, None),
+    (DEFAULT_REPO, MISSING, None),
+    (DEFAULT_REPO, "not a repository!", None),
+], ids=["other", "other-from-default", "missing", "refused", "equal", "missing-default", "refused-default"])
+def test_update_sources(data, tmp_path, local, zipped, expected):
+    _add_black_repertoire(data)
+    zip_path = _zip_with_repo(tmp_path, zipped)
+    _set_local_repo(local)
+    before = _whole_state(data)
+
+    assert backup.update_sources(zip_path) == expected
+
+    assert _whole_state(data) == before
+
+
+@pytest.mark.parametrize("case", ["not a zip", "no manifest", "no database", "manifest not an object",
+                                  "manifest of another app", "settings not an object", "newer", "too_large"])
+def test_update_sources_refuses_as_restore_does(data, tmp_path, case):
+    _add_black_repertoire(data)
+    _set_local_repo(LOCAL_REPO)
+    entries = _entries(_zip_with_repo(tmp_path, ZIP_REPO))
+    if case == "not a zip":
+        zipped = tmp_path / "not-a-zip.zip"
+        zipped.write_bytes(b"this file is not a zip archive")
+    else:
+        if case == "newer":
+            entries["manifest.json"] = _manifest(NEWEST + 1)
+        elif case == "too_large":
+            settings = Settings.load()
+            settings.set("app.restore_max_mb", 1)
+            settings.save()
+            entries["coach.sqlite3"] = entries["coach.sqlite3"] + b"\0" * (1024 * 1024)
+        else:
+            REFUSED_ZIPS[case][1](entries)
+        zipped = _write_zip(tmp_path / "refused.zip", entries)
+    before = _whole_state(data)
+
+    with pytest.raises(backup.RestoreRefused) as by_restore:
+        backup.restore(zipped)
+    with pytest.raises(backup.RestoreRefused) as by_sources:
+        backup.update_sources(zipped)
+
+    expected = {"newer": "newer", "too_large": "too_large"}.get(case, "not_backup")
+    assert by_restore.value.reason == expected
+    assert by_sources.value.reason == expected
+    assert _whole_state(data) == before
+
+
+def test_update_sources_refuses_when_local_settings_unreadable(data, tmp_path):
+    _add_black_repertoire(data)
+    zipped = _zip_with_repo(tmp_path, ZIP_REPO)
+    settings = data / "settings.json"
+    settings.unlink()
+    settings.mkdir()
+    assert Settings.load()._unread is not None
+    before = _whole_state(data)
+
+    with pytest.raises(backup.RestoreRefused) as refused:
+        backup.update_sources(zipped)
+
+    assert refused.value.reason == "settings"
+    assert _whole_state(data) == before
+
+
+# ------------------------------------------------------------ plan 081 AC-02
+
+
+@pytest.mark.parametrize("zipped, taken", [(ZIP_REPO, ZIP_REPO), (MISSING, DEFAULT_REPO),
+                                           ("not a repository!", DEFAULT_REPO)],
+                         ids=["other", "missing", "refused"])
+@pytest.mark.parametrize("call", ["default", "false", "true"])
+def test_restore_takes_update_repo_only_when_asked(data, tmp_path, zipped, taken, call):
+    entries = _entries(_zip_with_repo(tmp_path, zipped))
+    zip_settings = json.loads(entries["settings.json"])
+    zip_settings.update({"engine.path": "C:/zip/stockfish.exe", "ui.port": 9001, "app.start_with_windows": True})
+    entries["settings.json"] = json.dumps(zip_settings).encode("utf-8")
+    zip_path = _write_zip(tmp_path / "with-locals.zip", entries)
+    local = Settings.load()
+    local.set("engine.path", "D:/local/stockfish.exe")
+    local.set("ui.port", 8777)
+    local.set("app.start_with_windows", False)
+    local.set("app.update_repo", LOCAL_REPO)
+    local.save()
+    local_values = {key: Settings.load().get(key) for key in LOCAL_KEYS}
+    assert local_values["ai.api_key"] == API_KEY
+
+    if call == "default":
+        backup.restore(zip_path)
+    else:
+        backup.restore(zip_path, take_update_repo=(call == "true"))
+
+    loaded = Settings.load()
+    assert loaded.get("app.update_repo") == (taken if call == "true" else LOCAL_REPO)
+    for key in ("ai.api_key", "engine.path", "app.start_with_windows", "ui.port"):
+        assert loaded.get(key) == local_values[key], key
+
+
+# ------------------------------------------------------------ plan 081 AC-08
+
+
+def _uploads(data):
+    return sorted(path.name for path in data.glob("upload-*.zip"))
+
+
+def test_waiting_upload_is_one_copy(data, no_waiting_upload):
+    first = backup.claim_upload()
+    second = backup.claim_upload()
+    # Overlapping first steps: both copies claimed before either is kept.
+    backup.keep_upload(first)
+    backup.keep_upload(second)
+
+    assert _uploads(data) == [second.name]
+
+    third = backup.claim_upload()
+    backup.keep_upload(third)
+
+    assert _uploads(data) == [third.name]
+    assert backup.take_upload(second.name) is None
+    taken = backup.take_upload(third.name)
+    assert taken == data / third.name
+    backup.release(taken)
+    assert _uploads(data) == []
+
+
+def test_claim_upload_deletes_copies_left_by_a_stopped_process(data, no_waiting_upload):
+    (data / "upload-left0behind.zip").write_bytes(b"a copy left by a stopped process")
+
+    claimed = backup.claim_upload()
+    try:
+        assert _uploads(data) == [claimed.name]
+    finally:
+        backup.release(claimed)
+
+
+def test_reset_deletes_the_waiting_upload(data, no_waiting_upload):
+    claimed = backup.claim_upload()
+    backup.keep_upload(claimed)
+
+    backup.reset_all()
+
+    assert _uploads(data) == []
+    assert backup.take_upload(claimed.name) is None
+
+
+# ------------------------------------------------------------ plan 081 AC-07
+
+
+def test_take_upload_only_the_waiting_name(data, no_waiting_upload):
+    claimed = backup.claim_upload()
+    backup.keep_upload(claimed)
+    outside = data / "settings.json"
+    before = _digests(data)
+
+    for name in ("upload-unknown.zip", "../settings.json", f"{claimed.name}/../../a.zip", "", claimed.stem):
+        assert backup.take_upload(name) is None, name
+
+    assert _digests(data) == before and outside.is_file()
+    taken = backup.take_upload(claimed.name)
+    assert taken == data / claimed.name
+    backup.release(taken)
+    assert backup.take_upload(claimed.name) is None
+
+
+def test_take_upload_when_the_copy_is_gone(data, no_waiting_upload):
+    claimed = backup.claim_upload()
+    backup.keep_upload(claimed)
+    claimed.unlink()
+
+    assert backup.take_upload(claimed.name) is None
+    assert backup.take_upload(claimed.name) is None

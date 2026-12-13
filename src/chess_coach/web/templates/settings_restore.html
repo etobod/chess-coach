@@ -46,13 +46,37 @@
       {% if error == "backup_busy" %}<p class="field__error" id="restore-backup-error" role="alert">{{ t('settings.restore.busy.error') }}</p>{% endif %}
     </form>
 
+    {%- if restore.choice %}
+    {#- The second step: the file waits in the data folder, so only the update source is asked. -#}
+    {%- set choice = restore.choice %}
+    <form class="reset__panel reset__confirm" method="post" action="/settings/restore">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="upload" value="{{ choice.upload }}">
+      <fieldset class="restore__choice" aria-describedby="restore-choice-help">
+        <legend class="field__label restore__legend">{{ t('settings.restore.choice.legend') }}</legend>
+        <p class="field__help restore__choice-help" id="restore-choice-help">{{ t('settings.restore.choice.help') }}</p>
+        {#- The repository goes in <code> inside the catalogue's sentence: the text is split at its {repo} field. -#}
+        {%- for value, key, repo in (("local", "settings.restore.choice.local", choice.local), ("backup", "settings.restore.choice.backup", choice.backup)) %}
+        {%- set parts = t(key, repo='{repo}').split('{repo}', 1) %}
+        <label class="restore__option">
+          <input type="radio" name="update_source" value="{{ value }}"{% if value == "local" %} checked{% endif %}>
+          <span class="restore__option-text">{{ parts[0] }}<code>{{ repo }}</code>{% if parts|length > 1 %}{{ parts[1] }}{% endif %}</span>
+        </label>
+        {%- endfor %}
+      </fieldset>
+      <div class="reset__actions">
+        <a class="button button--ghost" href="/settings">{{ t('settings.restore.cancel') }}</a>
+        <button type="submit" class="button button--danger">{{ t('settings.restore.submit') }}</button>
+      </div>
+    </form>
+    {%- else %}
     {#- A plain multipart form without hx-* attributes: the upload goes in one normal request. -#}
     {#- novalidate: a missing file or tick gets the catalogue's error from the server, never the browser's own
         bubble in the browser's language; `required` stays for the `:valid` styling and assistive technology. -#}
     <form class="reset__panel reset__confirm" method="post" action="/settings/restore" enctype="multipart/form-data" novalidate>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="restore__file">
-        {%- set file_error = error in ("file", "too_large", "not_backup", "newer", "damaged") %}
+        {%- set file_error = error in ("file", "too_large", "not_backup", "newer", "damaged", "expired") %}
         <label class="field__label" id="restore-file-label" for="restore-file">{{ t('settings.restore.file.label') }}</label>
         {#- With scripts, the native input is visually hidden but stays focusable and required; the second label
             opens the picker, and the name line (catalogue text) replaces the browser's own words. -#}
@@ -66,6 +90,7 @@
         {% if error == "not_backup" %}<p class="field__error" id="restore-file-error" role="alert">{{ t('settings.restore.not_backup.error') }}</p>{% endif %}
         {% if error == "newer" %}<p class="field__error" id="restore-file-error" role="alert">{{ t('settings.restore.newer.error') }}</p>{% endif %}
         {% if error == "damaged" %}<p class="field__error" id="restore-file-error" role="alert">{{ t('settings.restore.damaged.error') }}</p>{% endif %}
+        {% if error == "expired" %}<p class="field__error" id="restore-file-error" role="alert">{{ t('settings.restore.expired.error') }}</p>{% endif %}
       </div>
       <label class="reset__check">
         <input type="checkbox" name="confirm" value="true" required{% if error == "confirm" %} aria-invalid="true" aria-describedby="restore-confirm-error"{% endif %}>
@@ -82,6 +107,7 @@
         <button type="submit" class="button button--danger">{{ t('settings.restore.submit') }}</button>
       </div>
     </form>
+    {%- endif %}
   </div>
 </div>
 {% endblock %}

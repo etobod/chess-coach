@@ -460,8 +460,8 @@ def restore_command(
     zip_file: Path = typer.Argument(..., metavar="ZIP", help="The backup zip written by coach backup or the settings page."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Restore without asking."),
 ) -> None:
-    """Replace all current data with a backup zip. The API key, the engine path, start with Windows, the port, the
-    update source and this month's AI spend stay."""
+    """Replace all current data with a backup zip. The API key, the engine path, start with Windows, the port and
+    this month's AI spend stay; so does the update source, unless you take the backup's when asked."""
     from chess_coach import backup
 
     if not zip_file.exists():
@@ -471,8 +471,18 @@ def restore_command(
         f"Replace all current data (games, analyses, notes, drills, settings, repertoire files) with {zip_file}?"
     ):
         raise typer.Exit(1)
+    take_update_repo = False
     try:
-        left = backup.restore(zip_file)
+        if not yes:
+            sources = backup.update_sources(zip_file)
+            if sources is not None:
+                local, theirs = sources
+                take_update_repo = typer.confirm(
+                    f"The backup updates the app from {theirs}, this computer from {local}. "
+                    "Take the backup's update source?",
+                    default=False,
+                )
+        left = backup.restore(zip_file, take_update_repo=take_update_repo)
     except backup.RestoreRefused as error:
         reason = RESTORE_REASONS.get(error.reason, error.reason)
         _say(f"error: the backup could not be restored ({reason})", err=True)

@@ -59,6 +59,8 @@ AUTOSTART_KEY = backup.AUTOSTART_KEY
 REPERTOIRE_FIELD = "file"
 # The form field of a backup zip to restore (plan 077), and the chunk size its copy is written in.
 RESTORE_FIELD = "file"
+# The field of the restore's second step naming the uploaded copy that waits for the choice of update source.
+RESTORE_WAITING_FIELD = "upload"
 UPLOAD_CHUNK = 1024 * 1024
 
 # The navigation: (key, path); its text is the catalogue key `nav.<key>`.
@@ -731,13 +733,16 @@ def create_app(
 
     def restore_page(request: Request, error: str | None = None, status_code: int = 200,
                      left: list[str] | None = None, limit_mb: int | None = None,
-                     detail: str | None = None) -> HTMLResponse:
+                     detail: str | None = None, choice: dict | None = None) -> HTMLResponse:
         """The restore page (plan 077); `error` is `file` (no file chosen), `confirm` (box not ticked), `too_large`
         (over `limit_mb`), a `RestoreRefused` reason (`not_backup`, `newer`, `damaged`, `settings`, `jobs`, `busy`),
         `failed` (the restore failed on a file or database error, `detail`), `left` (the rows are restored, the
-        files in `left` could not be written) or `backup_busy` (a backup download waited too long for the lock)."""
+        files in `left` could not be written), `backup_busy` (a backup download waited too long for the lock) or
+        `expired` (the uploaded copy is no longer waiting for a choice). `choice` (`local`, `backup`, `upload`):
+        the two update sources to choose between and the name of the copy waiting for the choice (plan 081)."""
         response = page(request, "settings_restore.html", "settings",
-                        restore={"error": error, "left": left or [], "limit_mb": limit_mb, "detail": detail})
+                        restore={"error": error, "left": left or [], "limit_mb": limit_mb, "detail": detail,
+                                 "choice": choice})
         response.status_code = status_code
         return response
 
@@ -756,7 +761,31 @@ def create_app(
     async def settings_restore_confirm(request: Request) -> Response:
         form = await request.form()
         upload = form.get(RESTORE_FIELD)
-        if upload is None or isinstance(upload, str) or not upload.filename or upload.size == 0:
+        no_file = upload is None or isinstance(upload, str) or not upload.filename or upload.size == 0
+        waiting = form.get(RESTORE_WAITING_FIELD)
+        if no_file and isinstance(waiting, str) and waiting:
+            # The second step (plan 081): the copy kept by the first step, restored with the chosen update source.
+            # Its confirmation and size were checked in the first step.
+            target = backup.take_upload(waiting)
+            if target is None:
+                return restore_page(request, "expired", 400)
+            take_update_repo = form.get("update_source") == "backup"
+            try:
+                left = await run_in_threadpool(backup.restore, target, take_update_repo=take_update_repo)
+            except backup.RestoreRefused as refused:
+                if refused.reason in ("jobs", "busy"):
+                    return restore_page(request, refused.reason, 409)
+                return restore_page(request, refused.reason, 400,
+                                    limit_mb=int(Settings.load().get("app.restore_max_mb")))
+            except (OSError, sqlite3.Error) as error:
+                logger.exception("the backup could not be restored")
+                return restore_page(request, "failed", 400, detail=str(error))
+            finally:
+                backup.release(target)
+            if left:
+                return restore_page(request, "left", left=left.files)
+            return RedirectResponse("/", status_code=303)
+        if no_file:
             return restore_page(request, "file", 400)
         if not form.get("confirm"):
             return restore_page(request, "confirm", 400)
@@ -764,10 +793,18 @@ def create_app(
         if upload.size is not None and upload.size > limit_mb * 1024 * 1024:
             return restore_page(request, "too_large", 400, limit_mb=limit_mb)
         target = backup.claim_upload()
+        kept = False
         try:
             # Copying the upload and replacing the rows may take a while, or wait on a job's write lock: off the
             # event loop.
             await run_in_threadpool(copy_upload, upload, target)
+            sources = await run_in_threadpool(backup.update_sources, target)
+            if sources is not None:
+                # The update sources differ: the copy waits for the player's choice (plan 081).
+                backup.keep_upload(target)
+                kept = True
+                local, theirs = sources
+                return restore_page(request, choice={"local": local, "backup": theirs, "upload": target.name})
             left = await run_in_threadpool(backup.restore, target)
         except backup.RestoreRefused as refused:
             if refused.reason in ("jobs", "busy"):
@@ -777,7 +814,8 @@ def create_app(
             logger.exception("the backup could not be restored")
             return restore_page(request, "failed", 400, detail=str(error))
         finally:
-            backup.release(target)
+            if not kept:
+                backup.release(target)
         if left:
             return restore_page(request, "left", left=left.files)
         return RedirectResponse("/", status_code=303)

@@ -984,3 +984,462 @@ def test_restore_page_and_errors_in_polish(data_dir, tmp_path):
     assert jobs.status_code == 409
     assert t("settings.restore.jobs.error", "pl") in " ".join(_parse(jobs.text).text)
     _unchanged()
+
+
+# ------------------------------------------------------------ plan 081: the restore page asks about the update source
+
+LOCAL_REPO = "local-owner/local-repo"
+ZIP_REPO = "someone/their-fork"
+CHOICE_KEYS = ("settings.restore.choice.legend", "settings.restore.choice.help")
+
+
+@pytest.fixture
+def no_waiting_upload(monkeypatch):
+    """No uploaded copy waits for a choice before the test, and none is left waiting after it."""
+    monkeypatch.setattr(backup, "_waiting", None)
+
+
+def _set_repo(value):
+    settings = Settings.load()
+    settings.set("app.update_repo", value)
+    settings.save()
+
+
+def _choice_setup(data_dir, tmp_path, zip_repo=ZIP_REPO, content_change=None):
+    """A backup holding lichess:alice whose update source is `zip_repo`; the data folder then gains chesscom:bob
+    and the update source `LOCAL_REPO`."""
+    _set_repo(zip_repo)
+    content = _restore_setup(data_dir, tmp_path)
+    _set_repo(LOCAL_REPO)
+    if content_change is not None:
+        content = content_change(content)
+    return content
+
+
+def _uploads(data_dir):
+    return sorted(path.name for path in data_dir.glob("upload-*.zip"))
+
+
+def _choice_form(html):
+    """The choice form: the form posting to /settings/restore that has a hidden `upload` field, or `None`."""
+    for form in _all_forms(html):
+        if form["attrs"].get("action") == "/settings/restore" and any(
+                tag == "input" and attrs.get("name") == "upload" for tag, attrs in form["tags"]):
+            return form
+    return None
+
+
+class _AllForms(HTMLParser):
+    """Every form with its attributes, its tags and the text of each label inside it."""
+
+    def __init__(self):
+        super().__init__()
+        self.forms = []
+        self.current = None
+        self.label = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = {k: (v if v is not None else "") for k, v in attrs}
+        if tag == "form":
+            self.current = {"attrs": attrs, "tags": [], "labels": []}
+            self.forms.append(self.current)
+        elif self.current is not None:
+            self.current["tags"].append((tag, attrs))
+            if tag == "label":
+                self.label = {"text": [], "inputs": []}
+            elif tag == "input" and self.label is not None:
+                self.label["inputs"].append(attrs)
+
+    def handle_data(self, data):
+        if self.label is not None:
+            self.label["text"].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "label" and self.label is not None and self.current is not None:
+            self.current["labels"].append((" ".join("".join(self.label["text"]).split()), self.label["inputs"]))
+            self.label = None
+        elif tag == "form":
+            self.current = None
+
+
+def _all_forms(html):
+    parser = _AllForms()
+    parser.feed(html)
+    parser.close()
+    return parser.forms
+
+
+def _second_step(client, token, upload, update_source=None):
+    data = {"csrf_token": token, "upload": upload}
+    if update_source is not None:
+        data["update_source"] = update_source
+    return client.post("/settings/restore", data=data, headers={"X-CSRF-Token": token}, follow_redirects=False)
+
+
+def _state(data_dir):
+    conn = db.connect()
+    try:
+        rows = {table: conn.execute(f'SELECT * FROM "{table}" ORDER BY rowid').fetchall()
+                for table in ("profiles", "games", "notes", "drills", "jobs")}
+    finally:
+        conn.close()
+    files = {}
+    for name in ("settings.json", "repertoire/white.pgn", "repertoire/black.pgn"):
+        path = data_dir / name
+        files[name] = path.read_bytes() if path.is_file() else None
+    return rows, files
+
+
+def _first_step_choice(client, token, content, data_dir):
+    response = _restore(client, token, content)
+    assert response.status_code == 200, response.text
+    form = _choice_form(response.text)
+    assert form is not None, "no choice form"
+    upload = [attrs.get("value") for tag, attrs in form["tags"]
+              if tag == "input" and attrs.get("name") == "upload"]
+    assert len(upload) == 1 and upload[0]
+    return response, form, upload[0]
+
+
+# ------------------------------------------------------------ plan 081 AC-04
+
+
+def test_restore_asks_for_the_update_source(data_dir, tmp_path, no_waiting_upload):
+    content = _choice_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    before = _state(data_dir)
+
+    response, form, upload = _first_step_choice(client, token, content, data_dir)
+
+    assert form["attrs"].get("method", "").lower() == "post"
+    tags = form["tags"]
+    assert [attrs.get("value") for tag, attrs in tags
+            if tag == "input" and attrs.get("name") == "csrf_token"] == [token]
+    uploads = [attrs for tag, attrs in tags if tag == "input" and attrs.get("name") == "upload"]
+    assert uploads[0].get("type") == "hidden"
+    radios = [attrs for tag, attrs in tags if tag == "input" and attrs.get("name") == "update_source"]
+    assert [(attrs.get("type"), attrs.get("value"), "checked" in attrs) for attrs in radios] == [
+        ("radio", "local", True), ("radio", "backup", False)]
+    labels = {inputs[0].get("value"): text for text, inputs in form["labels"]
+              if inputs and inputs[0].get("name") == "update_source"}
+    assert LOCAL_REPO in labels["local"] and ZIP_REPO not in labels["local"]
+    assert ZIP_REPO in labels["backup"] and LOCAL_REPO not in labels["backup"]
+    assert any(tag == "button" and "button--danger" in attrs.get("class", "").split()
+               and attrs.get("type", "submit") == "submit" for tag, attrs in tags)
+    assert not any(tag == "input" and attrs.get("type") == "file" for tag, attrs in tags)
+    assert _state(data_dir) == before
+    assert _uploads(data_dir) == [upload]
+
+
+# ------------------------------------------------------------ plan 081 AC-05
+
+
+@pytest.mark.parametrize("update_source, expected", [
+    ("backup", ZIP_REPO), ("local", LOCAL_REPO), (None, LOCAL_REPO), ("something-else", LOCAL_REPO)],
+    ids=["backup", "local", "missing", "other"])
+def test_restore_second_step(data_dir, tmp_path, no_waiting_upload, update_source, expected):
+    content = _choice_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    _, _, upload = _first_step_choice(client, token, content, data_dir)
+
+    response = _second_step(client, token, upload, update_source)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+    _restored()
+    assert Settings.load().get("app.update_repo") == expected
+    assert _uploads(data_dir) == [] and list(data_dir.glob("restore-*")) == []
+
+
+# ------------------------------------------------------------ plan 081 AC-06
+
+
+def test_restore_equal_update_source_restores_at_once(data_dir, tmp_path, no_waiting_upload):
+    content = _choice_setup(data_dir, tmp_path, zip_repo=LOCAL_REPO)
+    client = _restore_client(data_dir)
+    token = _token(client)
+
+    response = _restore(client, token, content)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+    _restored()
+    assert Settings.load().get("app.update_repo") == LOCAL_REPO
+    assert _uploads(data_dir) == []
+
+
+# ------------------------------------------------------------ plan 081 AC-07
+
+
+def _expired(response):
+    assert response.status_code == 400
+    assert _alerts(response.text) == [("/settings/restore", t("settings.restore.expired.error"))]
+
+
+def test_restore_second_step_with_a_name_not_waiting(data_dir, tmp_path, no_waiting_upload):
+    content = _choice_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    _, _, upload = _first_step_choice(client, token, content, data_dir)
+    before = _state(data_dir)
+    names = ["upload-unknown.zip", "../settings.json", f"{upload}/../../a.zip", "upload-x.zip/../../a.zip"]
+
+    for name in names:
+        _expired(_second_step(client, token, name, "backup"))
+        assert _state(data_dir) == before, name
+        assert _uploads(data_dir) == [upload], name
+        assert (data_dir / "settings.json").is_file()
+
+    restored = _second_step(client, token, upload, "local")
+    assert restored.status_code == 303
+    after = _state(data_dir)
+
+    _expired(_second_step(client, token, upload, "backup"))
+    assert _state(data_dir) == after
+    assert Settings.load().get("app.update_repo") == LOCAL_REPO
+
+
+def test_restore_second_step_after_the_copy_is_gone(data_dir, tmp_path, no_waiting_upload):
+    content = _choice_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    _, _, upload = _first_step_choice(client, token, content, data_dir)
+    # Another process's `coach reset` deleted the waiting copy.
+    (data_dir / upload).unlink()
+    before = _state(data_dir)
+    files = sorted(str(path) for path in data_dir.rglob("*") if path.is_file())
+
+    _expired(_second_step(client, token, upload, "backup"))
+
+    assert _state(data_dir) == before
+    assert sorted(str(path) for path in data_dir.rglob("*") if path.is_file()) == files
+    _unchanged()
+
+
+# ------------------------------------------------------------ plan 081 AC-08
+
+
+def test_restore_new_upload_deletes_the_waiting_copy(data_dir, tmp_path, no_waiting_upload):
+    content = _choice_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    (data_dir / "upload-left0behind.zip").write_bytes(b"a copy left by a stopped process")
+
+    _, _, first = _first_step_choice(client, token, content, data_dir)
+    assert _uploads(data_dir) == [first]
+    _, _, second = _first_step_choice(client, token, content, data_dir)
+
+    assert second != first
+    assert _uploads(data_dir) == [second]
+    _expired(_second_step(client, token, first, "backup"))
+    assert _second_step(client, token, second, "backup").status_code == 303
+    assert _uploads(data_dir) == []
+
+
+def test_reset_deletes_the_waiting_copy_and_expires_the_choice(data_dir, tmp_path, no_waiting_upload):
+    content = _choice_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    _, _, upload = _first_step_choice(client, token, content, data_dir)
+
+    backup.reset_all()
+
+    assert _uploads(data_dir) == []
+    _expired(_second_step(client, token, upload, "backup"))
+    assert _count("profiles") == 0
+
+
+# ------------------------------------------------------------ plan 081 AC-09
+
+
+@pytest.mark.parametrize("job_state", ["queued", "running"])
+def test_restore_second_step_refused_with_job(data_dir, tmp_path, no_waiting_upload, job_state):
+    content = _choice_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    _, _, upload = _first_step_choice(client, token, content, data_dir)
+    _queue_job(job_state)
+    before = _state(data_dir)
+
+    response = _second_step(client, token, upload, "backup")
+
+    assert response.status_code == 409
+    assert _has_error(response.text, link="/jobs")
+    assert _state(data_dir) == before
+    assert Settings.load().get("app.update_repo") == LOCAL_REPO
+    assert _uploads(data_dir) == []
+
+
+@pytest.mark.parametrize("reason", ["not_backup", "newer", "too_large", "settings"])
+def test_restore_refused_first_step_shows_no_choice(data_dir, tmp_path, no_waiting_upload, reason):
+    content = _choice_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    if reason == "too_large":
+        settings = Settings.load()
+        settings.set("app.restore_max_mb", 1)
+        settings.save()
+        content = _with_entries(content, padding=b"\0" * (1024 * 1024))
+    if reason == "settings":
+        (data_dir / "settings.json").unlink()
+        (data_dir / "settings.json").mkdir()
+
+    response = _restore(client, token, _refused_upload(reason, content))
+
+    assert response.status_code == 400
+    expected = t(f"settings.restore.{reason}.error", limit=1) if reason == "too_large" \
+        else t(f"settings.restore.{reason}.error")
+    assert _alerts(response.text) == [("/settings/restore", expected)]
+    assert _choice_form(response.text) is None
+    assert _count("profiles") == 2 and _count("games") == 2
+    assert _uploads(data_dir) == [] and list(data_dir.glob("restore-*")) == []
+
+
+@pytest.mark.parametrize("reason", ["damaged", "newer"])
+def test_restore_damaged_database_refused_in_the_second_step(data_dir, tmp_path, no_waiting_upload, reason):
+    import sqlite3
+
+    def change(content):
+        if reason == "damaged":
+            return _with_entries(content, coach__sqlite3=b"not a database file " * 300)
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            database = tmp_path / "newer.sqlite3"
+            database.write_bytes(archive.read("coach.sqlite3"))
+        conn = sqlite3.connect(database)
+        try:
+            conn.execute(f"PRAGMA user_version = {_newest() + 1}")
+            conn.commit()
+        finally:
+            conn.close()
+        return _with_entries(content, coach__sqlite3=database.read_bytes())
+
+    content = _choice_setup(data_dir, tmp_path, content_change=change)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    _, _, upload = _first_step_choice(client, token, content, data_dir)
+    before = _state(data_dir)
+
+    response = _second_step(client, token, upload, "backup")
+
+    assert response.status_code == 400
+    assert _alerts(response.text) == [("/settings/restore", t(f"settings.restore.{reason}.error"))]
+    assert _state(data_dir) == before
+    _unchanged()
+    assert _uploads(data_dir) == [] and list(data_dir.glob("restore-*")) == []
+
+
+# ------------------------------------------------------------ plan 081 AC-10
+
+
+def test_restore_choice_in_polish(data_dir, tmp_path, no_waiting_upload):
+    content = _choice_setup(data_dir, tmp_path)
+    settings = Settings.load()
+    settings.set("ui.language", "pl")
+    settings.save()
+    client = _restore_client(data_dir)
+    token = _token(client)
+    keys = (*CHOICE_KEYS, "settings.restore.kept.update_repo", "settings.restore.expired.error")
+    for key in keys:
+        assert t(key, "pl") != t(key, "en"), key
+    for key in ("settings.restore.choice.local", "settings.restore.choice.backup"):
+        assert t(key, "pl", repo="x/y") != t(key, "en", repo="x/y"), key
+
+    response, form, upload = _first_step_choice(client, token, content, data_dir)
+
+    text = " ".join("".join(_parse(response.text).text).split())
+    for key in (*CHOICE_KEYS, "settings.restore.kept.update_repo"):
+        assert t(key, "pl") in text, key
+        assert t(key, "en") not in text, key
+    labels = {inputs[0].get("value"): text for text, inputs in form["labels"]
+              if inputs and inputs[0].get("name") == "update_source"}
+    assert labels["local"] == " ".join(t("settings.restore.choice.local", "pl", repo=LOCAL_REPO).split())
+    assert labels["backup"] == " ".join(t("settings.restore.choice.backup", "pl", repo=ZIP_REPO).split())
+
+    # A name that is not waiting: the restore itself would bring back the backup's language.
+    expired = _second_step(client, token, "upload-unknown.zip", "local")
+    assert expired.status_code == 400
+    assert _alerts(expired.text) == [("/settings/restore", t("settings.restore.expired.error", "pl"))]
+
+
+def test_restore_second_step_needs_token_and_local_host(data_dir, tmp_path, no_waiting_upload):
+    content = _choice_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    _, _, upload = _first_step_choice(client, token, content, data_dir)
+
+    refused = client.post("/settings/restore", data={"upload": upload, "update_source": "backup"},
+                          follow_redirects=False)
+    foreign = client.post("/settings/restore", data={"csrf_token": token, "upload": upload,
+                                                     "update_source": "backup"},
+                          headers={"X-CSRF-Token": token, "Host": "evil.example"}, follow_redirects=False)
+
+    assert refused.status_code == 403
+    assert foreign.status_code == 403
+    _unchanged()
+    assert Settings.load().get("app.update_repo") == LOCAL_REPO
+    assert _uploads(data_dir) == [upload]
+
+
+# ------------------------------------------------------------ plan 081 AC-11
+
+
+class _Fieldset(HTMLParser):
+    """The choice form's fieldset: its attributes, its legend's text and the text of each element by id."""
+
+    def __init__(self):
+        super().__init__()
+        self.fieldset = None
+        self.legend = None
+        self.by_id = {}
+        self._open = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = {k: (v if v is not None else "") for k, v in attrs}
+        if tag in ("input", "br", "img", "meta", "link", "hr", "path", "source"):
+            return
+        if tag == "fieldset" and self.fieldset is None:
+            self.fieldset = attrs
+        if tag == "legend" and self.fieldset is not None and self.legend is None:
+            self._open.append(("legend", []))
+        elif attrs.get("id"):
+            self._open.append((attrs["id"], []))
+        else:
+            self._open.append((None, None))
+
+    def handle_data(self, data):
+        for _, text in self._open:
+            if text is not None:
+                text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag in ("input", "br", "img", "meta", "link", "hr", "path", "source") or not self._open:
+            return
+        key, text = self._open.pop()
+        if key == "legend":
+            self.legend = " ".join("".join(text).split())
+        elif key is not None:
+            self.by_id[key] = " ".join("".join(text).split())
+
+
+@pytest.mark.parametrize("language", ["en", "pl"])
+def test_restore_choice_legend_and_help(data_dir, tmp_path, no_waiting_upload, language):
+    content = _choice_setup(data_dir, tmp_path)
+    settings = Settings.load()
+    settings.set("ui.language", language)
+    settings.save()
+    client = _restore_client(data_dir)
+    token = _token(client)
+
+    response, _, _ = _first_step_choice(client, token, content, data_dir)
+
+    parser = _Fieldset()
+    parser.feed(response.text)
+    parser.close()
+    assert parser.fieldset is not None, "no fieldset in the choice form"
+    # The legend names the choice; the help line, tied to the fieldset, carries the warning about the source.
+    assert parser.legend == " ".join(t("settings.restore.choice.legend", language).split())
+    described = parser.fieldset.get("aria-describedby", "").split()
+    assert len(described) == 1, described
+    assert parser.by_id.get(described[0]) == " ".join(t("settings.restore.choice.help", language).split())

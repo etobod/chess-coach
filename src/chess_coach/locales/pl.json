@@ -1132,7 +1132,7 @@
   "settings.restore.kept.engine": "Ścieżka do silnika szachowego",
   "settings.restore.kept.autostart": "Uruchamianie z Windows",
   "settings.restore.kept.port": "Port lokalnej strony",
-  "settings.restore.kept.update_repo": "Źródło aktualizacji, więc kopia nigdy nie wybiera, skąd przychodzą aktualizacje",
+  "settings.restore.kept.update_repo": "Źródło aktualizacji, chyba że kopia ma inne i zdecydujesz się je przejąć",
   "settings.restore.kept.ai_spend": "Tegomiesięczne wydatki na AI, więc miesięczny budżet nadal obowiązuje",
   "settings.restore.backup.label": "Najpierw kopia",
   "settings.restore.backup.help": "Pobierz najpierw obecne dane, jeśli możesz ich jeszcze potrzebować.",
@@ -1153,6 +1153,11 @@
   "settings.restore.busy.error": "Właśnie trwa tworzenie kopii, czyszczenie danych lub przywracanie. Spróbuj ponownie za chwilę.",
   "settings.restore.failed.error": "Nie udało się przywrócić kopii ({error}). Nic nie zostało zmienione.",
   "settings.restore.left.error": "Partie, analizy, notatki i ćwiczenia są przywrócone, ale tych plików nie udało się zapisać: {files}. Zamknij program, który je otworzył, i przywróć kopię jeszcze raz.",
+  "settings.restore.choice.legend": "Ta kopia ma inne źródło aktualizacji",
+  "settings.restore.choice.help": "Aplikacja pobiera i uruchamia aktualizacje z repozytorium GitHub wybranego poniżej. Przejmij źródło z kopii tylko wtedy, gdy ufasz tej kopii.",
+  "settings.restore.choice.local": "Zostaw źródło tego komputera: {repo}",
+  "settings.restore.choice.backup": "Przejmij źródło z kopii: {repo}",
+  "settings.restore.expired.error": "Wybrana kopia już nie czeka. Wybierz plik .zip ponownie.",
   "settings.restore.submit": "Przywróć",
   "settings.restore.cancel": "Anuluj"
 }

@@ -48,7 +48,7 @@ _RESTORE_PREFIX = "restore-"
 UPLOAD_PREFIX = "upload-"
 # The settings that belong to this computer and keep their local value on a restore. Every `secret` field is kept
 # too, found by its type, so a future secret is never taken from a zip. `app.update_repo` chooses whose installer
-# the app downloads and runs, so a zip made by someone else never sets it.
+# the app downloads and runs, so it stays local unless the player takes the backup's when asked (plan 081).
 LOCAL_SETTINGS = ("engine.path", "app.start_with_windows", "ui.port", "app.update_repo")
 
 
@@ -250,7 +250,8 @@ class ResetLeft:
 def reset_all() -> ResetLeft:
     """Delete all local data: every row except the AI spend, the settings files and the repertoire files, so the
     app starts again at the welcome screen. A start-at-login entry the settings had turned on is removed with them,
-    and so are the copies of the data left in the data folder by an interrupted download or snapshot.
+    and so are the copies of the data left in the data folder by an interrupted download or snapshot and an uploaded
+    backup waiting for the choice of update source.
     The database file and its schema stay, so connections opened before keep working; the downloaded engine,
     the logs, the session key, the instance files, the update check's `update.json` and the downloaded installer
     folder `updates/` are not touched.
@@ -301,6 +302,8 @@ def reset_all() -> ResetLeft:
             *(repertoire.path(color) for color in repertoire.COLORS),
         ]
         with _in_use_lock:
+            # An uploaded backup waiting for the choice of update source is a copy of data too.
+            _drop_waiting()
             _drain()
             leftovers += [path for path in [*_download_files(folder),
                                             *folder.glob(f"{_TEMP_PREFIX}*{_TEMP_SUFFIX}*"),
@@ -346,9 +349,60 @@ class RestoreLeft:
         return bool(self.files)
 
 
+# The name of the one uploaded copy waiting for the player's choice of update source (plan 081), or `None`. Read
+# and written with `_in_use_lock` held. The copy stays claimed, so no sweep deletes it while it waits.
+_waiting: str | None = None
+
+
+def _drop_waiting() -> None:
+    """Release the copy waiting for a choice, if any. Called with `_in_use_lock` held; `release` takes no lock."""
+    global _waiting
+    if _waiting is not None:
+        release(paths.data_dir() / _waiting)
+        _waiting = None
+
+
 def claim_upload() -> Path:
-    """A new empty file in the data folder for the site's copy of an uploaded zip; free it with `release`."""
-    return _claim(UPLOAD_PREFIX, ".zip")
+    """A new empty file in the data folder for the site's copy of an uploaded zip; free it with `release`. The copy
+    still waiting from an earlier choice is released first, and, as a process stopped mid-restore leaves its copy
+    behind, the uploaded copies no request is using are deleted."""
+    with _in_use_lock:
+        _drop_waiting()
+    path = _claim(UPLOAD_PREFIX, ".zip")
+    with _in_use_lock:
+        _drain()
+        stale = [old for old in paths.data_dir().glob(f"{UPLOAD_PREFIX}*.zip") if not _in_use_now(old)]
+    for old in stale:
+        with contextlib.suppress(OSError):
+            old.unlink()
+    return path
+
+
+def keep_upload(path: Path) -> None:
+    """Keep the claimed copy at `path` waiting for the player's choice instead of releasing it; the copy waiting
+    before, if it is another one, is released, so at most one copy waits."""
+    global _waiting
+    name = Path(path).name
+    with _in_use_lock:
+        if _waiting != name:
+            _drop_waiting()
+        _waiting = name
+
+
+def take_upload(name: str) -> Path | None:
+    """The data-folder path of the copy waiting for a choice when `name` is exactly its name, no longer waiting
+    (free it with `release`); else `None`. No path is ever built from another name. `None` too, releasing the
+    name, when the waiting file is gone (a reset of another process deleted it)."""
+    global _waiting
+    with _in_use_lock:
+        if _waiting is None or name != _waiting:
+            return None
+        path = paths.data_dir() / _waiting
+        _waiting = None
+    if not path.is_file():
+        release(path)
+        return None
+    return path
 
 
 # The zip entries a restore reads, each by its exact name: no other entry is extracted, so no name from the zip
@@ -367,47 +421,79 @@ def _json_entry(archive: zipfile.ZipFile, name: str) -> Any:
         raise RestoreRefused("not_backup") from error
 
 
-def restore(zip_path: Path) -> RestoreLeft:
+def _open_zip(zip_path: Path) -> zipfile.ZipFile:
+    try:
+        return zipfile.ZipFile(zip_path)
+    except (zipfile.BadZipFile, OSError) as error:
+        raise RestoreRefused("not_backup") from error
+
+
+def _check_zip(archive: zipfile.ZipFile, local: Settings) -> tuple[int, dict, dict[str, bytes]]:
+    """The checks of a backup zip before any data is read from its database: its size by the declared sizes,
+    before any entry is read; then the manifest, the settings and the repertoire entries. Returns the newest
+    schema this app knows, the zip's settings and the repertoire files it holds; raises `RestoreRefused`
+    (`too_large`, `not_backup`, `newer`)."""
+    limit = int(local.get("app.restore_max_mb")) * 1024 * 1024
+    if sum(info.file_size for info in archive.infolist()) > limit:
+        raise RestoreRefused("too_large")
+    names = set(archive.namelist())
+    if MANIFEST not in names or db.DB_FILE not in names:
+        raise RestoreRefused("not_backup")
+    manifest = _json_entry(archive, MANIFEST)
+    if not isinstance(manifest, dict) or manifest.get("app") != APP:
+        raise RestoreRefused("not_backup")
+    schema = manifest.get("schema_version")
+    if isinstance(schema, bool) or not isinstance(schema, int):
+        raise RestoreRefused("not_backup")
+    newest = db.newest_version()
+    if schema > newest:
+        raise RestoreRefused("newer")
+    zip_settings: Any = _json_entry(archive, SETTINGS_ENTRY) if SETTINGS_ENTRY in names else {}
+    if not isinstance(zip_settings, dict):
+        raise RestoreRefused("not_backup")
+    pgn: dict[str, bytes] = {}
+    for color, entry in _REPERTOIRE_ENTRIES.items():
+        if entry in names:
+            try:
+                pgn[color] = archive.read(entry)
+            except _ZIP_ERRORS as error:
+                raise RestoreRefused("not_backup") from error
+    return newest, zip_settings, pgn
+
+
+UPDATE_REPO = "app.update_repo"
+
+
+def update_sources(zip_path: Path) -> tuple[str, str] | None:
+    """This computer's update source and the backup's, `(local, backup)`, when the backup zip at `zip_path` would
+    set a different one; `None` when both are the same. The backup's is the value the app would use after taking
+    the zip's settings: its valid value, else the default. Runs the zip checks of `restore`, in its order, and raises
+    the same `RestoreRefused`; reads no database and writes nothing, so a damaged database is refused only by
+    `restore`."""
+    local = Settings.load()
+    with _open_zip(Path(zip_path)) as archive:
+        _, zip_settings, _ = _check_zip(archive, local)
+    if local._unread is not None:
+        raise RestoreRefused("settings")
+    mine = local.get(UPDATE_REPO)
+    theirs = Settings.from_data(zip_settings).get(UPDATE_REPO)
+    return None if theirs == mine else (mine, theirs)
+
+
+def restore(zip_path: Path, take_update_repo: bool = False) -> RestoreLeft:
     """Replace the local data with the backup zip at `zip_path`: every row except the AI spend (`ai_usage`) and the
     queued or running jobs of the zip, the settings except the secrets and `LOCAL_SETTINGS`, and the repertoire
-    files (a colour the zip lacks is removed). An older backup is migrated first.
+    files (a colour the zip lacks is removed). An older backup is migrated first. The update source
+    `app.update_repo` stays local unless `take_update_repo` is set: then it is the zip's (see `update_sources`).
     Raises `RestoreRefused`, changing nothing, when the zip cannot be restored. The database file is never
     swapped: its rows are replaced in one `BEGIN IMMEDIATE` transaction, so connections opened before keep working.
     The restore holds the data lock `data.lock` from before that transaction to the last file written.
     Returns `RestoreLeft`: the files that could not be written after the rows were replaced."""
     zip_path = Path(zip_path)
     local = Settings.load()
-    try:
-        archive = zipfile.ZipFile(zip_path)
-    except (zipfile.BadZipFile, OSError) as error:
-        raise RestoreRefused("not_backup") from error
-    with archive:
-        # 1. The zip: its size by the declared sizes, before any entry is read; then the manifest and the settings.
-        limit = int(local.get("app.restore_max_mb")) * 1024 * 1024
-        if sum(info.file_size for info in archive.infolist()) > limit:
-            raise RestoreRefused("too_large")
-        names = set(archive.namelist())
-        if MANIFEST not in names or db.DB_FILE not in names:
-            raise RestoreRefused("not_backup")
-        manifest = _json_entry(archive, MANIFEST)
-        if not isinstance(manifest, dict) or manifest.get("app") != APP:
-            raise RestoreRefused("not_backup")
-        schema = manifest.get("schema_version")
-        if isinstance(schema, bool) or not isinstance(schema, int):
-            raise RestoreRefused("not_backup")
-        newest = db.newest_version()
-        if schema > newest:
-            raise RestoreRefused("newer")
-        zip_settings: Any = _json_entry(archive, SETTINGS_ENTRY) if SETTINGS_ENTRY in names else {}
-        if not isinstance(zip_settings, dict):
-            raise RestoreRefused("not_backup")
-        pgn: dict[str, bytes] = {}
-        for color, entry in _REPERTOIRE_ENTRIES.items():
-            if entry in names:
-                try:
-                    pgn[color] = archive.read(entry)
-                except _ZIP_ERRORS as error:
-                    raise RestoreRefused("not_backup") from error
+    with _open_zip(zip_path) as archive:
+        # 1. The zip: its size, the manifest, the settings and the repertoire entries.
+        newest, zip_settings, pgn = _check_zip(archive, local)
         # 2. The local settings: the values kept from them must be readable.
         if local._unread is not None:
             raise RestoreRefused("settings")
@@ -437,7 +523,7 @@ def restore(zip_path: Path) -> RestoreLeft:
                 # under the lock before the rows changed are used instead.
                 latest = Settings.load()
                 read = latest._unread is None and latest.path.exists()
-                left = _restore_settings(latest if read else local, zip_settings)
+                left = _restore_settings(latest if read else local, zip_settings, take_update_repo)
                 left += _restore_repertoire(pgn)
         finally:
             # A temp file that cannot be deleted now (an antivirus holding it) never hides the result: the reset's
@@ -513,11 +599,13 @@ def _replace_rows(temp: Path) -> None:
                 conn.execute("DETACH DATABASE restored")
 
 
-def _restore_settings(local: Settings, data: dict) -> list[str]:
-    """Write the zip's settings, with the local value of every secret and of `LOCAL_SETTINGS`. A failure is reported
-    as the file left, never raised: the rows are already replaced."""
+def _restore_settings(local: Settings, data: dict, take_update_repo: bool = False) -> list[str]:
+    """Write the zip's settings, with the local value of every secret and of `LOCAL_SETTINGS` (but `app.update_repo`
+    as the zip gives it when `take_update_repo` is set). A failure is reported as the file left, never raised: the
+    rows are already replaced."""
     restored = Settings.from_data(data)
-    kept = [key for key, field in restored.fields.items() if field.type == "secret" or key in LOCAL_SETTINGS]
+    kept = [key for key, field in restored.fields.items()
+            if field.type == "secret" or (key in LOCAL_SETTINGS and not (take_update_repo and key == UPDATE_REPO))]
     for key in kept:
         restored._values.pop(key, None)
         restored._invalid.pop(key, None)
