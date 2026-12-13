@@ -385,9 +385,15 @@ FIELDS: list[Field] = [
     # The dashboard's recent games: how many of the newest it lists.
     Field(key="dashboard.recent_games", type="int", default=5, group="dashboard",
           label="settings.dashboard.recent_games", minimum=1, maximum=50),
+    # The dashboard's tilt figures: a game played at most this many minutes after a lost game follows a loss.
+    Field(key="dashboard.tilt_gap_minutes", type="int", default=30, group="dashboard",
+          label="settings.dashboard.tilt_gap_minutes", minimum=1, maximum=1440),
     # The mistakes explorer: items per page of its error list.
     Field(key="mistakes.page_size", type="int", default=50, group="mistakes", label="settings.mistakes.page_size",
           minimum=1, maximum=500),
+    # The mistakes explorer's material filter: the player is up (or down) in material from this many pawns.
+    Field(key="mistakes.material_level_pawns", type="int", default=1, group="mistakes",
+          label="settings.mistakes.material_level_pawns", minimum=1, maximum=9),
     # The Endgames page (plan 046): a conversion-by-type bar below this percentage is drawn as weak.
     Field(key="endgames.weak_conversion_pct", type="int", default=55, group="endgames",
           label="settings.endgames.weak_conversion_pct", minimum=0, maximum=100),

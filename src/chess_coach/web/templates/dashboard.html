@@ -75,6 +75,78 @@
     {% endfor %}
   </section>
 
+  {% set cr = view.clock_results %}
+  {% if cr %}
+  <section class="dash-cr" data-clock-results aria-labelledby="dash-cr">
+    <div class="dash__section-head">
+      <h2 id="dash-cr" class="dash__section-title">{{ t('dashboard.clock.title') }}</h2>
+    </div>
+    <div class="dash-cr__blocks">
+      <section class="dash-cr__block" data-clock aria-labelledby="dash-cr-clock">
+        <h3 id="dash-cr-clock" class="dash-cr__title">{{ t('dashboard.clock.heading') }}</h3>
+        <div class="dash-cr__pairs">
+          {% for fig in cr.clock.figures %}
+          <div class="dash-cr__cell dash-cr__cell--fig" data-clock-figure="{{ fig.name }}">
+            <span class="dash-cr__label">{{ fig.label }}</span>
+            <span class="dash-cr__value" data-value>{{ fig.value }}</span>
+            <span class="dash-cr__base" data-base>{{ fig.base }}</span>
+          </div>
+          {% endfor %}
+        </div>
+        {% if cr.clock.no_clock %}<p class="dash-cr__note" data-no-clock="{{ cr.clock.no_clock_games }}">{{ cr.clock.no_clock }}</p>{% endif %}
+      </section>
+
+      <section class="dash-cr__block" data-tilt aria-labelledby="dash-cr-tilt">
+        <h3 id="dash-cr-tilt" class="dash-cr__title">{{ t('dashboard.tilt.heading') }}</h3>
+        <div class="dash-cr__pairs">
+          {% for group in cr.tilt %}
+          <div class="dash-cr__cell dash-cr__cell--group" data-tilt-group="{{ group.name }}">
+            <span class="dash-cr__label">{{ group.label }}</span>
+            <div class="dash-cr__stat">
+              <span class="dash-cr__caption">{{ t('dashboard.tilt.score') }}</span>
+              <span class="dash-cr__value" data-score>{{ group.score }}</span>
+            </div>
+            <div class="dash-cr__stat">
+              <span class="dash-cr__caption">{{ t('dashboard.tilt.errors') }}</span>
+              <span class="dash-cr__value dash-cr__value--small" data-errors>{{ group.errors }}</span>
+            </div>
+            <span class="dash-cr__base" data-base>{{ group.base }}</span>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+
+      {% set ls = cr.losses %}
+      <section class="dash-cr__block" data-losses aria-labelledby="dash-cr-losses">
+        <div class="dash-cr__head">
+          <h3 id="dash-cr-losses" class="dash-cr__title">{{ t('dashboard.losses.heading') }}</h3>
+          <span class="dash-cr__base" data-base>{{ ls.base }}</span>
+        </div>
+        {% if ls.games %}
+        <h4 class="dash-cr__sub">{{ t('dashboard.losses.causes') }}</h4>
+        <ul class="dash-cr__causes">
+          {% for cause in ls.causes %}
+          <li class="dash-cr__cause" data-loss-cause="{{ cause.key }}">
+            <span class="dash-cr__cause-name">{{ cause.label }}</span>
+            <span class="dash-cr__cause-count"><span class="dash-cr__num" data-games>{{ cause.games }}</span> <span class="dash-cr__sep" aria-hidden="true">·</span> <span class="dash-cr__share">{{ cause.share }}%</span></span>
+            <span class="dash-cr__bar" aria-hidden="true"><span class="dash-cr__fill dash-cr__fill--{{ cause.token or cause.key }}" data-bar style="width: {{ cause.share }}%"></span></span>
+          </li>
+          {% endfor %}
+        </ul>
+        <h4 class="dash-cr__sub">{{ t('dashboard.losses.endings') }}</h4>
+        <ul class="dash-cr__endings">
+          {% for ending in ls.endings %}
+          <li class="dash-cr__ending" data-loss-ending="{{ ending.key }}">{{ ending.label }} <span class="dash-cr__num" data-games>{{ ending.games }}</span></li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="dash-cr__note" data-no-losses>{{ t('dashboard.losses.none') }}</p>
+        {% endif %}
+      </section>
+    </div>
+  </section>
+  {% endif %}
+
   {% set tr = view.trend %}
   <div class="dash__lower">
   <section class="dash__trend" aria-labelledby="dash-trend">

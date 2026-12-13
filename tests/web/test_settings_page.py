@@ -970,3 +970,28 @@ def test_exports_block_without_account(data_dir):
     assert len(blocks) == 1 and _text(blocks[0])
     assert not any(e["tag"] in ("button", "input") for i, e in enumerate(elements)
                    if any(elements[a] is blocks[0] for a in _ancestors(elements, i)))
+
+
+def test_plan_062_labels_polish(data_dir):
+    """Plan 062 AC-07 and AC-12: the tilt gap and material level settings show their Polish labels."""
+    import html
+
+    import chess_coach
+
+    _add_profile("chesscom", "alice")
+    settings = Settings.load()
+    settings.set("ui.language", "pl")
+    settings.save()
+    locales = resources.files(chess_coach) / "locales"
+    polish = json.loads((locales / "pl.json").read_text(encoding="utf-8"))
+    english = json.loads((locales / "en.json").read_text(encoding="utf-8"))
+
+    page = _client(data_dir).get(SETTINGS_URL)
+
+    assert page.status_code == 200
+    text = html.unescape(page.text)
+    for key in ("dashboard.tilt_gap_minutes", "mistakes.material_level_pawns"):
+        label = f"settings.{key}"
+        assert polish[label] in text, (key, polish[label])
+        assert english[label] not in text, (key, english[label])
+        assert f'name="{key}"' in page.text, key

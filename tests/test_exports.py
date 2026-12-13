@@ -133,8 +133,13 @@ def _ok_explanation(conn, profile_id):
     return row
 
 
-def _card_for(cards, fen):
-    found = [card for card in cards if fen in card.split("\t")[0]]
+def _url(conn, game_id):
+    return conn.execute("SELECT url FROM games WHERE id = ?", (game_id,)).fetchone()[0]
+
+
+def _card_for(cards, fen, url):
+    """The one card of the position `fen` from the game at `url` (a replayed game repeats positions)."""
+    found = [card for card in cards if fen in card.split("\t")[0] and html.escape(url) in card.split("\t")[1]]
     assert len(found) == 1, f"{len(found)} cards for {fen}"
     return found[0].split("\t")
 
@@ -181,7 +186,7 @@ def test_anki_header_and_one_card_per_item(conn, no_claude):
     assert header == ANKI_HEADER
     assert [card.split("\t")[0].split("<br>")[0] for card in cards] == [html.escape(fen) for fen in expected]
     assert all(len(card.split("\t")) == 2 for card in cards)
-    front, back = _card_for(cards, _move(conn, game_id, ply)[3])
+    front, back = _card_for(cards, _move(conn, game_id, ply)[3], _url(conn, game_id))
     assert "<b>" not in back and "&lt;b&gt;bold&lt;/b&gt;" in back
     # Another account's mistakes are not in the deck.
     assert chess.STARTING_FEN not in "\n".join(cards)
@@ -202,7 +207,7 @@ def test_anki_card_content(conn, no_claude):
 
     _, cards = _cards(exports.anki(conn, profile_id, _settings(), "en"))
 
-    front, back = _card_for(cards, fen)
+    front, back = _card_for(cards, fen, url)
     side = "white" if chess.Board(fen).turn == chess.WHITE else "black"
     assert t(f"export.anki.to_move.{side}", "en") in front
     assert "https://lichess.org/analysis/standard/" + fen.replace(" ", "_") in front
@@ -227,7 +232,7 @@ def test_anki_without_explanation_no_call(conn, no_claude):
 
     _, cards = _cards(exports.anki(conn, profile_id, settings, "en"))
 
-    front, back = _card_for(cards, _move(conn, game_id, ply)[3])
+    front, back = _card_for(cards, _move(conn, game_id, ply)[3], _url(conn, game_id))
     assert html.escape(explanation) not in back
     assert conn.execute("SELECT COUNT(*) FROM ai_usage").fetchone()[0] == spend
     assert conn.execute("SELECT COUNT(*) FROM jobs WHERE kind = 'explain' AND state = 'queued'").fetchone()[0] == 0

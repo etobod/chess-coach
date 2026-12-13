@@ -15,11 +15,14 @@ import chess
 
 from chess_coach import games, notes
 from chess_coach.lenses import cost, dictionary, motifs
+from chess_coach.lenses.tactics import material as material_of
 from chess_coach.lenses.facts import build_facts
 from chess_coach.settings import Settings
 
 # The lenses in the order of the explorer's tabs.
 LENSES = ("tactics", "opening", "plans", "endgames", "other")
+# The material filter: the player up, level or down in material on the position before the mistake.
+MATERIALS = ("up", "level", "down")
 
 
 def move_label(ply: int, san: str | None) -> str | None:
@@ -60,16 +63,29 @@ def _phase(details: str | None) -> str | None:
     return _details(details).get("phase")
 
 
+def _material(fen: str | None, color: str | None) -> int | None:
+    """The player's material balance in pawns on `fen`; None without a readable position."""
+    if not fen:
+        return None
+    try:
+        board = chess.Board(fen)
+    except ValueError:
+        return None
+    return material_of(board, chess.WHITE if (color or "white") == "white" else chess.BLACK)
+
+
 def _items(conn: sqlite3.Connection, profile_id: int, since: str | None, time_class: str | None) -> list[dict]:
-    """Every item of the window, newest game first, then by ply; no filter, no page."""
+    """Every item of the window, newest game first, then by ply; no filter, no page. Each keeps its game's
+    ratings and its `material` (`_material` of the position before the move)."""
     plans: dict[tuple[int, int], str] = {}
     for entry in cost.plan_reviews(conn, profile_id, since=since, time_class=time_class):
         if entry["category"] in dictionary.PLAN_CATEGORIES:
             plans[(entry["game_id"], entry["ply"])] = entry["category"]
     items: list[dict] = []
     for game_id, _ in cost.analysed_games(conn, profile_id, since=since, time_class=time_class):
-        played_at, opponent, game_class, color = conn.execute(
-            "SELECT played_at, opponent_name, time_class, color FROM games WHERE id = ?", (game_id,)).fetchone()
+        played_at, opponent, game_class, color, player_rating, opponent_rating = conn.execute(
+            "SELECT played_at, opponent_name, time_class, color, player_rating, opponent_rating FROM games"
+            " WHERE id = ?", (game_id,)).fetchone()
         rows = {ply: (category, details) for ply, category, details in conn.execute(
             "SELECT ply, category, details_json FROM mistakes WHERE game_id = ? AND category IS NOT NULL"
             " ORDER BY ply, id", (game_id,)).fetchall()
@@ -99,12 +115,39 @@ def _items(conn: sqlite3.Connection, profile_id: int, since: str | None, time_cl
                 "san": san, "move": move_label(ply, san), "best_san": san_of(fen, best_uci),
                 "win_drop": drop, "time_spent": spent, "phase": phase, "motifs": tags,
                 "played_at": played_at, "opponent_name": opponent, "time_class": game_class, "color": color,
+                "player_rating": player_rating, "opponent_rating": opponent_rating,
+                "material": _material(fen, color) if move is not None else None,
             })
     return items
 
 
+def _strength_of(item: dict, band: int) -> str | None:
+    """`weaker`, `similar` or `stronger` as on the games list; None without both ratings."""
+    player, opponent = item.get("player_rating"), item.get("opponent_rating")
+    if player is None or opponent is None:
+        return None
+    if opponent < player - band:
+        return "weaker"
+    if opponent > player + band:
+        return "stronger"
+    return "similar"
+
+
+def _material_of(item: dict, level: int) -> str | None:
+    """`up`, `level` or `down` from the item's material balance; None without a position."""
+    value = item.get("material")
+    if value is None:
+        return None
+    if value >= level:
+        return "up"
+    if value <= -level:
+        return "down"
+    return "level"
+
+
 def _keep(items: list[dict], lens: str | None, category: str | None,
-          motif: tuple[str, str] | None = None) -> list[dict]:
+          motif: tuple[str, str] | None = None, strength: str | None = None, material: str | None = None,
+          band: int = 0, level: int = 1) -> list[dict]:
     if lens in LENSES:
         items = [item for item in items if any(c["lens"] == lens for c in item["categories"])]
     if category in dictionary.CATEGORIES:
@@ -112,14 +155,22 @@ def _keep(items: list[dict], lens: str | None, category: str | None,
     if motif is not None:
         tag_set, key = motif
         items = [item for item in items if key in item["motifs"].get(tag_set, [])]
+    if strength in games.STRENGTHS:
+        items = [item for item in items if _strength_of(item, band) == strength]
+    if material in MATERIALS:
+        items = [item for item in items if _material_of(item, level) == material]
     return items
 
 
 def list_mistakes(conn: sqlite3.Connection, profile_id: int, settings: Settings, since: str | None,
                   time_class: str | None, lens: str | None = None, category: str | None = None,
-                  page: int = 1, motif: tuple[str, str] | None = None) -> dict[str, Any]:
-    """One page of the window's items: `items`, `total`, the clamped `page` and `pages`."""
-    found = _keep(_items(conn, profile_id, since, time_class), lens, category, motif)
+                  page: int = 1, motif: tuple[str, str] | None = None, strength: str | None = None,
+                  material: str | None = None) -> dict[str, Any]:
+    """One page of the window's items: `items`, `total`, the clamped `page` and `pages`. `strength` compares the
+    opponent's rating with the player's within `games.opponent_band`; `material` the player's balance with
+    `mistakes.material_level_pawns`."""
+    found = _keep(_items(conn, profile_id, since, time_class), lens, category, motif, strength, material,
+                  int(settings.get("games.opponent_band")), int(settings.get("mistakes.material_level_pawns")))
     size = int(settings.get("mistakes.page_size"))
     pages = max(1, math.ceil(len(found) / size))
     page = max(1, min(page, pages))

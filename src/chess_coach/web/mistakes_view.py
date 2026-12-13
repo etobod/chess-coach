@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Callable, Mapping
 from urllib.parse import urlencode
 
-from chess_coach import drills
+from chess_coach import drills, games
 from chess_coach.engine.evaluate import find_engine
 from chess_coach.lenses import dashboard, dictionary, mistakes, motifs
 from chess_coach.settings import Settings
@@ -42,6 +42,26 @@ def read_motif(query: Mapping[str, str]) -> tuple[str, str] | None:
     """`?motif=<set>:<key>`: a set of `motifs.SETS` and a key of `motifs.MOTIFS`, or None."""
     tag_set, _, key = (query.get("motif") or "").partition(":")
     return (tag_set, key) if tag_set in motifs.SETS and key in motifs.MOTIFS else None
+
+
+def read_strength(query: Mapping[str, str]) -> str | None:
+    """`?strength=`: a value of `games.STRENGTHS`, or None."""
+    value = query.get("strength")
+    return value if value in games.STRENGTHS else None
+
+
+def read_material(query: Mapping[str, str]) -> str | None:
+    """`?material=`: `up`, `level` or `down`, or None."""
+    value = query.get("material")
+    return value if value in mistakes.MATERIALS else None
+
+
+def _filters(base: Mapping[str, Any], name: str, values: tuple[str, ...], current: str | None,
+             t: Translate) -> list[dict[str, Any]]:
+    """One filter group's links: All (without the group's parameter), then each value; the rest of `base` kept."""
+    return [{"value": value or ALL, "label": t(f"mistakes.filter.{name}.{value or 'all'}"),
+             "href": _href({**base, name: value}), "current": value == current}
+            for value in (None, *values)]
 
 
 def read_page(query: Mapping[str, str]) -> int:
@@ -133,7 +153,10 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
     motif = read_motif(query)
     motif_value = None if motif is None else ":".join(motif)
     found = mistakes.summary(conn, profile_id, settings, since, time_class, lens_filter, category)
-    plain = {"time_class": chosen, "lens": lens_filter, "category": category}
+    strength = read_strength(query)
+    material = read_material(query)
+    narrow = {"strength": strength, "material": material}
+    plain = {"time_class": chosen, "lens": lens_filter, "category": category, **narrow}
     base = {**plain, "motif": motif_value}
     context: dict[str, Any] = {
         "classes": [{"value": value, "label": dashboard_view.class_label(value, t),
@@ -148,7 +171,11 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
                  for key in TABS if key != "other" or found["tabs"].get(key, 0) > 0 or lens == key],
         "empty": None, "empty_lens": False, "rows": [], "list": None, "selected": None,
         "all_href": _href({"time_class": chosen}),
-        "clear_href": _href({"time_class": chosen, "lens": lens_filter}) if category else None,
+        "clear_href": _href({"time_class": chosen, "lens": lens_filter, **narrow}) if category else None,
+        "filters": [{"name": name, "label": t(f"mistakes.filter.{name}.label"),
+                     "links": _filters(base, name, values, current, t)}
+                    for name, values, current in (("strength", games.STRENGTHS, strength),
+                                                  ("material", mistakes.MATERIALS, material))],
         "motif": motif_value,
         "motifs": [{
             **row,
@@ -171,12 +198,13 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
         "token": dashboard_view.LENS_TOKENS.get(row["key"] if lens == ALL else lens),
         "cost": _lost(row["cost_per_game"]),
         "width": round(row["share"] * 100, 1),
-        "href": _href({"time_class": chosen, "lens": row["key"]}) if lens == ALL
-        else _href({"time_class": chosen, "lens": lens, "category": row["key"]}),
+        "href": _href({"time_class": chosen, "lens": row["key"], **narrow}) if lens == ALL
+        else _href({"time_class": chosen, "lens": lens, "category": row["key"], **narrow}),
         "current": lens != ALL and row["key"] == category,
     } for row in found["rows"]]
     listing = None if mismatch else mistakes.list_mistakes(conn, profile_id, settings, since, time_class,
-                                                         lens_filter, category, read_page(query), motif)
+                                                         lens_filter, category, read_page(query), motif,
+                                                         strength, material)
     if listing is None or not listing["items"]:
         context["empty_lens"] = True
         return context

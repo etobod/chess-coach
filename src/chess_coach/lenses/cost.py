@@ -121,14 +121,13 @@ def plan_agreement(conn: sqlite3.Connection, profile_id: int, last: int | None =
     )
 
 
-def category_costs(conn: sqlite3.Connection, profile_id: int, settings: Settings,
-                   last: int | None = None, since: str | None = None,
-                   time_class: str | None = None, until: str | None = None) -> dict[str, CategoryCost]:
-    """The cost of each category over the window. A current plan review with a plan category counts as an
-    occurrence of it; on a ply with no mistakes row its move's drop is the category's and competes for the
-    game's decisive mistake, while on a ply with a mistakes row that row keeps the drop (question 033, A)."""
-    k = float(settings.get("lenses.cost_k"))
-    costs: dict[str, CategoryCost] = {}
+def _game_mistakes(conn: sqlite3.Connection, profile_id: int, last: int | None, since: str | None,
+                   time_class: str | None, until: str | None):
+    """Yield `(game_id, result, rows)` for each analysed game of the window. `rows` are the game's mistake
+    occurrences `(ply, category, win_before, win_drop)`: the mistakes rows in ply order, then each current
+    plan review with a plan category. A review on a ply with a mistakes row, or on a ply without a
+    move, carries `None` for both numbers, so it counts as an occurrence but neither adds a drop nor competes
+    for the decisive mistake (question 033, A)."""
     plans: dict[int, list[dict]] = {}
     for entry in plan_reviews(conn, profile_id, last, since, time_class, until):
         if entry["category"] in dictionary.PLAN_CATEGORIES:
@@ -140,31 +139,58 @@ def category_costs(conn: sqlite3.Connection, profile_id: int, settings: Settings
             " WHERE mistakes.game_id = ? ORDER BY mistakes.ply",
             (game_id,),
         ).fetchall()
+        rule_plies = {row[0] for row in rows}
+        for entry in plans.get(game_id, []):
+            move = None
+            if entry["ply"] not in rule_plies:
+                move = conn.execute("SELECT win_before, win_drop FROM moves WHERE game_id = ? AND ply = ?",
+                                    (game_id, entry["ply"])).fetchone()
+            win_before, drop = move if move is not None else (None, None)
+            rows.append((entry["ply"], entry["category"], win_before, drop))
+        yield game_id, result, rows
+
+
+def _decisive(rows: list, result: str, settings: Settings) -> tuple[str, float] | None:
+    """The category of the game's decisive mistake and the score it lost, or None when no judged mistake
+    lost the game a band."""
+    judged = [row for row in sorted(rows, key=lambda row: row[0]) if row[2] is not None and row[3] is not None]
+    if not judged or result not in SCORES:
+        return None
+    _, category, win_before, _ = max(judged, key=lambda row: row[3])
+    lost = band_score(win_before, settings) - SCORES[result]
+    return (category, lost) if lost > 0 else None
+
+
+def decisive_categories(conn: sqlite3.Connection, profile_id: int, settings: Settings,
+                        since: str | None = None, time_class: str | None = None,
+                        until: str | None = None) -> dict[int, str]:
+    """`{game_id: category}` for the window's games a category decided (those `category_costs` counts in
+    `decided_games`)."""
+    decided = {}
+    for game_id, result, rows in _game_mistakes(conn, profile_id, None, since, time_class, until):
+        decisive = _decisive(rows, result, settings)
+        if decisive is not None:
+            decided[game_id] = decisive[0]
+    return decided
+
+
+def category_costs(conn: sqlite3.Connection, profile_id: int, settings: Settings,
+                   last: int | None = None, since: str | None = None,
+                   time_class: str | None = None, until: str | None = None) -> dict[str, CategoryCost]:
+    """The cost of each category over the window. A current plan review with a plan category counts as an
+    occurrence of it; on a ply with no mistakes row its move's drop is the category's and competes for the
+    game's decisive mistake, while on a ply with a mistakes row that row keeps the drop (question 033, A)."""
+    k = float(settings.get("lenses.cost_k"))
+    costs: dict[str, CategoryCost] = {}
+    for game_id, result, rows in _game_mistakes(conn, profile_id, last, since, time_class, until):
         for _, category, _, drop in rows:
             cost = costs.setdefault(category, CategoryCost(category))
             cost.mistakes += 1
             cost.win_pct_lost += drop or 0.0
             cost.game_ids.add(game_id)
-        rule_plies = {row[0] for row in rows}
-        for entry in plans.get(game_id, []):
-            cost = costs.setdefault(entry["category"], CategoryCost(entry["category"]))
-            cost.mistakes += 1
-            cost.game_ids.add(game_id)
-            if entry["ply"] in rule_plies:
-                continue
-            move = conn.execute("SELECT win_before, win_drop FROM moves WHERE game_id = ? AND ply = ?",
-                                (game_id, entry["ply"])).fetchone()
-            if move is None:
-                continue
-            cost.win_pct_lost += move[1] or 0.0
-            rows.append((entry["ply"], entry["category"], move[0], move[1]))
-        rows.sort(key=lambda row: row[0])
-        judged = [row for row in rows if row[2] is not None and row[3] is not None]
-        if not judged or result not in SCORES:
-            continue
-        _, category, win_before, _ = max(judged, key=lambda row: row[3])
-        lost = band_score(win_before, settings) - SCORES[result]
-        if lost > 0:
+        decisive = _decisive(rows, result, settings)
+        if decisive is not None:
+            category, lost = decisive
             costs[category].rating_points += k * lost
             costs[category].decided_games += 1
     return costs

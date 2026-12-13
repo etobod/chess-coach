@@ -8,7 +8,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlencode
 
 from chess_coach import games
-from chess_coach.lenses import dashboard
+from chess_coach.lenses import clock_results, dashboard
 from chess_coach.settings import TIME_CLASSES, Settings
 
 Translate = Callable[..., str]
@@ -127,6 +127,75 @@ def _agreement(found: Any, t: Translate) -> str | None:
     return t("report.plan_agreement", agreeing=found.agreeing, judged=found.judged, share=share)
 
 
+# The clock figures in display order; `time_deviation` is in seconds, the others in %.
+CLOCK_FIGURES = ("pressure_rate", "calm_rate", "fast_blunder_rate", "slow_blunder_rate", "time_deviation")
+TILT_GROUPS = ("after_loss", "other")
+# The colour token of a loss cause's bar: a lens's token; `other`, `timeout` and `outplayed` stay neutral.
+CAUSE_TOKENS = LENS_TOKENS
+
+
+def _decimal(value: float | None, unit: str, t: Translate) -> str:
+    """One decimal with its unit (`%` or ` s`, as the CLI report writes them), or a dash for None."""
+    if value is None:
+        return DASH
+    key = "dashboard.unit.seconds" if unit == "s" else "dashboard.unit.percent"
+    return t(key, value=f"{value:.1f}")
+
+
+def _plural(key: str, count: int, t: Translate) -> str:
+    """`key` with its `.one`, `.few` or `.many` form for `count`, the rule of the templates' `plural` macro."""
+    tens, hundreds = count % 10, count % 100
+    form = "one" if count == 1 else ("few" if 2 <= tens <= 4 and not 12 <= hundreds <= 14 else "many")
+    return t(f"{key}.{form}", count=count)
+
+
+def _clock_results(conn: sqlite3.Connection, profile_id: int, settings: Settings, since: str, until: str,
+                   time_class: str | None, t: Translate) -> dict[str, Any]:
+    """The clock, after-a-loss and how-you-lost blocks, every figure with the count it is based on."""
+    clock = clock_results.clock(conn, profile_id, settings, since, until, time_class)
+    tilt = clock_results.tilt(conn, profile_id, settings, since, until, time_class)
+    losses = clock_results.losses(conn, profile_id, settings, since, until, time_class)
+    minutes = int(settings.get("dashboard.tilt_gap_minutes"))
+    return {
+        "clock": {
+            "figures": [{
+                "name": name,
+                "label": t(f"dashboard.clock.figure.{name}"),
+                "value": _decimal(clock[name].value, "s" if name == "time_deviation" else "%", t),
+                "base": t("dashboard.clock.base.moves", count=clock[name].base),
+            } for name in CLOCK_FIGURES],
+            "no_clock": (_plural("dashboard.clock.no_clock", clock["no_clock_games"], t)
+                         if clock["no_clock_games"] else None),
+            "no_clock_games": clock["no_clock_games"],
+        },
+        "tilt": [{
+            "name": name,
+            "label": t(f"dashboard.tilt.group.{name}", minutes=minutes),
+            "games": tilt[name]["games"],
+            "score": _decimal(tilt[name]["score"].value, "%", t),
+            "errors": DASH if tilt[name]["errors_per_game"].value is None
+            else _number(tilt[name]["errors_per_game"].value),
+            "base": _plural("dashboard.tilt.base", tilt[name]["games"], t),
+        } for name in TILT_GROUPS],
+        "losses": {
+            "games": losses["games"],
+            "base": t("dashboard.losses.base", count=losses["games"]),
+            "causes": [{
+                "key": row["key"],
+                "label": t(f"dashboard.losses.cause.{row['key']}"),
+                "games": row["games"],
+                "share": round(row["share"], 1),
+                "token": CAUSE_TOKENS.get(row["key"]),
+            } for row in losses["causes"]],
+            "endings": [{
+                "key": row["key"],
+                "label": t(f"dashboard.losses.ending.{row['key']}"),
+                "games": row["games"],
+            } for row in losses["endings"]],
+        },
+    }
+
+
 def _recent(conn: sqlite3.Connection, profile_id: int, time_class: str | None, settings: Settings,
             t: Translate) -> list[dict[str, Any]]:
     rows, _ = games.list_games(conn, profile_id, {"time_class": time_class}, 1,
@@ -152,7 +221,7 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
     chosen = read_class(query, settings)
     time_class = None if chosen == ALL else chosen
     days = int(settings.get("dashboard.window_days"))
-    since, _ = dashboard.window(today, days)
+    since, until = dashboard.window(today, days)
     numbers = dashboard.key_numbers(conn, profile_id, settings, today, time_class)
     label = class_label(chosen, t)
     analysed = numbers.errors_per_game.base
@@ -170,6 +239,7 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
             "agreement": _agreement(weakness.agreement, t),
             "tiles": _tiles(numbers, t),
             "recent": _recent(conn, profile_id, time_class, settings, t),
+            "clock_results": _clock_results(conn, profile_id, settings, since, until, time_class, t),
         })
         context["trend"] = _trend(dashboard.trend(conn, profile_id, settings, today, time_class),
                                   context["tiles"], t)

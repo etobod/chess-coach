@@ -79,26 +79,39 @@ def _unpunished(errors: list[tuple[PlyFacts, GameFacts]], settings: Settings) ->
 # --------------------------------------------------------------------- numbers
 
 
+def move_time_figures(timed: list[tuple[float, str | None]], settings: Settings) -> dict:
+    """The spread of the player's time per move and the blunder rates of fast and slower moves, over the
+    player's timed moves as `(time_spent, quality)`. A move is fast below `thresholds.fast_move_seconds`.
+    The one rule of the report and the dashboard."""
+    fast = float(settings.get("thresholds.fast_move_seconds"))
+    times = [seconds for seconds, _ in timed]
+    fast_moves = [quality for seconds, quality in timed if seconds < fast]
+    slow_moves = [quality for seconds, quality in timed if seconds >= fast]
+    return {
+        "time_deviation": Stat(statistics.pstdev(times) if times else None, len(times)),
+        "fast_blunder_rate": _share(sum(1 for quality in fast_moves if quality == "blunder"), len(fast_moves)),
+        "slow_blunder_rate": _share(sum(1 for quality in slow_moves if quality == "blunder"), len(slow_moves)),
+    }
+
+
 def tactics(games: list[GameFacts], settings: Settings) -> dict:
     fast = float(settings.get("thresholds.fast_move_seconds"))
     timed = [ply for game in games for ply in _player(game) if ply.time_spent is not None]
     blunders_timed = [ply for ply in timed if ply.quality == "blunder"]
     others_timed = [ply for ply in timed if ply.quality != "blunder"]
-    fast_moves = [ply for ply in timed if ply.time_spent < fast]
-    slow_moves = [ply for ply in timed if ply.time_spent >= fast]
     blunders = [(ply, game) for game in games for ply in _player(game) if ply.quality == "blunder"]
     opponent_minimum = settings.get("lenses.opponent_min_quality")
     opponent_mistakes = [(ply, game) for game in games for ply in _opponent(game)
                          if dictionary.at_least(ply.quality, opponent_minimum)]
     opponent_blunders = [(ply, game) for game in games for ply in _opponent(game) if ply.quality == "blunder"]
-    times = [ply.time_spent for ply in timed]
+    moves = move_time_figures([(ply.time_spent, ply.quality) for ply in timed], settings)
     return {
         "blunder_seconds": _mean([ply.time_spent for ply in blunders_timed]),
         "other_seconds": _mean([ply.time_spent for ply in others_timed]),
-        "time_deviation": Stat(statistics.pstdev(times) if times else None, len(times)),
+        "time_deviation": moves["time_deviation"],
         "fast_blunder_share": _share(sum(1 for ply in blunders_timed if ply.time_spent < fast), len(blunders_timed)),
-        "fast_blunder_rate": _share(sum(1 for ply in fast_moves if ply.quality == "blunder"), len(fast_moves)),
-        "slow_blunder_rate": _share(sum(1 for ply in slow_moves if ply.quality == "blunder"), len(slow_moves)),
+        "fast_blunder_rate": moves["fast_blunder_rate"],
+        "slow_blunder_rate": moves["slow_blunder_rate"],
         "tension_blunder_share": _share(sum(1 for ply, _ in blunders if ply.tension), len(blunders)),
         "unpunished_opponent_mistakes": _unpunished(opponent_mistakes, settings),
         "luck": _unpunished(blunders, settings),
@@ -107,36 +120,59 @@ def tactics(games: list[GameFacts], settings: Settings) -> dict:
     }
 
 
-def time_pressure(games: list[GameFacts], settings: Settings) -> dict:
-    """Blunder rates below and above the time-pressure line.
+def pressure_walk(time_control: str | None, plies: list[tuple[float | None, str | None]],
+                  settings: Settings) -> tuple[list[str | None], list[str | None]] | None:
+    """The qualities of one game's player moves under time pressure and when calm, from the game's time
+    control text and the player's moves in ply order as `(clock_after, quality)`; None when the game has no
+    clock (no parsable time control or no `clock_after`).
 
     The line is `lenses.time_pressure_pct` % of the starting time plus
     `lenses.time_pressure_increments` increments; a move is under pressure when the
     player's clock before it (the clock after their previous move, the starting time
     on their first) is below the line.
     """
+    control = pgn.parse_time_control(time_control)
+    if control is None or not any(clock_after is not None for clock_after, _ in plies):
+        return None
     pct = float(settings.get("lenses.time_pressure_pct"))
     increments = float(settings.get("lenses.time_pressure_increments"))
-    pressure: list[PlyFacts] = []
-    calm: list[PlyFacts] = []
+    line = control.base * pct / 100 + increments * control.increment
+    pressure: list[str | None] = []
+    calm: list[str | None] = []
+    clock = control.base
+    for clock_after, quality in plies:
+        if clock is not None:
+            (pressure if clock < line else calm).append(quality)
+        clock = clock_after
+    return pressure, calm
+
+
+def pressure_figures(games: list[tuple[str | None, list[tuple[float | None, str | None]]]],
+                     settings: Settings) -> dict:
+    """Blunder rates below and above the time-pressure line (`pressure_walk`) over games given as
+    `(time_control, the player's moves as (clock_after, quality))`, and the games without a clock.
+    The one rule of the report and the dashboard."""
+    pressure: list[str | None] = []
+    calm: list[str | None] = []
     no_clock = 0
-    for game in games:
-        control = pgn.parse_time_control(game.time_control)
-        plies = _player(game)
-        if control is None or not any(ply.clock_after is not None for ply in plies):
+    for time_control, plies in games:
+        walk = pressure_walk(time_control, plies, settings)
+        if walk is None:
             no_clock += 1
             continue
-        line = control.base * pct / 100 + increments * control.increment
-        clock = control.base
-        for ply in plies:
-            if clock is not None:
-                (pressure if clock < line else calm).append(ply)
-            clock = ply.clock_after
+        pressure += walk[0]
+        calm += walk[1]
     return {
-        "pressure_rate": _share(sum(1 for ply in pressure if ply.quality == "blunder"), len(pressure)),
-        "calm_rate": _share(sum(1 for ply in calm if ply.quality == "blunder"), len(calm)),
+        "pressure_rate": _share(sum(1 for quality in pressure if quality == "blunder"), len(pressure)),
+        "calm_rate": _share(sum(1 for quality in calm if quality == "blunder"), len(calm)),
         "no_clock_games": no_clock,
     }
+
+
+def time_pressure(games: list[GameFacts], settings: Settings) -> dict:
+    """Blunder rates below and above the time-pressure line (`pressure_walk`)."""
+    return pressure_figures([(game.time_control, [(ply.clock_after, ply.quality) for ply in _player(game)])
+                             for game in games], settings)
 
 
 def _reached_win(ply: PlyFacts, limit: float) -> bool:

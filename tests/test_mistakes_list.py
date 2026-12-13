@@ -447,3 +447,116 @@ def test_motif_summary():
 
 def test_motif_summary_without_tags():
     assert mistakes.motif_summary([_tagged(1, 21, 30.0), _tagged(2, 23, 10.0)], 2) == []
+
+
+# ------------------------------------------------------------ strength and material filters (plan 062 M6)
+
+# The player is White unless said otherwise; the material is the player's, in pawns.
+LEVEL = START
+WHITE_PAWN_DOWN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPP1/RNBQKBNR w KQkq - 0 1"
+WHITE_KNIGHT_UP = "r1bqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+BLACK_TO_MOVE_WHITE_PAWN_DOWN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPP1/RNBQKBNR b KQkq - 0 1"
+
+
+def _rate(conn, game_id, player, opponent):
+    conn.execute("UPDATE games SET player_rating = ?, opponent_rating = ? WHERE id = ?", (player, opponent, game_id))
+    conn.commit()
+
+
+def _tagged_mistake(conn, game_id, ply, category, missed=(), **move):
+    """A player's move with a mistakes row whose details hold missed motif tags."""
+    move.setdefault("quality", "mistake")
+    move.setdefault("win_drop", 20.0)
+    _move(conn, game_id, ply, **move)
+    _row(conn, game_id, ply, category, {"win_drop": move["win_drop"], "phase": "middlegame",
+                                        "motifs": {"missed": list(missed), "allowed": []}})
+
+
+def _strength_fixture(conn):
+    """Games of a 1500 player against 1399, 1400, 1600 and 1601, and two games missing a rating."""
+    found = {}
+    for day, name, player, opponent in ((10, "weaker", 1500, 1399), (11, "low_edge", 1500, 1400),
+                                        (12, "high_edge", 1500, 1600), (13, "stronger", 1500, 1601),
+                                        (14, "no_opponent", 1500, None), (15, "no_player", None, 1700)):
+        game_id = _game(conn, name, f"2026-11-{day:02d}T12:00:00Z")
+        _rate(conn, game_id, player, opponent)
+        _tagged_mistake(conn, game_id, 21, "hasty_move", missed=("fork",))
+        found[name] = game_id
+    # The stronger game also holds a plans mistake without a motif.
+    _tagged_mistake(conn, found["stronger"], 31, "bad_exchange")
+    return found
+
+
+def test_list_strength(conn):
+    """Plan 062 AC-08: weaker below player − band, stronger above player + band, similar within; both ratings."""
+    ids = _strength_fixture(conn)
+    settings = Settings()
+    settings.set("games.opponent_band", 100)
+
+    assert _keys(_list(conn, settings, strength="weaker")) == [(ids["weaker"], 21)]
+    assert _keys(_list(conn, settings, strength="similar")) == [(ids["high_edge"], 21), (ids["low_edge"], 21)]
+    assert _keys(_list(conn, settings, strength="stronger")) == [(ids["stronger"], 21), (ids["stronger"], 31)]
+    assert _field(_list(conn, settings, strength="stronger"), "total") == 2
+
+    # ANDed with the lens, the category and the motif filters.
+    assert _keys(_list(conn, settings, strength="stronger", lens="tactics")) == [(ids["stronger"], 21)]
+    assert _keys(_list(conn, settings, strength="stronger", category="bad_exchange")) == [(ids["stronger"], 31)]
+    assert _keys(_list(conn, settings, strength="stronger", motif=("missed", "fork"))) == [(ids["stronger"], 21)]
+    assert _keys(_list(conn, settings, strength="weaker", lens="plans")) == []
+
+    # The band is the setting.
+    settings.set("games.opponent_band", 1)
+    assert _keys(_list(conn, settings, strength="similar")) == []
+    assert _keys(_list(conn, settings, strength="weaker")) == [(ids["low_edge"], 21), (ids["weaker"], 21)]
+    assert _keys(_list(conn, settings, strength="stronger")) == [
+        (ids["stronger"], 21), (ids["stronger"], 31), (ids["high_edge"], 21)]
+
+
+def _material_fixture(conn):
+    """One item each: White level, White a pawn down, White a knight up, Black a pawn up, and a plan-only item."""
+    found = {}
+    for day, name, color, fen in ((10, "level", "white", LEVEL), (11, "down", "white", WHITE_PAWN_DOWN),
+                                  (12, "up", "white", WHITE_KNIGHT_UP),
+                                  (13, "black_up", "black", BLACK_TO_MOVE_WHITE_PAWN_DOWN)):
+        game_id = _game(conn, name, f"2026-11-{day:02d}T12:00:00Z", color=color)
+        _rate(conn, game_id, 1500, 1500 if name != "up" else 1700)
+        uci = "g8f6" if color == "black" else "g1f3"
+        _tagged_mistake(conn, game_id, 22 if color == "black" else 21, "hasty_move", color=color, uci=uci,
+                        san="Nf6" if color == "black" else "Nf3", fen=fen)
+        found[name] = game_id
+    return found
+
+
+def test_list_material(conn):
+    """Plan 062 AC-09: up from `mistakes.material_level_pawns`, down from minus that, level in between."""
+    ids = _material_fixture(conn)
+    settings = Settings()
+    assert settings.get("mistakes.material_level_pawns") == 1
+
+    assert _keys(_list(conn, settings, material="up")) == [(ids["black_up"], 22), (ids["up"], 21)]
+    assert _keys(_list(conn, settings, material="down")) == [(ids["down"], 21)]
+    assert _keys(_list(conn, settings, material="level")) == [(ids["level"], 21)]
+
+    # ANDed with the strength filter.
+    assert _keys(_list(conn, settings, material="up", strength="stronger")) == [(ids["up"], 21)]
+    assert _keys(_list(conn, settings, material="down", strength="stronger")) == []
+    assert _keys(_list(conn, settings, material="up", lens="tactics", category="hasty_move")) == [
+        (ids["black_up"], 22), (ids["up"], 21)]
+
+    # AC-07: a level of 3 pawns makes a pawn level and leaves the knight up.
+    settings.set("mistakes.material_level_pawns", 3)
+    assert _keys(_list(conn, settings, material="up")) == [(ids["up"], 21)]
+    assert _keys(_list(conn, settings, material="down")) == []
+    assert _keys(_list(conn, settings, material="level")) == [
+        (ids["black_up"], 22), (ids["down"], 21), (ids["level"], 21)]
+    settings.set("mistakes.material_level_pawns", 4)
+    assert _keys(_list(conn, settings, material="up")) == []
+
+
+def test_list_unknown_filters(conn):
+    """Plan 062 AC-11 at the list: a value outside the filter's values filters nothing."""
+    _strength_fixture(conn)
+    everything = _keys(_list(conn))
+    assert len(everything) == 7
+    assert _keys(_list(conn, strength="equal")) == everything
+    assert _keys(_list(conn, material="2")) == everything

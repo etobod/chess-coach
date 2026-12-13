@@ -406,9 +406,14 @@ def test_dashboard_blocks(data_dir):
     # Four key-number tiles.
     assert set(_tiles(root)) == TILES, list(_tiles(root))
 
-    # Recent games: the three seeded games, newest first, each linking to its game view.
+    # Recent games: the newest seeded games up to `dashboard.recent_games`, newest first, each linking to its
+    # game view.
+    from chess_coach.settings import Settings
+
+    shown = seeded[:int(Settings.load().get("dashboard.recent_games"))]
+    assert len(shown) < len(seeded), "the seed no longer has more games than the recent list shows"
     rows = _marked(root, "data-recent-game")
-    assert [_game_ids(row) for row in rows] == [[game_id] for game_id in seeded], \
+    assert [_game_ids(row) for row in rows] == [[game_id] for game_id in shown], \
         [_game_ids(row) for row in rows]
 
 
@@ -604,8 +609,9 @@ def test_trend_chart(data_dir):
         day = datetime.fromisoformat(value[:10]).date()
         monday = day - timedelta(days=day.weekday())
         busy.add(weeks - 1 - (this_monday - monday).days // 7)
-    # Five games (plan 038 M5 adds one on the third game's day, plan 046 M2 one 30 days ago) in four weeks.
-    assert len(played) == 5 and len(busy) == 4, (played, busy)
+    # Six games (plan 038 M5 adds one on the third game's day, plan 046 M2 one 30 days ago, plan 062 one on the
+    # second game's day) in four weeks.
+    assert len(played) == 6 and len(busy) == 4, (played, busy)
 
     root = _get(_client(data_dir), URL)
 
@@ -808,3 +814,325 @@ def test_training_block(data_dir):
         conn.close()
     root = _get(_client(data_dir), URL)
     assert not _marked(root, "data-training-block")
+
+
+# ---------------------------------------------------------------- plan 062 M5: clock and results
+#
+# API assumptions (plan 062 AC-06 fixes the data attributes; not the rest of the markup):
+# - a clock figure's name is its element's text without the `data-value` and `data-base` texts; its value
+#   is `data-value` ("—" or a number), its base `data-base`;
+# - a tilt group's score and errors per game are the numbers of `data-score` and `data-errors`, its base
+#   `data-base`; a cause row's games and an ending's games are the number of its `data-games`;
+# - the losses block's base is the `data-base` that is a direct part of the block, not of a row.
+
+FIGURES = ["pressure_rate", "calm_rate", "fast_blunder_rate", "slow_blunder_rate", "time_deviation"]
+WIDTH = re.compile(r"width:\s*([\d.]+)%")
+
+
+def _at(days_ago, minutes):
+    """An ISO UTC time `days_ago` days before today at 12:00 plus `minutes`."""
+    moment = datetime.combine(datetime.now(timezone.utc).date() - timedelta(days=days_ago),
+                              datetime.min.time(), timezone.utc) + timedelta(hours=12, minutes=minutes)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _clock_game(profile_id, source_id, played_at, result, termination, time_class="rapid", clocks=(),
+                analysed=True):
+    """A White game on LINE; `clocks` as (clock_after, time_spent, quality) for its first plies."""
+    conn = db.connect()
+    try:
+        game_id = conn.execute(
+            "INSERT INTO games (profile_id, source_game_id, played_at, color, result, termination, time_class,"
+            " time_control, player_rating, opponent_name, opponent_rating, opening_name, pgn, analyzed_at,"
+            " analysis_engine_key) VALUES (?, ?, ?, 'white', ?, ?, ?, '600+5', 1500, ?, 1500, 'Ruy Lopez', '',"
+            " ?, ?)",
+            (profile_id, source_id, played_at, result, termination, time_class, f"opp-{source_id}",
+             _played_at(0) if analysed else None, "e" if analysed else None),
+        ).lastrowid
+        for ply, (clock_after, seconds, quality) in enumerate(clocks, start=1):
+            fen, uci = LINE[ply - 1]
+            drop = {"blunder": 35.0, "mistake": 20.0, None: 0.0}[quality]
+            conn.execute(
+                "INSERT INTO moves (game_id, ply, color, san, uci, fen_before, clock_after, time_spent,"
+                " win_before, win_after, win_drop, quality) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 50.0, ?, ?, ?)",
+                (game_id, ply, "white" if ply % 2 else "black", chess.Board(fen).san(chess.Move.from_uci(uci)),
+                 uci, fen, clock_after, seconds, 50.0 - drop, drop, quality),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return game_id
+
+
+def _own_text(element, skip):
+    """The element's text without the texts of its descendants carrying any attribute of `skip`."""
+    parts = []
+
+    def collect(node):
+        for child in node.children:
+            if isinstance(child, str):
+                parts.append(child)
+            elif not any(name in child.attrs for name in skip):
+                collect(child)
+
+    collect(element)
+    return " ".join("".join(parts).split())
+
+
+def _figures(root):
+    section = _one(root, "data-clock-results")
+    block = _inner(section, "data-clock")
+    figures = [el for el in _walk(block) if "data-clock-figure" in el.attrs]
+    return {el.attrs["data-clock-figure"]: el for el in figures}, [el.attrs["data-clock-figure"] for el in figures]
+
+
+def _tilt(root):
+    block = _inner(_one(root, "data-clock-results"), "data-tilt")
+    groups = {}
+    for el in _walk(block):
+        if "data-tilt-group" in el.attrs:
+            groups[el.attrs["data-tilt-group"]] = (
+                _numbers(_text(_inner(el, "data-score"))), _numbers(_text(_inner(el, "data-errors"))),
+                _text(_inner(el, "data-base")))
+    return groups
+
+
+def _losses(root):
+    block = _inner(_one(root, "data-clock-results"), "data-losses")
+    causes = [(el.attrs["data-loss-cause"], _numbers(_text(_inner(el, "data-games"))),
+               WIDTH.search(_inner(el, "data-bar").attrs.get("style", "")), _own_text(el, {"data-games"}))
+              for el in _walk(block) if "data-loss-cause" in el.attrs]
+    endings = [(el.attrs["data-loss-ending"], _numbers(_text(_inner(el, "data-games"))),
+                _own_text(el, {"data-games"}))
+               for el in _walk(block) if "data-loss-ending" in el.attrs]
+    return block, causes, endings
+
+
+def _order(root, names):
+    """The document position of the first element carrying each attribute of `names`."""
+    positions = {}
+    for index, el in enumerate(_walk(root)):
+        for name in names:
+            if name in el.attrs and name not in positions:
+                positions[name] = index
+    return positions
+
+
+def _clock_setup(data_dir):
+    """Rapid: a lost game on time with clocks, a win 20 minutes later, a lost game resigned without clocks.
+
+    Blitz: one win. Bullet: one game not analysed.
+    """
+    profile_id = _profile(data_dir, time_classes=("rapid", "blitz", "bullet"))
+    clocks = [(500.0, 100.0, None), (590.0, 10.0, None), (300.0, 200.0, "blunder"), (580.0, 10.0, None),
+              (30.0, 270.0, "mistake"), (570.0, 10.0, None), (20.0, 15.0, "blunder"), (560.0, 10.0, None)]
+    _clock_game(profile_id, "lost-on-time", _at(10, 0), "loss", "timeout", clocks=clocks)
+    _clock_game(profile_id, "win-after", _at(10, 20), "win", "resigned",
+                clocks=[(590.0, 15.0, None), (590.0, 10.0, None)])
+    _clock_game(profile_id, "resigned", _at(5, 0), "loss", "resigned",
+                clocks=[(None, None, "mistake"), (None, None, None)])
+    _clock_game(profile_id, "blitz-win", _at(3, 0), "win", "checkmated", time_class="blitz",
+                clocks=[(170.0, 10.0, None), (175.0, 5.0, None)])
+    _clock_game(profile_id, "bullet", _at(2, 0), "loss", "timeout", time_class="bullet", analysed=False)
+    return profile_id
+
+
+def test_clock_results_section(data_dir):
+    """Plan 062 AC-06: the section's place, its three blocks and their parts on the rapid games."""
+    from chess_coach.lenses import clock_results, dashboard
+
+    _clock_setup(data_dir)
+    english = _catalogue("en")
+    root = _get(_client(data_dir), f"{URL}?time_class=rapid")
+
+    # After the key-number tiles, before the trend.
+    order = _order(root, ["data-key-number", "data-clock-results", "data-trend-chart"])
+    assert order["data-key-number"] < order["data-clock-results"] < order["data-trend-chart"], order
+    section = _one(root, "data-clock-results")
+    assert _matches(_text([el for el in _walk(section) if el.tag == "h2"][0]), english["dashboard.clock.title"])
+
+    # The clock block: five figures in order, each a name, a value or "—", and a base text.
+    figures, names = _figures(root)
+    assert names == FIGURES, names
+    conn = db.connect()
+    try:
+        since, until = dashboard.window(datetime.now().date(), WINDOW_DAYS)
+        expected = clock_results.clock(conn, 1, Settings.load(), since, until, "rapid")
+    finally:
+        conn.close()
+    for name in FIGURES:
+        element = figures[name]
+        label = _own_text(element, {"data-value", "data-base"})
+        assert label == english[f"dashboard.clock.figure.{name}"], (name, label)
+        value = _text(_inner(element, "data-value"))
+        stat = expected[name]
+        if stat.value is None:
+            assert value == DASH, (name, value)
+        else:
+            assert [float(number) for number in _numbers(value)] == [round(stat.value, 1)], (name, value, stat)
+        base = _text(_inner(element, "data-base"))
+        assert base and _numbers(base), (name, base)
+    assert expected["pressure_rate"].value is not None and expected["calm_rate"].value is not None, expected
+    note = _inner(section, "data-no-clock")
+    assert note.attrs["data-no-clock"] == "1", note.attrs
+    assert _matches(_text(note), english["dashboard.clock.no_clock.one"]) and _numbers(_text(note)) == ["1"]
+
+    # The tilt block: the win 20 minutes after the loss; the two losses in the other group.
+    tilt = _tilt(root)
+    assert list(tilt) == ["after_loss", "other"], list(tilt)
+    score, errors, base = tilt["after_loss"]
+    assert [float(n) for n in score] == [100.0] and [float(n) for n in errors] == [0.0], tilt["after_loss"]
+    assert _matches(base, english["dashboard.tilt.base.one"]) and _numbers(base) == ["1"], base
+    score, errors, base = tilt["other"]
+    assert [float(n) for n in score] == [0.0] and [float(n) for n in errors] == [2.0], tilt["other"]
+    assert _numbers(base) == ["2"], base
+
+    # The losses block: on time and outplayed, half each; ended on time and resigned.
+    block, causes, endings = _losses(root)
+    assert sorted((key, games) for key, games, _width, _name in causes) == [("outplayed", ["1"]),
+                                                                           ("timeout", ["1"])], causes
+    for key, _games, width, name in causes:
+        assert width and float(width.group(1)) == 50.0, (key, width)
+        assert name.startswith(english[f"dashboard.losses.cause.{key}"]), (key, name)
+    assert [(key, games) for key, games, _name in endings] == [("resigned", ["1"]), ("timeout", ["1"])], endings
+    for key, _games, name in endings:
+        assert name == english[f"dashboard.losses.ending.{key}"], (key, name)
+    own_bases = [el for el in _walk(block) if "data-base" in el.attrs
+                 and not any(name in node.attrs for node in _ancestors_to(el, block)
+                             for name in ("data-loss-cause", "data-loss-ending"))]
+    assert len(own_bases) == 1 and _numbers(_text(own_bases[0])) == ["2"], [_text(el) for el in own_bases]
+    assert not [el for el in _walk(block) if "data-no-losses" in el.attrs]
+
+
+def _ancestors_to(element, stop):
+    node = element.parent
+    while node is not None and node is not stop:
+        yield node
+        node = node.parent
+
+
+def test_clock_results_toggle(data_dir):
+    """Plan 062 AC-06: the class toggle changes the figures; no analysed game in the window, no section."""
+    profile_id = _clock_setup(data_dir)
+    client = _client(data_dir)
+
+    blitz = _get(client, f"{URL}?time_class=blitz")
+    tilt = _tilt(blitz)
+    assert _numbers(tilt["after_loss"][2]) == ["0"] and _numbers(tilt["other"][2]) == ["1"], tilt
+    assert [float(n) for n in tilt["other"][0]] == [100.0], tilt
+    block, causes, endings = _losses(blitz)
+    assert causes == [] and endings == [], (causes, endings)
+    assert [el for el in _walk(block) if "data-no-losses" in el.attrs], _text(block)
+    assert not [el for el in _walk(_one(blitz, "data-clock-results")) if "data-no-clock" in el.attrs]
+
+    # Every class: the rapid and blitz games together.
+    every = _get(client, f"{URL}?time_class=all")
+    assert _numbers(_tilt(every)["other"][2]) == ["3"], _tilt(every)
+
+    # Bullet has only a game not analysed; a window with no game at all.
+    assert not _marked(_get(client, f"{URL}?time_class=bullet"), "data-clock-results")
+    _clock_game(profile_id, "old-blitz", _at(WINDOW_DAYS + 30, 0), "loss", "timeout", time_class="daily")
+    _settings(import__time_classes=["rapid", "blitz", "bullet", "daily"])
+    assert not _marked(_get(_client(data_dir), f"{URL}?time_class=daily"), "data-clock-results")
+
+
+def test_clock_results_gap_setting(data_dir):
+    """Plan 062 AC-07: a gap of 10 minutes leaves the win 20 minutes after the loss in the other group."""
+    _clock_setup(data_dir)
+    _settings(dashboard__tilt_gap_minutes=10)
+    tilt = _tilt(_get(_client(data_dir), f"{URL}?time_class=rapid"))
+    assert _numbers(tilt["after_loss"][2]) == ["0"] and _numbers(tilt["other"][2]) == ["3"], tilt
+
+
+def test_clock_results_polish(data_dir):
+    """Plan 062 AC-12: the section's titles, figure, cause and ending names come from the Polish catalogue."""
+    _clock_setup(data_dir)
+    polish = _catalogue("pl")
+    _settings(ui__language="pl")
+    root = _get(_client(data_dir), f"{URL}?time_class=rapid")
+    section = _one(root, "data-clock-results")
+    titles = [_text(el) for el in _walk(section) if el.tag in ("h2", "h3", "h4")]
+    for key in ("dashboard.clock.title", "dashboard.clock.heading", "dashboard.tilt.heading",
+                "dashboard.losses.heading", "dashboard.losses.causes", "dashboard.losses.endings"):
+        assert polish[key] in titles, (key, polish[key], titles)
+    figures, _names = _figures(root)
+    for name, element in figures.items():
+        assert _own_text(element, {"data-value", "data-base"}) == polish[f"dashboard.clock.figure.{name}"], name
+    _block, causes, endings = _losses(root)
+    for key, _games, _width, name in causes:
+        assert name.startswith(polish[f"dashboard.losses.cause.{key}"]), (key, name)
+    for key, _games, name in endings:
+        assert name == polish[f"dashboard.losses.ending.{key}"], (key, name)
+
+
+def test_clock_results_seeded(data_dir):
+    """Plan 062 AC-13: the seeded data fills the clock figures, the after-loss group and a cause row."""
+    _seed(data_dir)
+    root = _get(_client(data_dir), URL)
+    figures, _names = _figures(root)
+    for name in ("pressure_rate", "calm_rate", "fast_blunder_rate", "slow_blunder_rate"):
+        value = _text(_inner(figures[name], "data-value"))
+        assert value != DASH and _numbers(value), (name, value)
+    tilt = _tilt(root)
+    assert int(_numbers(tilt["after_loss"][2])[0]) >= 1, tilt
+    _block, causes, _endings = _losses(root)
+    assert causes, "no cause row on the seeded data"
+    conn = sqlite3.connect(data_dir / "coach.sqlite3")
+    try:
+        terminations = {row[0] for row in conn.execute("SELECT termination FROM games")}
+    finally:
+        conn.close()
+    assert terminations <= {"resigned", "checkmated", "timeout", "agreed"}, terminations
+
+
+def test_clock_results_base_plural(data_dir):
+    """Plan 062 AC-14: the after-a-loss base texts use the plural forms; one game reads "based on 1 game"."""
+    _clock_setup(data_dir)
+    tilt = _tilt(_get(_client(data_dir), f"{URL}?time_class=rapid"))
+    assert tilt["after_loss"][2] == "based on 1 game", tilt["after_loss"]
+    assert tilt["other"][2] == "based on 2 games", tilt["other"]
+
+    # Polish: one game takes the `one` form, two games the `few` form, from the Polish catalogue.
+    polish = _catalogue("pl")
+    _settings(ui__language="pl")
+    tilt = _tilt(_get(_client(data_dir), f"{URL}?time_class=rapid"))
+    assert tilt["after_loss"][2] == polish["dashboard.tilt.base.one"].format(count=1), tilt["after_loss"]
+    assert tilt["other"][2] == polish["dashboard.tilt.base.few"].format(count=2), tilt["other"]
+
+
+def test_clock_results_no_clock_plural(data_dir):
+    """Plan 062 AC-17: the no-clock note uses the plural forms; one game reads "1 game without a clock"."""
+    profile_id = _clock_setup(data_dir)
+    note = _inner(_one(_get(_client(data_dir), f"{URL}?time_class=rapid"), "data-clock-results"), "data-no-clock")
+    assert "1 game without a clock" in _text(note), _text(note)
+    assert "1 games" not in _text(note), _text(note)
+
+    # A second rapid game without a clock: the English plural.
+    _clock_game(profile_id, "resigned-again", _at(4, 0), "loss", "resigned",
+                clocks=[(None, None, None), (None, None, None)])
+    note = _inner(_one(_get(_client(data_dir), f"{URL}?time_class=rapid"), "data-clock-results"), "data-no-clock")
+    assert note.attrs["data-no-clock"] == "2", note.attrs
+    assert "2 games without a clock" in _text(note), _text(note)
+
+    # Polish: two games take the `few` form of the Polish catalogue.
+    polish = _catalogue("pl")
+    _settings(ui__language="pl")
+    note = _inner(_one(_get(_client(data_dir), f"{URL}?time_class=rapid"), "data-clock-results"), "data-no-clock")
+    assert _text(note) == polish["dashboard.clock.no_clock.few"].format(count=2), _text(note)
+
+
+def test_clock_results_errors_format(data_dir):
+    """Plan 062 AC-18: errors per game read with one decimal, the format of the key-number tiles."""
+    profile_id = _clock_setup(data_dir)
+    # A draw without errors a week ago follows a win: the other group has 4 errors in 3 games.
+    _clock_game(profile_id, "draw-later", _at(7, 0), "draw", "agreed",
+                clocks=[(590.0, 10.0, None), (590.0, 10.0, None)])
+    root = _get(_client(data_dir), f"{URL}?time_class=rapid")
+    block = _inner(_one(root, "data-clock-results"), "data-tilt")
+    errors = {el.attrs["data-tilt-group"]: _text(_inner(el, "data-errors"))
+              for el in _walk(block) if "data-tilt-group" in el.attrs}
+    assert errors == {"after_loss": "0.0", "other": "1.3"}, errors
+
+    # The key-number tile writes errors per game the same way: 4 errors in 4 rapid games.
+    tile = _text(_inner(_tiles(root)["errors_per_game"], "data-value"))
+    assert tile == "1.0", tile

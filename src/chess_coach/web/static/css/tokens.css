@@ -335,6 +335,13 @@
   /* every other week label hides below 48rem of window width, the last one always stays (set in app.css) */
 }
 
+/* Dashboard clock and results section (theme-independent) */
+:root {
+  --cc-dash-cr-bar-h: 10px;       /* a loss cause's bar: the section's one coloured mark, thicker than the explorer's cost bar */
+  --cc-dash-cr-sliver: 4px;       /* a small share still shows its colour */
+  /* clock, after a loss and how you lost stack below 80rem of window width, three in a row from 80rem, each as tall as its content (set in app.css) */
+}
+
 /* Mistakes explorer (theme-independent) */
 :root {
   --cc-mx-cats-w: 260px;          /* the categories column, from 80rem of window width */

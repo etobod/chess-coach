@@ -1,4 +1,4 @@
-"""Fill a data folder with five analysed fixture games, for the UI checks.
+"""Fill a data folder with six analysed fixture games, for the UI checks.
 
 Usage: python -B tools/seed_ui_data.py <folder>
 
@@ -20,6 +20,9 @@ The hand-written row carries empty motif tags. When no row the lenses wrote has 
 motif, the first one (lowest game id, then ply) gets `missed` ["fork"] and `allowed` ["mate"] with one
 `UPDATE` of its `details_json` (`store_motifs`).
 The fifth game, played 30 days ago, is a rook ending thrown from a winning eval (`endgame_game.pgn`).
+The sixth replays `black_blunder_game.pgn` as a loss on time 20 minutes before the 8-day game, so that game follows
+a loss. The player's moves of the `blunder_game.pgn` and `black_blunder_game.pgn` games get fixed clock times
+(`CLOCKS`, `store_clocks`) for the dashboard's clock figures.
 Alice gets four drills on her flagged moves, then other moves off the best move (`DRILLS`), and every other drill
 candidate a check row under the current check key, so no drills job is queued.
 Her drill answers (`store_answers`) give the weekly report a training start 12 days ago and three days trained
@@ -45,11 +48,11 @@ USERNAME = "alice"
 # seed runs, at PLAYED_HOUR UTC: inside the dashboard window, one per Monday-started week.
 GAMES = (
     {"file": "blunder_game.pgn", "days_ago": 15, "eco": "C50", "opening": "Italian Game",
-     "player_rating": 1500, "opponent_rating": 1460, "termination": "resign"},
+     "player_rating": 1500, "opponent_rating": 1460, "termination": "resigned"},
     {"file": "mate_game.pgn", "days_ago": 8, "eco": "C23", "opening": "Bishop's Opening",
-     "player_rating": 1508, "opponent_rating": 1622, "termination": "mate"},
+     "player_rating": 1508, "opponent_rating": 1622, "termination": "checkmated"},
     {"file": "black_blunder_game.pgn", "days_ago": 1, "eco": "C50", "opening": "Italian Game",
-     "player_rating": 1504, "opponent_rating": 1480, "termination": "resign"},
+     "player_rating": 1504, "opponent_rating": 1480, "termination": "resigned"},
     # Long enough to reach the middlegame: its first middlegame move is a key moment, its second an inaccuracy.
     # Played earlier on the same day as the third game, so the third stays the newest.
     {"file": "middlegame_game.pgn", "days_ago": 1, "hour": 12, "eco": "D55", "opening": "Queen's Gambit Declined",
@@ -58,16 +61,26 @@ GAMES = (
     # Added last so the ids and choices of the four games above stay as they were.
     {"file": "endgame_game.pgn", "days_ago": 30, "eco": "C45", "opening": "Scotch Game",
      "player_rating": 1490, "opponent_rating": 1470, "termination": "agreed"},
+    # The third game's moves again, lost on time just before the 8-day game, so that game follows a loss.
+    {"file": "black_blunder_game.pgn", "source_game_id": "blund003", "days_ago": 8, "hour": 17, "minute": 40,
+     "eco": "C50", "opening": "Italian Game", "player_rating": 1505, "opponent_rating": 1620,
+     "termination": "timeout"},
 )
 # `mate_game.pgn` leaves it by the player's 2.Bc4, `blunder_game.pgn` by the opponent's 3...Qg5.
 PLAYED_HOUR = 18
 WHITE_REPERTOIRE = "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 *\n"
+# The player's clock times per fixture, in ply order, as (clock_after, time_spent) in seconds of the 600+5 games.
+# The last moves start below the 110 s time-pressure line; the blunder 3...Qg5 takes 3 s (a fast move).
+CLOCKS = {
+    "blunder_game.pgn": ((590, 15), (500, 95), (105, 400), (95, 15)),
+    "black_blunder_game.pgn": ((590, 15), (100, 495), (102, 3)),
+}
 
 
-def played_at(days_ago: int, hour: int = PLAYED_HOUR) -> str:
-    """The ISO time `days_ago` days before today (UTC), at `hour`."""
+def played_at(days_ago: int, hour: int = PLAYED_HOUR, minute: int = 0) -> str:
+    """The ISO time `days_ago` days before today (UTC), at `hour`:`minute`."""
     day = datetime.now(timezone.utc).date() - timedelta(days=days_ago)
-    return f"{day.isoformat()}T{hour:02d}:00:00Z"
+    return f"{day.isoformat()}T{hour:02d}:{minute:02d}:00Z"
 
 
 def fen_key(board: chess.Board) -> str:
@@ -301,6 +314,23 @@ def store_plan_review(conn, settings) -> None:
 DRILLS = ((1, 0, 0), (1, 1, 0), (2, 2, 3), (4, 4, 21))
 
 
+def store_clocks(conn, files: dict[int, str]) -> None:
+    """The player's `clock_after` and `time_spent` of the games of `CLOCKS` (`files`: game id to fixture)."""
+    for game_id, name in files.items():
+        times = CLOCKS.get(name)
+        if times is None:
+            continue
+        plies = [row[0] for row in conn.execute(
+            "SELECT m.ply FROM moves m JOIN games g ON g.id = m.game_id WHERE m.game_id = ? AND m.color = g.color"
+            " ORDER BY m.ply", (game_id,)).fetchall()]
+        if len(plies) != len(times):
+            raise SystemExit(f"{name}: {len(plies)} player moves but {len(times)} clock times")
+        for ply, (clock_after, spent) in zip(plies, times):
+            conn.execute("UPDATE moves SET clock_after = ?, time_spent = ? WHERE game_id = ? AND ply = ?",
+                         (clock_after, spent, game_id, ply))
+    conn.commit()
+
+
 def store_drills(conn, settings, engine_path: Path) -> None:
     """Alice's drills without the engine, and a check row for every other candidate move under the
     current check key, so serving the folder queues no drills job and the counts stay fixed."""
@@ -381,16 +411,21 @@ def seed(folder: Path) -> int:
     try:
         profile_id = profiles.add_profile("lichess", USERNAME, conn).id
         result = ImportResult()
+        files: dict[int, str] = {}
         for spec in GAMES:
             text = (FIXTURES / spec["file"]).read_text(encoding="utf-8")
             headers = chess.pgn.read_headers(io.StringIO(text))
             white = headers.get("White") == USERNAME
             outcome = headers.get("Result", "*")
             won = outcome == ("1-0" if white else "0-1")
+            site = headers.get("Site")
+            if spec.get("source_game_id") and site:
+                # A replayed fixture gets its own address, so its moves are told apart from the first copy's.
+                site = f"{site.rsplit('/', 1)[0]}/{spec['source_game_id']}"
             row = GameRow(
-                source_game_id=headers.get("Site", spec["file"]).rsplit("/", 1)[-1],
-                url=headers.get("Site"),
-                played_at=played_at(spec["days_ago"], spec.get("hour", PLAYED_HOUR)),
+                source_game_id=spec.get("source_game_id") or headers.get("Site", spec["file"]).rsplit("/", 1)[-1],
+                url=site,
+                played_at=played_at(spec["days_ago"], spec.get("hour", PLAYED_HOUR), spec.get("minute", 0)),
                 color="white" if white else "black",
                 result="win" if won else ("draw" if outcome == "1/2-1/2" else "loss"),
                 termination=spec["termination"],
@@ -405,12 +440,15 @@ def seed(folder: Path) -> int:
                 pgn=text,
             )
             store_game(conn, profile_id, row, result)
+            files[conn.execute("SELECT id FROM games WHERE profile_id = ? AND source_game_id = ?",
+                               (profile_id, row.source_game_id)).fetchone()[0]] = spec["file"]
         conn.commit()
         ids = [r[0] for r in conn.execute("SELECT id FROM games ORDER BY id").fetchall()]
         with Evaluator(settings, conn) as evaluator:
             for game_id in ids:
                 analysis.analyze_game(game_id, evaluator, settings, conn)
         store_motifs(conn)
+        store_clocks(conn, files)
         store_explanation(conn, settings)
         record_spend(conn, settings)
         store_note(conn, settings)

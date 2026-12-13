@@ -27,6 +27,19 @@
   {% if view.empty %}
   <p class="mx__empty" data-mistakes-empty>{{ view.empty }}</p>
   {% else %}
+  <div class="mx-filters">
+    {% for group in view.filters %}
+    <div class="mx-filter" role="group" aria-labelledby="mx-filter-{{ group.name }}" data-filter="{{ group.name }}">
+      <span id="mx-filter-{{ group.name }}" class="mx-filter__label">{{ group.label }}</span>
+      <span class="dash__classes mx-filter__track">
+        {% for link in group.links %}
+        <a class="dash__class{% if link.current and link.value != 'all' %} mx-filter__on{% endif %}" href="{{ link.href }}"{% if link.current %} aria-current="true"{% endif %}>{{ link.label }}</a>
+        {% endfor %}
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+
   <div class="mx__body{% if view.motifs %} mx__body--motifs{% endif %}">
     <section class="mx-cats" aria-labelledby="mx-cats-title">
       <div class="mx-cats__head">

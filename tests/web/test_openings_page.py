@@ -289,7 +289,7 @@ def test_black_without_file(data_dir):
 
     root = _get(_client(data_dir), f"{URL}?color=black")
 
-    # The Black tree: one merged row with the one Black game.
+    # The Black tree: one merged row with the two Black games (plan 062 replays the Black fixture).
     rows = _rows(root)
     assert len(rows) == 1, list(rows)
     key, row = next(iter(rows.items()))
@@ -298,7 +298,7 @@ def test_black_without_file(data_dir):
     expected = BLACK_GAME_UCI[:depth]
     assert plies[:len(expected)] == expected, key
     assert _in_order(_text(row), _sans(key)), (_text(row), _sans(key))
-    assert _games(row) == "1"
+    assert _games(row) == "2"
 
     # No Black repertoire, said in the card with the link to settings.
     card = _repertoire_card(root)

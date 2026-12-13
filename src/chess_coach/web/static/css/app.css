@@ -5089,6 +5089,231 @@ code {
   color: var(--cc-text-muted);
 }
 
+/* Clock and results: three tile-look blocks, stacked below 80rem, Clock beside the other two from 80rem.
+   Clock and after-a-loss figures stand as pairs (a condition beside its contrast), divided by a hairline;
+   the loss causes' bars carry the section's only colour. */
+.dash-cr {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.dash-cr__blocks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--cc-space-3);
+}
+
+/* Wide: the three blocks side by side, each as tall as its own content (no stretch to the tallest). */
+@media (min-width: 80rem) {
+  .dash-cr__blocks {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+.dash-cr__block {
+  min-width: 0;
+  padding: var(--cc-space-4);
+  border-radius: var(--cc-radius-md);
+  background: var(--cc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.dash-cr__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--cc-space-1) var(--cc-space-4);
+}
+
+.dash-cr__title {
+  margin: 0;
+  font-size: var(--cc-fs-md);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+}
+
+/* Two columns; each cell lends its rows to the grid, so values line up when a label wraps */
+.dash-cr__pairs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--cc-space-2) var(--cc-space-4);
+}
+
+.dash-cr__cell {
+  min-width: 0;
+  display: grid;
+  grid-template-rows: subgrid;
+  row-gap: var(--cc-space-1);
+  align-items: end;
+}
+
+.dash-cr__cell--fig {
+  grid-row: span 3;
+}
+
+.dash-cr__cell--group {
+  grid-row: span 4;
+  row-gap: var(--cc-space-2);
+}
+
+.dash-cr__cell:nth-child(even) {
+  padding-left: var(--cc-space-4);
+  border-left: var(--cc-border-w) solid var(--cc-border);
+}
+
+.dash-cr__cell:nth-child(n + 3) {
+  padding-top: var(--cc-space-3);
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+/* The fifth clock figure has no pair: it takes the whole row */
+.dash-cr__cell:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.dash-cr__label {
+  align-self: start;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh-tight);
+}
+
+.dash-cr__value {
+  font-size: var(--cc-fs-2xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-cr__value--small {
+  font-size: var(--cc-fs-xl);
+}
+
+.dash-cr__stat {
+  display: flex;
+  flex-direction: column;
+}
+
+.dash-cr__caption {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+}
+
+.dash-cr__base {
+  align-self: start;
+  color: var(--cc-text-faint);
+  font-size: var(--cc-fs-xs);
+}
+
+.dash-cr__note {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.dash-cr__sub {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-medium);
+}
+
+.dash-cr__num {
+  font-weight: var(--cc-fw-bold);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A cause: its name and count on one line, the bar of its share under them */
+.dash-cr__causes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-3);
+}
+
+.dash-cr__cause {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--cc-space-1) var(--cc-space-3);
+  align-items: baseline;
+  font-size: var(--cc-fs-sm);
+}
+
+.dash-cr__cause-count {
+  white-space: nowrap;
+}
+
+.dash-cr__sep,
+.dash-cr__share {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-cr__bar {
+  grid-column: 1 / -1;
+  display: block;
+  height: var(--cc-dash-cr-bar-h);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-surface-2);
+}
+
+.dash-cr__fill {
+  display: block;
+  min-width: var(--cc-dash-cr-sliver);
+  height: 100%;
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-border-strong);
+}
+
+.dash-cr__fill--tactics {
+  background: var(--cc-cat-tactics);
+}
+
+.dash-cr__fill--openings {
+  background: var(--cc-cat-openings);
+}
+
+.dash-cr__fill--plans {
+  background: var(--cc-cat-plans);
+}
+
+.dash-cr__fill--endgames {
+  background: var(--cc-cat-endgames);
+}
+
+/* Neutral causes, told apart by lightness: lost on time lightest, outplayed next, other mistakes darkest */
+.dash-cr__fill--timeout {
+  background: var(--cc-text-muted);
+}
+
+.dash-cr__fill--outplayed {
+  background: var(--cc-text-faint);
+}
+
+.dash-cr__endings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cc-space-2);
+}
+
+.dash-cr__ending {
+  padding: var(--cc-chip-pad-y) var(--cc-space-2);
+  border-radius: var(--cc-radius-pill);
+  background: var(--cc-surface-3);
+  font-size: var(--cc-fs-xs);
+}
+
 /* Trend chart and recent games share a row on a wide screen, the chart taking the larger part */
 .dash__lower {
   display: flex;
@@ -5543,6 +5768,38 @@ code {
   font-size: var(--cc-fs-xs);
   line-height: var(--cc-lh-tight);
   font-variant-numeric: tabular-nums;
+}
+
+/* List filters: opponent strength and material, each a time-class track with a plain label;
+   a narrowing choice (not All) shows in brass, so a filtered list never passes for the whole one */
+.mx-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-6);
+}
+
+.mx-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-1) var(--cc-space-3);
+  min-width: 0;
+}
+
+.mx-filter__label {
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+.mx-filter__track .dash__class[aria-current="true"] {
+  background: var(--cc-surface-3);
+  color: var(--cc-text);
+}
+
+.mx-filter__track .dash__class.mx-filter__on {
+  background: var(--cc-accent-soft);
+  color: var(--cc-accent);
 }
 
 /* Body: one column on a phone (board above the list), two from 48rem, three from 80rem */

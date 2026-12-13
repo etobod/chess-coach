@@ -411,3 +411,64 @@ def test_costs_window(conn):
             everything["missed_own_chance"].games) == (2, 1, 1)
     all_agreement = cost.plan_agreement(conn, 1)
     assert (all_agreement.judged, all_agreement.agreeing, all_agreement.games) == (4, 3, 4)
+
+
+# ------------------------------------------------------------ decisive mistake per game (plan 062 M1)
+
+
+def _decided_counts(decisive):
+    counts = {}
+    for category in decisive.values():
+        counts[category] = counts.get(category, 0) + 1
+    return counts
+
+
+def _cost_counts(costs):
+    return {key: value.decided_games for key, value in costs.items() if value.decided_games}
+
+
+def test_decisive_categories(conn):
+    """Plan 062 AC-01: the games a category decided, each with that category, as `category_costs` counts them."""
+    _three_games(conn)
+    lost = conn.execute("SELECT id FROM games WHERE source_game_id = 'g1'").fetchone()[0]
+    # Lost; the aimless plan on a ply with no mistakes row is the largest drop from the win band.
+    planned = _game(conn, 5, "loss", [(21, "missed_opponent_threat", 60.0, 15.0)])
+    _move(conn, planned, 31, 75.0, 25.0)
+    _note(conn, planned, 31)
+    _review(conn, planned, 31, "aimless_plan", 0, "2026-12-01T11:00:00Z")
+    # Lost from the loss band: no category decided it.
+    _game(conn, 6, "loss", [(21, "hasty_move", 25.0, 20.0)])
+    # Another profile's lost game.
+    _game(conn, 7, "loss", [(21, "hasty_move", 90.0, 50.0)], profile_id=2)
+    settings = Settings()
+
+    decisive = cost.decisive_categories(conn, 1, settings)
+
+    assert decisive == {lost: "hasty_move", planned: "aimless_plan"}
+    assert _decided_counts(decisive) == _cost_counts(cost.category_costs(conn, 1, settings))
+
+
+def test_decisive_categories_window(conn):
+    """Plan 062 AC-01: the same window and class arguments as `category_costs` give the same games."""
+    inside = _dated_game(conn, "r1", "2026-11-10T12:00:00Z", "rapid", "loss", [(21, "hasty_move", 75.0, 40.0)])
+    drawn = _dated_game(conn, "r2", "2026-11-25T12:00:00Z", "rapid", "draw",
+                        [(15, "bad_exchange", 80.0, 35.0)])
+    before = _dated_game(conn, "r0", "2026-10-01T12:00:00Z", "rapid", "loss",
+                         [(17, "bad_exchange", 75.0, 35.0)])
+    after = _dated_game(conn, "r3", "2026-12-02T12:00:00Z", "rapid", "loss",
+                        [(19, "missed_own_chance", 75.0, 35.0)])
+    blitz = _dated_game(conn, "b1", "2026-11-20T12:00:00Z", "blitz", "loss",
+                        [(19, "missed_own_chance", 80.0, 45.0)])
+    _dated_game(conn, "raw", "2026-11-21T12:00:00Z", "rapid", "loss", [(19, "hasty_move", 80.0, 45.0)],
+                analysed=False)
+    settings = Settings()
+
+    window = {"since": "2026-11-01", "time_class": "rapid", "until": "2026-12-01"}
+    decisive = cost.decisive_categories(conn, 1, settings, **window)
+    assert decisive == {inside: "hasty_move", drawn: "bad_exchange"}
+    assert _decided_counts(decisive) == _cost_counts(cost.category_costs(conn, 1, settings, **window))
+
+    everything = cost.decisive_categories(conn, 1, settings)
+    assert everything == {inside: "hasty_move", drawn: "bad_exchange", before: "bad_exchange",
+                          after: "missed_own_chance", blitz: "missed_own_chance"}
+    assert _decided_counts(everything) == _cost_counts(cost.category_costs(conn, 1, settings))

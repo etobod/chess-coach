@@ -33,16 +33,16 @@ def test_seed(tmp_path, monkeypatch):
 
     first = _run(folder)
     assert first.returncode == 0, first.stderr
-    assert first.stdout.strip().splitlines()[-1] == "seeded 5 games"
+    assert first.stdout.strip().splitlines()[-1] == "seeded 6 games"
     assert not (folder / "leftover.txt").exists()
 
     games, blunders, lines = _state(folder)
-    assert len(games) == 5
+    assert len(games) == 6
     # The third game, the player as Black, has its own entry and a categorised mistake.
     conn = sqlite3.connect(folder / "coach.sqlite3")
     try:
         third = conn.execute(
-            "SELECT id, played_at, eco, opening_name FROM games WHERE color = 'black'").fetchall()
+            "SELECT id, played_at, eco, opening_name FROM games WHERE color = 'black' AND source_game_id = 'blund002'").fetchall()
         assert len(third) == 1
         assert third[0][2:] == ("C50", "Italian Game")
         assert conn.execute("SELECT COUNT(*) FROM mistakes WHERE game_id = ?", (third[0][0],)).fetchone()[0] >= 1
@@ -235,12 +235,13 @@ def test_seed_relative_dates(tmp_path):
     order = ["blund001", "mate0001", "blund002"]
     fourth = "middle01"
     fifth = "endgm001"
+    sixth = "blund003"
     conn = sqlite3.connect(folder / "coach.sqlite3")
     try:
         rows = dict(conn.execute("SELECT source_game_id, played_at FROM games").fetchall())
     finally:
         conn.close()
-    assert sorted(rows) == sorted([*order, fourth, fifth]), rows
+    assert sorted(rows) == sorted([*order, fourth, fifth, sixth]), rows
 
     played = [rows[source] for source in order]
     dates = [_utc_date(value) for value in played]
@@ -257,6 +258,10 @@ def test_seed_relative_dates(tmp_path):
     assert _utc_date(rows[fourth]) == dates[2]
     assert datetime.fromisoformat(rows[fourth].replace("Z", "+00:00")) < moments[2], rows
     assert _utc_date(rows[fifth]) in {today - timedelta(days=30) for today in {before, after}}, rows
+    # The sixth game ends 20 minutes before the 8-day game starts, on the same day.
+    assert _utc_date(rows[sixth]) == dates[1]
+    sixth_moment = datetime.fromisoformat(rows[sixth].replace("Z", "+00:00"))
+    assert (moments[1] - sixth_moment).total_seconds() == 20 * 60, rows
 
 
 def test_seed_spend(tmp_path, monkeypatch):
@@ -435,7 +440,7 @@ ENDGAME_SOURCE = "endgm001"
 
 
 def test_seed_endgame_game(tmp_path):
-    """Plan 046 M2 K1: five analysed games; the endgame game has one `wasted_win` row with its `peak_ply`."""
+    """Plan 046 M2 K1: six analysed games; the endgame game has one `wasted_win` row with its `peak_ply`."""
     folder = tmp_path / "ui-game"
     result = _run(folder)
     assert result.returncode == 0, result.stderr
@@ -445,7 +450,7 @@ def test_seed_endgame_game(tmp_path):
         analysed = conn.execute("SELECT COUNT(*) FROM games WHERE analyzed_at IS NOT NULL").fetchone()[0]
         game = conn.execute("SELECT id, result, time_class, color FROM games WHERE source_game_id = ?",
                             (ENDGAME_SOURCE,)).fetchone()
-        assert analysed == 5
+        assert analysed == 6
         assert game is not None
         rows = conn.execute("SELECT ply, details_json FROM mistakes WHERE game_id = ? AND category = 'wasted_win'",
                             (game[0],)).fetchall()
@@ -524,7 +529,8 @@ def test_seed_answers(tmp_path, monkeypatch):
 
 def test_seed_before_after(tmp_path, monkeypatch):
     """Plan 049 M5: before and after training over the seeded profile, for the week of the 8-day game, has four
-    rows; the seeded games have no clock times and the after game never reaches the eval ply."""
+    rows; the clock times of the 15-day and the sixth game give seconds per move on both sides, and the after
+    games never reach the eval ply."""
     from datetime import datetime, timedelta, timezone
 
     folder = tmp_path / "ui-game"
@@ -545,12 +551,12 @@ def test_seed_before_after(tmp_path, monkeypatch):
     finally:
         conn.close()
     assert found is not None
-    assert (found.before_games, found.after_games) == (2, 1)
+    assert (found.before_games, found.after_games) == (2, 2)
     rows = {row.key: row for row in found.rows}
     assert set(rows) == {"tactics_errors", "thrown_per_10", "eval_after_opening", "seconds_per_move"}
-    for key in ("seconds_per_move", "eval_after_opening"):
-        assert (rows[key].before, rows[key].after, rows[key].verdict) == (None, None, None), rows[key]
-    for key in ("tactics_errors", "thrown_per_10"):
+    key = "eval_after_opening"
+    assert (rows[key].before, rows[key].after, rows[key].verdict) == (None, None, None), rows[key]
+    for key in ("tactics_errors", "thrown_per_10", "seconds_per_move"):
         assert rows[key].before is not None and rows[key].after is not None, rows[key]
         assert rows[key].verdict in ("better", "worse", "same"), rows[key]
 

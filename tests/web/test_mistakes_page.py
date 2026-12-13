@@ -1298,3 +1298,208 @@ def test_motifs_keep_panel_explanation(seeded):
         panel = _panel(_get(_client(seeded), f"{URL}?item={_key_param(key)}"))
         assert [_text(el) for el in _all(panel, "data-explanation-text")] == [_norm(text)], (missed, _text(panel))
         assert _all(panel, "data-explanation-status") == [], missed
+
+
+# ---------------------------------------------------------------- plan 062 M6: strength and material filters
+#
+# API assumptions (plan 062 AC-08..AC-11 fix the query parameters, `data-filter="strength|material"`, the
+# values and `aria-current="true"`; not the rest of the markup):
+# - a filter group's links are the <a> elements inside its `data-filter` element, in the order All, then the
+#   values of AC-10; the All link is the one without its own parameter;
+# - the material of an item is `tactics.material` of its move's `fen_before` for the game's colour (AC-09).
+
+STRENGTH_VALUES = ("weaker", "similar", "stronger")
+MATERIAL_VALUES = ("up", "level", "down")
+
+
+def _filter_links(root, name):
+    groups = [el for el in _all(root, "data-filter") if el.attrs["data-filter"] == name]
+    assert len(groups) == 1, (name, [el.attrs for el in _all(root, "data-filter")])
+    links = [el for el in _walk(groups[0]) if el.tag == "a"]
+    assert len(links) == 4, (name, [el.attrs for el in links])
+    return groups[0], links
+
+
+def _filter_value(link, name):
+    values = _query(link.attrs.get("href", "")).get(name)
+    assert values is None or len(values) == 1, link.attrs
+    return values[0] if values else "all"
+
+
+def _current_filter(root, name):
+    _group, links = _filter_links(root, name)
+    current = [_filter_value(link, name) for link in links if link.attrs.get("aria-current") == "true"]
+    assert len(current) == 1, (name, [link.attrs for link in links])
+    return current[0]
+
+
+def _strength_of(data_dir, key):
+    """The opponent strength of the item's game as the games list compares it, or None without both ratings."""
+    band = Settings.load().get("games.opponent_band")
+    player, opponent = _sql(data_dir, "SELECT player_rating, opponent_rating FROM games WHERE id = ?", (key[0],))[0]
+    if player is None or opponent is None:
+        return None
+    return "weaker" if opponent < player - band else "stronger" if opponent > player + band else "similar"
+
+
+def _material_of(data_dir, key, level):
+    from chess_coach.lenses import tactics
+
+    rows = _sql(data_dir, "SELECT m.fen_before, g.color FROM moves m JOIN games g ON g.id = m.game_id"
+                          " WHERE m.game_id = ? AND m.ply = ?", key)
+    if not rows or not rows[0][0]:
+        return None
+    fen, color = rows[0]
+    value = tactics.material(chess.Board(fen), chess.WHITE if color == "white" else chess.BLACK)
+    return "up" if value >= level else "down" if value <= -level else "level"
+
+
+def test_strength_filter(seeded):
+    """Plan 062 AC-08 and AC-13: the opponent-strength filter on seeded data, ANDed with the other filters."""
+    _settings(mistakes__page_size=WIDE_PAGE, ui__language="en")
+    client = _client(seeded)
+    everything = _keys(_get(client, URL))
+
+    for value in STRENGTH_VALUES:
+        root = _get(client, f"{URL}?strength={value}")
+        expected = [key for key in everything if _strength_of(seeded, key) == value]
+        assert _keys(root) == expected, (value, _keys(root), expected)
+        assert _current_filter(root, "strength") == value
+        for item in _items(root):
+            assert _query(item.attrs.get("href", "")).get("strength") == [value], item.attrs
+    stronger = _keys(_get(client, f"{URL}?strength=stronger"))
+    assert stronger, "AC-13: the seed lists no item against a stronger opponent"
+
+    # ANDed with the lens, the category and the motif filters.
+    key = stronger[0]
+    _set_motifs(seeded, key, missed=["fork"])
+    category = _category_of(seeded, key)
+    lens = dictionary.CATEGORIES[category]
+    for query in (f"lens={lens}", f"category={category}", "motif=missed:fork"):
+        without = _keys(_get(client, f"{URL}?{query}"))
+        found = _keys(_get(client, f"{URL}?{query}&strength=stronger"))
+        assert found == [k for k in without if k in stronger], (query, found, without)
+        assert key in found, (query, found)
+
+    # The band is the games list's setting.
+    _settings(games__opponent_band=1000)
+    wide = _get(_client(seeded), f"{URL}?strength=similar")
+    expected = [k for k in everything if _strength_of(seeded, k) == "similar"]
+    assert _keys(wide) == expected, (_keys(wide), expected)
+    assert _keys(_get(_client(seeded), f"{URL}?strength=stronger")) == [
+        k for k in everything if _strength_of(seeded, k) == "stronger"]
+
+
+def test_material_filter(seeded):
+    """Plan 062 AC-09, AC-07 and AC-13: the material filter, its level setting and the AND with strength."""
+    _settings(mistakes__page_size=WIDE_PAGE, ui__language="en")
+    client = _client(seeded)
+    everything = _keys(_get(client, URL))
+
+    for level in (1, 3):
+        _settings(mistakes__material_level_pawns=level)
+        client = _client(seeded)
+        for value in MATERIAL_VALUES:
+            root = _get(client, f"{URL}?material={value}")
+            expected = [key for key in everything if _material_of(seeded, key, level) == value]
+            assert _keys(root) == expected, (level, value, _keys(root), expected)
+            assert _current_filter(root, "material") == value
+    _settings(mistakes__material_level_pawns=1)
+    client = _client(seeded)
+    up = _keys(_get(client, f"{URL}?material=up"))
+    down = _keys(_get(client, f"{URL}?material=down"))
+    assert up or down, "AC-13: the seed lists no item up or down in material"
+
+    # ANDed with the strength filter.
+    for strength in STRENGTH_VALUES:
+        by_strength = _keys(_get(client, f"{URL}?strength={strength}"))
+        for value in MATERIAL_VALUES:
+            by_material = _keys(_get(client, f"{URL}?material={value}"))
+            both = _keys(_get(client, f"{URL}?strength={strength}&material={value}"))
+            assert both == [k for k in by_material if k in by_strength], (strength, value, both)
+
+
+def test_filter_links(seeded):
+    """Plan 062 AC-10: the two groups, their current link and what each link keeps or drops."""
+    a, _b, _c = _tagged_three(seeded)
+    english = _catalogue("en")
+    client = _client(seeded)
+    time_class = _current_class(_get(client, URL))
+    category = _category_of(seeded, a)
+    lens = dictionary.CATEGORIES[category]
+
+    root = _get(client, URL)
+    for name, values in (("strength", STRENGTH_VALUES), ("material", MATERIAL_VALUES)):
+        _group, links = _filter_links(root, name)
+        assert [_filter_value(link, name) for link in links] == ["all", *values], name
+        assert [_text(link) for link in links] == [english[f"mistakes.filter.{name}.{v}"] for v in ("all", *values)]
+        assert _current_filter(root, name) == "all"
+
+    page = (f"{URL}?time_class={time_class}&lens={lens}&category={category}&motif=missed:fork"
+            "&strength=stronger&material=up&page=2")
+    root = _get(client, page)
+    assert _current_filter(root, "strength") == "stronger"
+    assert _current_filter(root, "material") == "up"
+    kept = {"time_class": [time_class], "lens": [lens], "category": [category], "motif": ["missed:fork"]}
+    for name, other, other_value in (("strength", "material", "up"), ("material", "strength", "stronger")):
+        _group, links = _filter_links(root, name)
+        for link in links:
+            query = _query(link.attrs.get("href", ""))
+            value = _filter_value(link, name)
+            expected = {**kept, other: [other_value]}
+            if value != "all":
+                expected[name] = [value]
+            assert query == expected, (name, value, query)
+
+    # The class toggle and the lens tabs drop both, as they drop the category.
+    for el in _walk(_one(root, "data-time-class-toggle")):
+        if el.tag == "a":
+            query = _query(el.attrs.get("href", ""))
+            assert "category" not in query and "strength" not in query and "material" not in query, el.attrs
+    for tab in _tabs(root).values():
+        query = _query(tab.attrs.get("href", ""))
+        assert "category" not in query and "strength" not in query and "material" not in query, tab.attrs
+
+    # Category rows, motif rows, the clear links, items and page links keep both.
+    root = _get(client, f"{URL}?category={category}&motif=missed:fork&strength=stronger&material=up")
+    keeping = []
+    for row in _all(root, "data-category-row"):
+        keeping += [el for el in _self_and_walk(row) if el.tag == "a"]
+    keeping += [_motif_link(row) for row in _all(root, "data-motif-row")]
+    keeping += [el for el in _all(root, "data-clear-category") + _all(root, "data-clear-motif") if el.tag == "a"]
+    assert _all(root, "data-clear-category") and _all(root, "data-clear-motif")
+    assert _all(root, "data-category-row") and _all(root, "data-motif-row")
+    for link in keeping:
+        query = _query(link.attrs.get("href", ""))
+        assert query.get("strength") == ["stronger"] and query.get("material") == ["up"], link.attrs
+
+    _settings(mistakes__page_size=1)
+    everything = _get(_client(seeded), f"{URL}?strength=similar&material=level")
+    links = _page_links(everything) + [item.attrs.get("href", "") for item in _items(everything)]
+    assert _page_links(everything), "no page link with one item per page"
+    for href in links:
+        query = _query(href)
+        assert query.get("strength") == ["similar"] and query.get("material") == ["level"], href
+
+
+def test_filter_unknown_values(seeded):
+    """Plan 062 AC-11: an unknown value answers 200 with the list of the address without it."""
+    _settings(mistakes__page_size=WIDE_PAGE, ui__language="en")
+    client = _client(seeded)
+    plain = _keys(_get(client, URL))
+    for query in ("strength=equal", "material=2", "strength=STRONGER", "material=", "strength=equal&material=2"):
+        root = _get(client, f"{URL}?{query}")
+        assert _keys(root) == plain, query
+        assert _current_filter(root, "strength") == "all", query
+        assert _current_filter(root, "material") == "all", query
+
+
+def test_filter_texts_polish(seeded):
+    """Plan 062 AC-12: the filter labels come from the Polish catalogue."""
+    polish = _catalogue("pl")
+    _settings(ui__language="pl")
+    root = _get(_client(seeded), URL)
+    for name, values in (("strength", STRENGTH_VALUES), ("material", MATERIAL_VALUES)):
+        group, links = _filter_links(root, name)
+        assert [_text(link) for link in links] == [polish[f"mistakes.filter.{name}.{v}"] for v in ("all", *values)]
+        assert polish[f"mistakes.filter.{name}.label"] in _text(group), _text(group)
