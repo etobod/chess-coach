@@ -5,7 +5,8 @@ import re
 import tomllib
 from pathlib import Path
 
-from typer.testing import CliRunner
+import click
+import typer
 
 import chess_coach
 from chess_coach.cli import app
@@ -139,9 +140,10 @@ def test_readme_windows_fallback_is_powershell():
 def test_readme_commands_exist():
     names = set(re.findall(r"`coach ([a-z][a-z-]*)", _read("README.md")))
     assert names
-    listed = CliRunner().invoke(app, ["--help"], terminal_width=200)
-    assert listed.exit_code == 0
-    commands = set(re.findall(r"^\s*[│|]?\s*([a-z][a-z-]*)\s{2,}", listed.output, flags=re.MULTILINE))
+    # The registered commands themselves: parsing `--help` breaks where rich
+    # forces colour codes (it does on GitHub Actions).
+    click_app = typer.main.get_command(app)
+    commands = set(click_app.list_commands(click.Context(click_app)))
     assert names <= commands, names - commands
 
 
