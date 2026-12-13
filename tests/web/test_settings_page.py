@@ -959,6 +959,31 @@ def test_app_data_and_exports_blocks(data_dir):
         _plain_post_with_token(elements, form, token)
 
 
+def test_data_group_restore_row(data_dir):
+    """Plan 077 AC-12: a restore row with a help line and a link to the restore page, between backup and reset."""
+    client = _client(data_dir)
+
+    page = client.get(SETTINGS_URL)
+
+    assert page.status_code == 200
+    elements = _tree(page.text)
+    backups = _forms_posting(elements, "/data/backup")
+    assert len(backups) == 1
+    section = _section_of(elements, backups[0])
+    restores = [i for i, e in enumerate(elements) if e["tag"] == "a" and e["attrs"].get("href") == "/settings/restore"]
+    resets = [i for i, e in enumerate(elements) if e["tag"] == "a" and e["attrs"].get("href") == "/settings/reset"]
+    assert len(restores) == 1 and len(resets) == 1
+    restore = restores[0]
+    assert _inside(elements, restore, section)
+    assert _text(elements[restore])
+    assert backups[0] < restore < resets[0]
+    assert not _inside(elements, restore, backups[0])
+    help_ids = elements[restore]["attrs"].get("aria-describedby", "").split()
+    helps = [i for i, e in enumerate(elements) if e["attrs"].get("id") in help_ids]
+    assert helps and all(_inside(elements, i, section) and _text(elements[i]) for i in helps)
+    assert not any(_inside(elements, i, resets[0]) or i > resets[0] or i < backups[0] for i in helps)
+
+
 def test_exports_block_without_account(data_dir):
     client = _client(data_dir)
 

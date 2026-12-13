@@ -1,10 +1,12 @@
 """Plan 054 M2, M3: the backup zip and the reset of all local data (AC-01 to AC-05, AC-22, AC-26, AC-28, AC-31).
-Plan 058: a failed backup keeps the target, a lock-free release, one data lock across processes (AC-01 to AC-04)."""
+Plan 058: a failed backup keeps the target, a lock-free release, one data lock across processes (AC-01 to AC-04).
+Plan 077: the restore of a backup zip (AC-01 to AC-11, AC-18, AC-20, AC-21)."""
 
 import contextlib
 import datetime as dt
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -631,3 +633,710 @@ def test_update_files_left_out_and_kept(data, tmp_path):
 
     assert state.read_text(encoding="utf-8") == '{"latest": null}'
     assert installer.read_bytes() == b"MZ installer"
+
+
+# ------------------------------------------------------------ plan 077: restore from a backup
+
+# The settings that keep their local value on a restore (plan 077 AC-03).
+LOCAL_KEYS = ("ai.api_key", "engine.path", "app.start_with_windows", "ui.port", "app.update_repo")
+RESTORED_TABLES = ("profiles", "games", "moves", "mistakes", "notes", "drills")
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+MIGRATIONS = Path(chess_coach.__file__).resolve().parent / "migrations"
+NEWEST = max(int(path.name.split("_", 1)[0]) for path in MIGRATIONS.glob("[0-9]*_*.sql"))
+
+
+def _backup(tmp_path, name="backup.zip"):
+    target = tmp_path / name
+    backup.write_backup(target)
+    return target
+
+
+def _entries(zip_path):
+    with zipfile.ZipFile(zip_path) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
+def _write_zip(target, entries):
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    return target
+
+
+def _changed_db(content, tmp_path, script):
+    """The database bytes `content` after running the SQL `script` on them."""
+    path = tmp_path / f"changed-{len(list(tmp_path.glob('changed-*.sqlite3')))}.sqlite3"
+    path.write_bytes(content)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.executescript(script)
+        conn.commit()
+    return path.read_bytes()
+
+
+def _db_rows(content, tmp_path):
+    """{table: rows} of the database bytes `content`."""
+    path = tmp_path / f"rows-{len(list(tmp_path.glob('rows-*.sqlite3')))}.sqlite3"
+    path.write_bytes(content)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        return {table: _rows(conn, table) for table in _all_tables(conn)}
+
+
+def _manifest(schema_version):
+    return json.dumps({"app": "chess-coach", "app_version": chess_coach.__version__,
+                       "schema_version": schema_version, "created_at": "2026-12-01T12:00:00Z"})
+
+
+def _restore_state(data):
+    """Every row, the settings file and the repertoire files, as a refused restore must leave them."""
+    with contextlib.closing(db.connect()) as conn:
+        rows = {table: _rows(conn, table) for table in _all_tables(conn)}
+    files = {}
+    for name in ("settings.json", "repertoire/white.pgn", "repertoire/black.pgn"):
+        path = data / name
+        files[name] = "folder" if path.is_dir() else path.read_bytes() if path.is_file() else None
+    return rows, files
+
+
+def _change_local_data():
+    with contextlib.closing(db.connect()) as conn:
+        conn.execute("INSERT INTO profiles (source, username) VALUES ('chesscom', 'after-backup')")
+        conn.execute("UPDATE notes SET text = 'written after the backup'")
+        conn.commit()
+
+
+# ------------------------------------------------------------ plan 077 AC-01
+
+
+def test_restore_replaces_rows(data, tmp_path):
+    zipped = _backup(tmp_path)
+    expected = _db_rows(_entries(zipped)["coach.sqlite3"], tmp_path)
+    for table in RESTORED_TABLES:
+        assert expected[table], f"the backup has no {table} rows"
+    _change_local_data()
+    live = data / "coach.sqlite3"
+    file_id = os.stat(live).st_ino
+    early = db.connect()
+    try:
+        assert early.execute("SELECT COUNT(*) FROM profiles WHERE username = 'after-backup'").fetchone()[0] == 1
+
+        left = backup.restore(zipped)
+
+        assert not left and left.files == []
+        # A connection opened before the restore reads the restored rows without an error.
+        for table, rows in expected.items():
+            if table not in ("ai_usage", "jobs"):
+                assert _rows(early, table) == rows, table
+    finally:
+        early.close()
+    with contextlib.closing(db.connect()) as conn:
+        for table, rows in expected.items():
+            if table not in ("ai_usage", "jobs"):
+                assert _rows(conn, table) == rows, table
+        assert conn.execute("SELECT COUNT(*) FROM profiles WHERE username = 'after-backup'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM notes WHERE text = 'written after the backup'").fetchone()[0] == 0
+    assert live.is_file() and os.stat(live).st_ino == file_id
+    with contextlib.closing(sqlite3.connect(live)) as plain:
+        assert plain.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+# ------------------------------------------------------------ plan 077 AC-02
+
+
+def test_restore_keeps_local_spend_and_takes_finished_jobs(data, tmp_path):
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    entries = _entries(_backup(tmp_path))
+    entries["coach.sqlite3"] = _changed_db(entries["coach.sqlite3"], tmp_path, f"""
+        INSERT INTO ai_usage (at, model, cost_usd) VALUES ('{now}', 'model-of-the-zip', 999.0);
+        DELETE FROM jobs;
+        INSERT INTO jobs (kind, state, message) VALUES
+            ('sync', 'queued', 'zip'), ('analyze', 'running', 'zip'), ('lenses', 'done', 'zip'),
+            ('drills', 'failed', 'zip'), ('explain', 'cancelled', 'zip');
+    """)
+    zipped = _write_zip(tmp_path / "jobs.zip", entries)
+    zip_jobs = [row for row in _db_rows(entries["coach.sqlite3"], tmp_path)["jobs"]]
+    with contextlib.closing(db.connect()) as conn:
+        conn.execute("INSERT INTO jobs (kind, state, message) VALUES ('sync', 'done', 'local')")
+        conn.commit()
+        spend = _rows(conn, "ai_usage")
+        state_column = [row[1] for row in conn.execute("PRAGMA table_info(jobs)")].index("state")
+    assert spend, "the seed has no AI spend row"
+
+    backup.restore(zipped)
+
+    with contextlib.closing(db.connect()) as conn:
+        assert _rows(conn, "ai_usage") == spend
+        jobs = _rows(conn, "jobs")
+    assert jobs == [row for row in zip_jobs if row[state_column] not in ("queued", "running")]
+    assert sorted(row[state_column] for row in jobs) == ["cancelled", "done", "failed"]
+
+
+# ------------------------------------------------------------ plan 077 AC-03
+
+
+def test_restore_settings_keep_local_values(data, tmp_path):
+    entries = _entries(_backup(tmp_path))
+    zip_settings = json.loads(entries["settings.json"])
+    assert "ai.api_key" not in zip_settings
+    zip_settings.update({"import.contact": "zip@example.com", "ui.language": "pl", "engine.depth": 22,
+                         "engine.path": "C:/zip/stockfish.exe", "ui.port": 9001, "app.start_with_windows": True,
+                         "app.update_repo": "someone-else/their-fork", "future.key": {"kept": 1}})
+    entries["settings.json"] = json.dumps(zip_settings).encode("utf-8")
+    zipped = _write_zip(tmp_path / "settings.zip", entries)
+    local = Settings.load()
+    local.set("engine.path", "D:/local/stockfish.exe")
+    local.set("ui.port", 8777)
+    local.set("app.start_with_windows", False)
+    local.set("app.update_repo", "local-owner/local-repo")
+    local.save()
+    local_values = {key: Settings.load().get(key) for key in LOCAL_KEYS}
+    assert local_values["ai.api_key"] == API_KEY
+    assert local_values["app.update_repo"] == "local-owner/local-repo"
+
+    backup.restore(zipped)
+
+    loaded = Settings.load()
+    assert set(loaded.fields) - set(LOCAL_KEYS) <= set(zip_settings)
+    for key in loaded.fields:
+        if key in LOCAL_KEYS:
+            assert loaded.get(key) == local_values[key], key
+        else:
+            assert loaded.get(key) == zip_settings[key], key
+    stored = json.loads((data / "settings.json").read_text(encoding="utf-8"))
+    assert stored["future.key"] == {"kept": 1}
+
+
+# ------------------------------------------------------------ plan 077 AC-04
+
+
+def test_restore_repertoire_files(data, tmp_path):
+    entries = _entries(_backup(tmp_path))
+    assert sorted(name for name in entries if name.startswith("repertoire/")) == ["repertoire/white.pgn"]
+    _add_black_repertoire(data)
+    repertoire.path("white").write_bytes(b"[Event \"changed after the backup\"]\n\n1. d4 *\n")
+
+    backup.restore(_write_zip(tmp_path / "white.zip", entries))
+
+    assert repertoire.path("white").read_bytes() == entries["repertoire/white.pgn"]
+    assert not repertoire.path("black").exists()
+
+    black = (FIXTURES / "repertoire_white.pgn").read_bytes()
+    del entries["repertoire/white.pgn"]
+    entries["repertoire/black.pgn"] = black
+
+    backup.restore(_write_zip(tmp_path / "black.zip", entries))
+
+    assert repertoire.path("black").read_bytes() == black
+    assert not repertoire.path("white").exists()
+
+
+# ------------------------------------------------------------ plan 077 AC-05
+
+
+def test_restore_older_backup_is_migrated(data, tmp_path):
+    older = NEWEST - 1
+    folder = tmp_path / "older-migrations"
+    folder.mkdir()
+    for path in MIGRATIONS.glob("[0-9]*_*.sql"):
+        if int(path.name.split("_", 1)[0]) <= older:
+            shutil.copy(path, folder)
+    old_db = tmp_path / "older.sqlite3"
+    with contextlib.closing(db.connect(old_db, migrations_dir=folder)) as conn:
+        conn.execute("INSERT INTO profiles (source, username) VALUES ('lichess', 'older-alice')")
+        conn.commit()
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == older
+    zipped = _write_zip(tmp_path / "older.zip", {"manifest.json": _manifest(older),
+                                                  "coach.sqlite3": old_db.read_bytes(), "settings.json": "{}"})
+
+    backup.restore(zipped)
+
+    with contextlib.closing(sqlite3.connect(data / "coach.sqlite3")) as plain:
+        assert plain.execute("PRAGMA user_version").fetchone()[0] == NEWEST
+        assert plain.execute("SELECT source, username FROM profiles").fetchall() == [("lichess", "older-alice")]
+        assert plain.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("newer", ["manifest", "database"])
+def test_restore_refuses_newer_backup(data, tmp_path, newer):
+    _add_black_repertoire(data)
+    entries = _entries(_backup(tmp_path))
+    if newer == "manifest":
+        entries["manifest.json"] = _manifest(NEWEST + 1)
+    else:
+        entries["coach.sqlite3"] = _changed_db(entries["coach.sqlite3"], tmp_path,
+                                               f"PRAGMA user_version = {NEWEST + 1};")
+    zipped = _write_zip(tmp_path / "newer.zip", entries)
+    before = _restore_state(data)
+
+    with pytest.raises(backup.RestoreRefused) as refused:
+        backup.restore(zipped)
+
+    assert refused.value.reason == "newer"
+    assert _restore_state(data) == before
+
+
+# ------------------------------------------------------------ plan 077 AC-06
+
+
+def _corrupt_pages(content):
+    """The database bytes with every page after the first overwritten."""
+    page_size = int.from_bytes(content[16:18], "big")
+    page_size = 65536 if page_size == 1 else page_size
+    assert len(content) > page_size, "the database has one page only"
+    return content[:page_size] + b"\xff" * (len(content) - page_size)
+
+
+REFUSED_ZIPS = {
+    "not a zip": ("not_backup", None),
+    "no manifest": ("not_backup", lambda e: e.pop("manifest.json")),
+    "no database": ("not_backup", lambda e: e.pop("coach.sqlite3")),
+    "manifest not an object": ("not_backup", lambda e: e.update({"manifest.json": "[1, 2]"})),
+    "manifest of another app": ("not_backup", lambda e: e.update({"manifest.json": json.dumps(
+        {**json.loads(e["manifest.json"]), "app": "another-app"})})),
+    "settings not an object": ("not_backup", lambda e: e.update({"settings.json": "[]"})),
+    "database not sqlite": ("damaged", lambda e: e.update({"coach.sqlite3": b"not a database file " * 300})),
+    "database not intact": ("damaged", lambda e: e.update({"coach.sqlite3": _corrupt_pages(e["coach.sqlite3"])})),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED_ZIPS))
+def test_restore_refuses_bad_zip(data, tmp_path, case):
+    reason, change = REFUSED_ZIPS[case]
+    _add_black_repertoire(data)
+    entries = _entries(_backup(tmp_path))
+    if change is None:
+        zipped = tmp_path / "not-a-zip.zip"
+        zipped.write_bytes(b"this file is not a zip archive")
+    else:
+        change(entries)
+        zipped = _write_zip(tmp_path / "bad.zip", entries)
+    before = _restore_state(data)
+
+    with pytest.raises(backup.RestoreRefused) as refused:
+        backup.restore(zipped)
+
+    assert refused.value.reason == reason
+    assert _restore_state(data) == before
+
+
+def test_restore_refuses_when_local_settings_unreadable(data, tmp_path):
+    _add_black_repertoire(data)
+    zipped = _backup(tmp_path)
+    settings = data / "settings.json"
+    settings.unlink()
+    # A folder in place of the file: reading it fails, so `Settings.load` sets `_unread`.
+    settings.mkdir()
+    assert Settings.load()._unread is not None
+    before = _restore_state(data)
+
+    with pytest.raises(backup.RestoreRefused) as refused:
+        backup.restore(zipped)
+
+    assert refused.value.reason == "settings"
+    assert _restore_state(data) == before
+
+
+# ------------------------------------------------------------ plan 077 AC-07
+
+
+def test_restore_too_large_reads_no_entry(data, tmp_path, monkeypatch):
+    _add_black_repertoire(data)
+    settings = Settings.load()
+    settings.set("app.restore_max_mb", 1)
+    settings.save()
+    entries = _entries(_backup(tmp_path))
+    entries["coach.sqlite3"] = entries["coach.sqlite3"] + b"\0" * (1024 * 1024)
+    zipped = _write_zip(tmp_path / "large.zip", entries)
+    before = _restore_state(data)
+    opened = []
+    real_open = zipfile.ZipFile.open
+
+    def recording_open(self, name, *args, **kwargs):
+        opened.append(name if isinstance(name, str) else name.filename)
+        return real_open(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", recording_open)
+
+    with pytest.raises(backup.RestoreRefused) as refused:
+        backup.restore(zipped)
+
+    assert refused.value.reason == "too_large"
+    assert opened == []
+    assert list(data.glob("restore-*")) == []
+    assert _restore_state(data) == before
+
+
+# ------------------------------------------------------------ plan 077 AC-08
+
+
+@pytest.mark.parametrize("job_state", ["queued", "running"])
+def test_restore_refused_with_job(data, tmp_path, job_state):
+    _add_black_repertoire(data)
+    zipped = _backup(tmp_path)
+    _change_local_data()
+    with contextlib.closing(db.connect()) as conn:
+        conn.execute("INSERT INTO jobs (kind, state) VALUES ('sync', ?)", (job_state,))
+        conn.commit()
+    before = _restore_state(data)
+
+    with pytest.raises(backup.RestoreRefused) as refused:
+        backup.restore(zipped)
+
+    assert refused.value.reason == "jobs"
+    assert _restore_state(data) == before
+
+
+def test_restore_refused_while_database_locked(data, tmp_path):
+    _add_black_repertoire(data)
+    zipped = _backup(tmp_path)
+    _change_local_data()
+    before = _restore_state(data)
+    locker = db.connect()
+    try:
+        # Another connection holds the write lock for longer than the restore's busy timeout.
+        locker.execute("BEGIN IMMEDIATE")
+
+        with pytest.raises(backup.RestoreRefused) as refused:
+            backup.restore(zipped)
+    finally:
+        locker.rollback()
+        locker.close()
+
+    assert refused.value.reason == "jobs"
+    assert _restore_state(data) == before
+
+
+def test_restore_check_and_replace_one_transaction(data, tmp_path, monkeypatch):
+    zipped = _backup(tmp_path)
+    statements = []
+    real_connect = db.connect
+
+    def traced_connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(db, "connect", traced_connect)
+
+    backup.restore(zipped)
+
+    upper = [statement.strip().upper() for statement in statements]
+    begin = upper.index("BEGIN IMMEDIATE")
+    check = next(i for i, s in enumerate(upper) if i > begin and s.startswith("SELECT") and "JOBS" in s)
+    deletes = [i for i, s in enumerate(upper) if i > begin and s.startswith("DELETE FROM")]
+    inserts = [i for i, s in enumerate(upper) if i > begin and s.startswith("INSERT INTO")]
+    assert deletes and inserts, "the restore replaced no rows"
+    commit = next(i for i, s in enumerate(upper) if i > begin and s.startswith("COMMIT"))
+    assert begin < check < min(deletes) and max(deletes + inserts) < commit
+    between = upper[begin + 1:commit]
+    assert not any(s.startswith(("BEGIN", "COMMIT", "ROLLBACK", "END")) for s in between)
+
+
+# ------------------------------------------------------------ plan 077 AC-09
+
+
+def test_restore_refused_busy_when_data_lock_held_too_long(data, tmp_path, other_process_lock):
+    _add_black_repertoire(data)
+    zipped = _backup(tmp_path)
+    _change_local_data()
+    settings = Settings.load()
+    settings.set("app.data_lock_seconds", 1)
+    settings.save()
+    other_process_lock(data)
+    before = _restore_state(data)
+    started = time.monotonic()
+
+    with pytest.raises(backup.RestoreRefused) as refused:
+        backup.restore(zipped)
+
+    assert refused.value.reason == "busy"
+    assert 0.9 <= time.monotonic() - started < 30
+    assert _restore_state(data) == before
+
+
+def test_restore_waits_for_data_lock_of_other_process(data, tmp_path, other_process_lock):
+    zipped = _backup(tmp_path)
+    _change_local_data()
+    holder = other_process_lock(data)
+    outcome = {}
+
+    thread = _start("restore", lambda: backup.restore(zipped), outcome)
+    thread.join(timeout=2)
+
+    assert thread.is_alive(), f"the restore did not wait for the other process: {outcome}"
+    with contextlib.closing(db.connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM profiles WHERE username = 'after-backup'").fetchone()[0] == 1
+
+    holder.release()
+    thread.join(timeout=60)
+
+    assert not thread.is_alive(), "the restore did not finish once the lock was let go"
+    assert outcome["restore"][0] == "done", outcome
+    with contextlib.closing(db.connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM profiles WHERE username = 'after-backup'").fetchone()[0] == 0
+
+
+# ------------------------------------------------------------ plan 077 AC-10
+
+
+def _all_files(folder):
+    return {str(path.relative_to(folder)).replace("\\", "/") for path in folder.rglob("*") if path.is_file()}
+
+
+def test_restore_leaves_no_temporary_file(data, tmp_path):
+    zipped = _backup(tmp_path)
+    entries = _entries(zipped)
+    damaged = _write_zip(tmp_path / "damaged.zip", {**entries, "coach.sqlite3": b"not a database file " * 300})
+    allowed = {"settings.json", "repertoire/white.pgn", "repertoire/black.pgn", backup.DATA_LOCK,
+               "coach.sqlite3-wal", "coach.sqlite3-shm"}
+    before = _all_files(data)
+
+    backup.restore(zipped)
+    with pytest.raises(backup.RestoreRefused):
+        backup.restore(damaged)
+    with contextlib.closing(db.connect()) as conn:
+        conn.execute("INSERT INTO jobs (kind, state) VALUES ('sync', 'queued')")
+        conn.commit()
+    with pytest.raises(backup.RestoreRefused):
+        backup.restore(zipped)
+
+    after = _all_files(data)
+    assert [name for name in after if name.startswith(("restore-", "upload-"))] == []
+    assert after - before <= allowed, sorted(after - before - allowed)
+
+
+def test_reset_sweeps_restore_and_upload_copies(data):
+    copies = ["restore-a1b2.sqlite3", "restore-a1b2.sqlite3-wal", "restore-a1b2.sqlite3-shm", "upload-c3d4.zip"]
+    for name in copies:
+        (data / name).write_bytes(b"a copy left by a restore")
+    claimed = backup.claim_upload()
+    try:
+        assert claimed.name.startswith("upload-") and claimed.suffix == ".zip"
+
+        backup.reset_all()
+
+        assert [name for name in copies if (data / name).exists()] == []
+        assert claimed.exists(), "the reset removed the upload a restore is using"
+    finally:
+        backup.release(claimed)
+
+
+# ------------------------------------------------------------ plan 077 AC-11
+
+
+def test_backup_restored_after_reset_gives_same_data(data, tmp_path):
+    _add_black_repertoire(data)
+    zipped = _backup(tmp_path)
+    with contextlib.closing(db.connect()) as conn:
+        rows = {table: _rows(conn, table) for table in RESTORED_TABLES}
+    files = {colour: repertoire.path(colour).read_bytes() for colour in repertoire.COLORS}
+    public = Settings.load().as_dict(public=True)
+
+    backup.reset_all()
+
+    with contextlib.closing(db.connect()) as conn:
+        assert all(_rows(conn, table) == [] for table in RESTORED_TABLES)
+    after_reset = Settings.load().as_dict(public=True)
+
+    left = backup.restore(zipped)
+
+    assert not left
+    with contextlib.closing(db.connect()) as conn:
+        assert {table: _rows(conn, table) for table in RESTORED_TABLES} == rows
+    assert {colour: repertoire.path(colour).read_bytes() for colour in repertoire.COLORS} == files
+    restored = Settings.load().as_dict(public=True)
+    # The settings that belong to this computer keep the local value of the reset folder (AC-03).
+    for key in public:
+        expected = after_reset[key] if key in LOCAL_KEYS else public[key]
+        assert restored[key] == expected, key
+
+
+# ------------------------------------------------------------ plan 077 AC-18
+
+
+def test_restore_reports_files_it_could_not_write(data, tmp_path, monkeypatch):
+    zipped = _backup(tmp_path)
+    expected = _db_rows(_entries(zipped)["coach.sqlite3"], tmp_path)
+    _change_local_data()
+    real_replace = os.replace
+
+    def replace(source, target, *args, **kwargs):
+        if Path(target).name in ("settings.json", "white.pgn"):
+            raise PermissionError(13, "The file is in use", str(target))
+        return real_replace(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    left = backup.restore(zipped)
+
+    monkeypatch.setattr(os, "replace", real_replace)
+    assert left and sorted(left.files) == ["repertoire/white.pgn", "settings.json"]
+    with contextlib.closing(db.connect()) as conn:
+        for table in RESTORED_TABLES:
+            assert _rows(conn, table) == expected[table], table
+
+
+# ------------------------------------------------------------ plan 077 AC-20
+
+
+def test_restore_keeps_values_saved_while_it_waits_for_the_data_lock(data, tmp_path, other_process_lock):
+    zipped = _backup(tmp_path)
+    new_key = "sk-ant-test-SavedWhileWaiting0123"
+    holder = other_process_lock(data)
+    outcome = {}
+
+    thread = _start("restore", lambda: backup.restore(zipped), outcome)
+    thread.join(timeout=2)
+    assert thread.is_alive(), f"the restore did not wait for the data lock: {outcome}"
+    # Saved after the restore started, before it took the data lock.
+    settings = Settings.load()
+    settings.set("ai.api_key", new_key)
+    settings.set("engine.path", "E:/saved/while/waiting/stockfish.exe")
+    settings.set("app.update_repo", "waiting-owner/waiting-repo")
+    settings.save()
+    holder.release()
+    thread.join(timeout=60)
+
+    assert not thread.is_alive(), "the restore did not finish once the lock was let go"
+    assert outcome["restore"][0] == "done", outcome
+    loaded = Settings.load()
+    assert loaded.get("ai.api_key") == new_key
+    assert loaded.get("engine.path") == "E:/saved/while/waiting/stockfish.exe"
+    assert loaded.get("app.update_repo") == "waiting-owner/waiting-repo"
+
+
+def test_restore_keeps_values_saved_while_the_rows_are_copied(data, tmp_path, monkeypatch):
+    zipped = _backup(tmp_path)
+    expected = _db_rows(_entries(zipped)["coach.sqlite3"], tmp_path)
+    new_key = "sk-ant-test-SavedWhileCopying0123"
+    real_replace_rows = backup._replace_rows
+    copied = []
+
+    def replace_rows_while_saving(temp):
+        # Saved by a settings writer (which does not take the data lock) while the rows are being copied.
+        settings = Settings.load()
+        settings.set("ai.api_key", new_key)
+        settings.set("engine.path", "F:/saved/while/copying/stockfish.exe")
+        settings.set("app.update_repo", "copying-owner/copying-repo")
+        settings.save()
+        real_replace_rows(temp)
+        copied.append(temp)
+
+    monkeypatch.setattr(backup, "_replace_rows", replace_rows_while_saving)
+
+    left = backup.restore(zipped)
+
+    assert copied, "the restore never copied the rows"
+    assert not left
+    loaded = Settings.load()
+    assert loaded.get("ai.api_key") == new_key
+    assert loaded.get("engine.path") == "F:/saved/while/copying/stockfish.exe"
+    assert loaded.get("app.update_repo") == "copying-owner/copying-repo"
+    with contextlib.closing(db.connect()) as conn:
+        for table in RESTORED_TABLES:
+            assert _rows(conn, table) == expected[table], table
+
+
+@pytest.mark.parametrize("second_read", ["unreadable", "unparseable", "gone"])
+def test_restore_keeps_values_read_under_the_lock_when_settings_fail_after_the_rows(data, tmp_path, monkeypatch,
+                                                                                     second_read):
+    entries = _entries(_backup(tmp_path))
+    zip_settings = json.loads(entries["settings.json"])
+    zip_settings.update({"ui.language": "pl", "engine.path": "C:/zip/stockfish.exe",
+                         "app.update_repo": "someone-else/their-fork"})
+    entries["settings.json"] = json.dumps(zip_settings).encode("utf-8")
+    zipped = _write_zip(tmp_path / "second-read.zip", entries)
+    local = Settings.load()
+    local.set("engine.path", "D:/local/stockfish.exe")
+    local.set("app.update_repo", "local-owner/local-repo")
+    local.save()
+    settings_file = data / "settings.json"
+    real_replace_rows = backup._replace_rows
+    real_read_text = Path.read_text
+    unreadable = []
+    copied = []
+
+    def read_text(self, *args, **kwargs):
+        if unreadable and self == settings_file:
+            unreadable.pop()
+            raise PermissionError(13, "The file is in use", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    def replace_rows_then_spoil_settings(temp):
+        real_replace_rows(temp)
+        copied.append(temp)
+        # The settings file goes wrong between the rows' commit and the second read.
+        if second_read == "unreadable":
+            unreadable.append(True)
+        elif second_read == "unparseable":
+            settings_file.write_bytes(b"{ not json")
+        else:
+            settings_file.unlink()
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(backup, "_replace_rows", replace_rows_then_spoil_settings)
+
+    left = backup.restore(zipped)
+
+    assert copied, "the restore never copied the rows"
+    assert not unreadable, "the restore never read the settings again after the rows"
+    assert not left
+    loaded = Settings.load()
+    assert loaded._unread is None
+    assert loaded.get("ai.api_key") == API_KEY
+    assert loaded.get("engine.path") == "D:/local/stockfish.exe"
+    assert loaded.get("app.update_repo") == "local-owner/local-repo"
+    assert loaded.get("ui.language") == "pl"
+
+
+# ------------------------------------------------------------ plan 077 AC-21
+
+
+def _failing_restore_unlink(monkeypatch):
+    """Removing a restore's temporary database file fails, as when an antivirus holds it."""
+    real_unlink = Path.unlink
+    failed = []
+
+    def unlink(self, *args, **kwargs):
+        if self.name.startswith("restore-"):
+            failed.append(self.name)
+            raise PermissionError(13, "The file is in use", str(self))
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    return failed
+
+
+def test_restore_returns_when_its_temporary_files_cannot_be_removed(data, tmp_path, monkeypatch):
+    zipped = _backup(tmp_path)
+    expected = _db_rows(_entries(zipped)["coach.sqlite3"], tmp_path)
+    _change_local_data()
+    failed = _failing_restore_unlink(monkeypatch)
+
+    left = backup.restore(zipped)
+
+    assert failed, "the restore never tried to remove its temporary database"
+    assert not left and left.files == []
+    with contextlib.closing(db.connect()) as conn:
+        for table in RESTORED_TABLES:
+            assert _rows(conn, table) == expected[table], table
+
+
+@pytest.mark.parametrize("refusal", ["jobs", "damaged"])
+def test_restore_refusal_is_not_replaced_by_a_cleanup_error(data, tmp_path, monkeypatch, refusal):
+    zipped = _backup(tmp_path)
+    if refusal == "jobs":
+        with contextlib.closing(db.connect()) as conn:
+            conn.execute("INSERT INTO jobs (kind, state) VALUES ('sync', 'queued')")
+            conn.commit()
+    else:
+        zipped = _write_zip(tmp_path / "damaged.zip",
+                            {**_entries(zipped), "coach.sqlite3": b"not a database file " * 300})
+    before = _restore_state(data)
+    failed = _failing_restore_unlink(monkeypatch)
+
+    with pytest.raises(backup.RestoreRefused) as refused:
+        backup.restore(zipped)
+
+    assert failed, "the restore never tried to remove its temporary database"
+    assert refused.value.reason == refusal
+    assert _restore_state(data) == before

@@ -44,6 +44,11 @@ def migrations(migrations_dir: Path | None = None) -> list[tuple[int, Path]]:
     return sorted(found.items())
 
 
+def newest_version(migrations_dir: Path | None = None) -> int:
+    """The highest migration number of the folder, 0 when there is none."""
+    return max((number for number, _ in migrations(migrations_dir)), default=0)
+
+
 def _apply(conn: sqlite3.Connection, number: int, file: Path) -> None:
     script = file.read_text(encoding="utf-8")
     # executescript commits any open transaction first, so BEGIN and the

@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}{{ t('settings.restore.title') }} · {{ t('app.name') }}{% endblock %}
+{% block content %}
+{%- set error = restore.error -%}
+{#- loaded before the form, so the picker is drawn once, in its scripted form -#}
+<script src="/static/js/restore_file.js"></script>
+<div class="settings reset restore">
+  <div class="reset__body">
+    <h1 class="settings__title">{{ t('settings.restore.title') }}</h1>
+    <p class="reset__intro">{{ t('settings.restore.intro') }}</p>
+
+    <div class="reset__ledger">
+      <section class="reset__side reset__side--deleted" aria-labelledby="restore-replaced-title">
+        <h2 class="reset__side-title" id="restore-replaced-title"><svg class="reset__mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9h13l-4-4M20 15H7l4 4"/></svg>{{ t('settings.restore.replaced.title') }}</h2>
+        <ul class="reset__list">
+          <li>{{ t('settings.restore.replaced.accounts') }}</li>
+          <li>{{ t('settings.restore.replaced.games') }}</li>
+          <li>{{ t('settings.restore.replaced.notes') }}</li>
+          <li>{{ t('settings.restore.replaced.drills') }}</li>
+          <li>{{ t('settings.restore.replaced.settings') }}</li>
+          <li>{{ t('settings.restore.replaced.repertoire') }}</li>
+        </ul>
+      </section>
+      <section class="reset__side reset__side--kept" aria-labelledby="restore-kept-title">
+        <h2 class="reset__side-title" id="restore-kept-title"><svg class="reset__mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12l5 5 9-10"/></svg>{{ t('settings.restore.kept.title') }}</h2>
+        <ul class="reset__list">
+          <li>{{ t('settings.restore.kept.api_key') }}</li>
+          <li>{{ t('settings.restore.kept.engine') }}</li>
+          <li>{{ t('settings.restore.kept.autostart') }}</li>
+          <li>{{ t('settings.restore.kept.port') }}</li>
+          <li>{{ t('settings.restore.kept.update_repo') }}</li>
+          <li>{{ t('settings.restore.kept.ai_spend') }}</li>
+        </ul>
+      </section>
+    </div>
+
+    {#- A plain form without hx-* attributes, so the browser saves the file. -#}
+    <form class="reset__panel data-row" method="post" action="/data/backup">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="back" value="restore">
+      <div class="data-row__text">
+        <span class="field__label">{{ t('settings.restore.backup.label') }}</span>
+        <span class="field__help" id="restore-backup-help">{{ t('settings.restore.backup.help') }}</span>
+      </div>
+      <button type="submit" class="button button--outline data-row__button" aria-describedby="restore-backup-help{% if error == "backup_busy" %} restore-backup-error{% endif %}">{{ t('settings.restore.backup.button') }}</button>
+      {% if error == "backup_busy" %}<p class="field__error" id="restore-backup-error" role="alert">{{ t('settings.restore.busy.error') }}</p>{% endif %}
+    </form>
+
+    {#- A plain multipart form without hx-* attributes: the upload goes in one normal request. -#}
+    {#- novalidate: a missing file or tick gets the catalogue's error from the server, never the browser's own
+        bubble in the browser's language; `required` stays for the `:valid` styling and assistive technology. -#}
+    <form class="reset__panel reset__confirm" method="post" action="/settings/restore" enctype="multipart/form-data" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="restore__file">
+        {%- set file_error = error in ("file", "too_large", "not_backup", "newer", "damaged") %}
+        <label class="field__label" id="restore-file-label" for="restore-file">{{ t('settings.restore.file.label') }}</label>
+        {#- With scripts, the native input is visually hidden but stays focusable and required; the second label
+            opens the picker, and the name line (catalogue text) replaces the browser's own words. -#}
+        <div class="restore__picker">
+          <input class="restore__input" type="file" id="restore-file" name="file" accept=".zip,application/zip" required data-restore-input aria-labelledby="restore-file-label" aria-describedby="restore-file-name{% if file_error %} restore-file-error{% endif %}"{% if file_error %} aria-invalid="true"{% endif %}>
+          <label class="button button--outline restore__pick" for="restore-file" aria-hidden="true">{{ t('settings.restore.file.choose') }}</label>
+          <span class="restore__name" id="restore-file-name" data-restore-name data-empty="{{ t('settings.restore.file.none') }}" aria-live="polite">{{ t('settings.restore.file.none') }}</span>
+        </div>
+        {% if error == "file" %}<p class="field__error" id="restore-file-error" role="alert">{{ t('settings.restore.file.error') }}</p>{% endif %}
+        {% if error == "too_large" %}<p class="field__error" id="restore-file-error" role="alert">{{ t('settings.restore.too_large.error', limit=restore.limit_mb) }}</p>{% endif %}
+        {% if error == "not_backup" %}<p class="field__error" id="restore-file-error" role="alert">{{ t('settings.restore.not_backup.error') }}</p>{% endif %}
+        {% if error == "newer" %}<p class="field__error" id="restore-file-error" role="alert">{{ t('settings.restore.newer.error') }}</p>{% endif %}
+        {% if error == "damaged" %}<p class="field__error" id="restore-file-error" role="alert">{{ t('settings.restore.damaged.error') }}</p>{% endif %}
+      </div>
+      <label class="reset__check">
+        <input type="checkbox" name="confirm" value="true" required{% if error == "confirm" %} aria-invalid="true" aria-describedby="restore-confirm-error"{% endif %}>
+        <span>{{ t('settings.restore.confirm.label') }}</span>
+      </label>
+      {% if error == "confirm" %}<p class="field__error" id="restore-confirm-error" role="alert">{{ t('settings.restore.confirm.error') }}</p>{% endif %}
+      {% if error == "settings" %}<p class="field__error" role="alert">{{ t('settings.restore.settings.error') }}</p>{% endif %}
+      {% if error == "jobs" %}<p class="field__error" role="alert">{{ t('settings.restore.jobs.error') }} <a class="reset__link" href="/jobs">{{ t('settings.restore.jobs.link') }}</a></p>{% endif %}
+      {% if error == "busy" %}<p class="field__error" role="alert">{{ t('settings.restore.busy.error') }}</p>{% endif %}
+      {% if error == "failed" %}<p class="field__error" role="alert">{{ t('settings.restore.failed.error', error=restore.detail) }}</p>{% endif %}
+      {% if error == "left" %}<p class="field__error" role="alert">{{ t('settings.restore.left.error', files=restore.left|join(', ')) }}</p>{% endif %}
+      <div class="reset__actions">
+        <a class="button button--ghost" href="/settings">{{ t('settings.restore.cancel') }}</a>
+        <button type="submit" class="button button--danger">{{ t('settings.restore.submit') }}</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

@@ -462,6 +462,10 @@ FIELDS: list[Field] = [
     # (the data lock `data.lock` in the data folder, plan 058).
     Field(key="app.data_lock_seconds", type="int", default=60, group="app",
           label="settings.app.data_lock_seconds", minimum=1, maximum=600),
+    # The largest backup a restore accepts, in MB (plan 077): checked on the uploaded zip and on the
+    # declared uncompressed size of the entries it reads, so a restore never extracts more.
+    Field(key="app.restore_max_mb", type="int", default=500, group="app",
+          label="settings.app.restore_max_mb", minimum=1, maximum=4096),
 ]
 
 
@@ -524,6 +528,20 @@ class Settings:
                 return
             self.warnings.append(f"{path.name} could not be read ({exc}); defaults used, the file moved to {bad.name}")
             return
+        self._take(data)
+
+    @classmethod
+    def from_data(
+        cls, data: dict, fields: Iterable[Field] | None = None, folder: Path | None = None
+    ) -> "Settings":
+        """Settings built from a dict of values (e.g. a backup's `settings.json`); never reads the file."""
+        settings = cls(fields, folder)
+        settings._take(data)
+        return settings
+
+    def _take(self, data: dict) -> None:
+        """Validate each key of `data`: known valid values, unknown keys and refused values are kept apart."""
+        name = self.path.name
         for key, value in data.items():
             field = self.fields.get(key)
             if field is None:
@@ -533,7 +551,7 @@ class Settings:
                 self._values[key] = field.validate(value)
             except SettingsError as exc:
                 self._invalid[key] = value
-                self.warnings.append(f"{key}: invalid value in {path.name}, default {field.default!r} used ({exc})")
+                self.warnings.append(f"{key}: invalid value in {name}, default {field.default!r} used ({exc})")
 
     def field(self, key: str) -> Field:
         try:

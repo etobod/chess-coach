@@ -12,6 +12,13 @@
   </form>
   <div class="data-row">
     <div class="data-row__text">
+      <span class="field__label">{{ t('settings.data.restore.label') }}</span>
+      <span class="field__help" id="{{ section.id }}-restore-help">{{ t('settings.data.restore.help') }}</span>
+    </div>
+    <a class="button button--outline data-row__button" href="/settings/restore" aria-describedby="{{ section.id }}-restore-help">{{ t('settings.data.restore.button') }}</a>
+  </div>
+  <div class="data-row">
+    <div class="data-row__text">
       <span class="field__label">{{ t('settings.data.reset.label') }}</span>
       <span class="field__help" id="{{ section.id }}-reset-help">{{ t('settings.data.reset.help') }}</span>
     </div>

@@ -604,3 +604,18 @@ def test_update_repo_setting(data_dir):
     settings.set("app.update_repo", "Some-One/my.repo_2")
     settings.save()
     assert _values(_load())["app.update_repo"] == "Some-One/my.repo_2"
+
+
+def test_restore_max_mb_field():
+    """Plan 077 AC-07: the restore limit is an App setting, an int of 1 to 4096 MB, 500 by default."""
+    settings = Settings()
+    field = settings.field("app.restore_max_mb")
+
+    assert (field.type, field.group, field.default) == ("int", "app", 500)
+    assert settings.get("app.restore_max_mb") == 500
+    for good in (1, 4096):
+        settings.set("app.restore_max_mb", good)
+        assert settings.get("app.restore_max_mb") == good
+    for bad in (0, 4097):
+        with pytest.raises(SettingsError):
+            settings.set("app.restore_max_mb", bad)

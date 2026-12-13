@@ -370,3 +370,90 @@ def test_doctor_polish(data_dir, tmp_path, monkeypatch):
         assert t(f"doctor.check.{check}") != english(f"doctor.check.{check}"), check
         assert english(f"doctor.check.{check}") not in result.output, check
     assert "coach setup" in lines["engine"]
+
+
+# ------------------------------------------------------------ plan 077 M3: coach restore (AC-17, AC-18)
+
+
+def _profiles():
+    conn = db.connect()
+    try:
+        return sorted(tuple(row) for row in conn.execute("SELECT source, username FROM profiles"))
+    finally:
+        conn.close()
+
+
+def _restore_backup(tmp_path):
+    """A backup zip holding the account lichess:alice; the data folder then gains chesscom:bob."""
+    from chess_coach import backup
+
+    _account("lichess", "alice", "blunder_game.pgn")
+    target = tmp_path / "out" / "my-backup.zip"
+    target.parent.mkdir()
+    backup.write_backup(target)
+    _account("chesscom", "bob", "daily.pgn")
+    assert _profiles() == [("chesscom", "bob"), ("lichess", "alice")]
+    return target
+
+
+def test_restore_command(data_dir, tmp_path):
+    target = _restore_backup(tmp_path)
+
+    result = runner.invoke(app, ["restore", str(target), "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert [line for line in result.stdout.splitlines() if str(target) in line], result.output
+    assert _profiles() == [("lichess", "alice")]
+
+
+def test_restore_command_asks_first(data_dir, tmp_path):
+    target = _restore_backup(tmp_path)
+
+    for answer in ("n\n", "\n", "maybe\nn\n"):
+        result = runner.invoke(app, ["restore", str(target)], input=answer)
+
+        assert result.exit_code == 1, (answer, result.output)
+        assert _profiles() == [("chesscom", "bob"), ("lichess", "alice")], answer
+
+    confirmed = runner.invoke(app, ["restore", str(target)], input="y\n")
+
+    assert confirmed.exit_code == 0, confirmed.output
+    assert _profiles() == [("lichess", "alice")]
+
+
+def test_restore_command_errors(data_dir, tmp_path):
+    _account("lichess", "alice", "blunder_game.pgn")
+    not_backup = tmp_path / "notes.zip"
+    not_backup.write_bytes(b"this file is not a zip archive")
+
+    refused = runner.invoke(app, ["restore", str(not_backup), "--yes"])
+
+    assert refused.exit_code == 1, refused.output
+    assert [line for line in refused.output.splitlines() if line.startswith("error: ")], refused.output
+
+    missing = runner.invoke(app, ["restore", str(tmp_path / "missing.zip"), "--yes"])
+
+    assert missing.exit_code == 1, missing.output
+    assert [line for line in missing.output.splitlines() if line.startswith("error: ")], missing.output
+    assert _profiles() == [("lichess", "alice")]
+
+
+def test_restore_command_reports_files_left(data_dir, tmp_path, monkeypatch):
+    import os
+
+    target = _restore_backup(tmp_path)
+    real_replace = os.replace
+
+    def replace(source, destination, *args, **kwargs):
+        if Path(destination).name == "settings.json":
+            raise PermissionError(13, "The file is in use", str(destination))
+        return real_replace(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    result = runner.invoke(app, ["restore", str(target), "--yes"])
+
+    monkeypatch.setattr(os, "replace", real_replace)
+    assert result.exit_code == 1, result.output
+    assert [line for line in result.output.splitlines() if line.startswith("error: ") and "settings.json" in line]
+    assert _profiles() == [("lichess", "alice")]

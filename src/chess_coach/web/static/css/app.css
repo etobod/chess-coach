@@ -1684,6 +1684,119 @@ code {
   border-top: var(--cc-border-w) solid var(--cc-border);
 }
 
+/* ---------- Restore page (reuses the reset page's parts) ---------- */
+
+/* the empty slot the backup goes into: a dashed well, solid once a file is chosen */
+.restore__file {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+  min-width: 0;
+}
+
+.restore__picker {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-2) var(--cc-space-3);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--cc-space-2);
+  border: var(--cc-border-w) dashed var(--cc-border-strong);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface-2);
+}
+
+.restore__picker:has(.restore__input:valid) {
+  border-style: solid;
+}
+
+.restore__picker:has(.restore__input[aria-invalid="true"]) {
+  border-color: var(--cc-blunder);
+}
+
+/* the scripted picker: the catalogue's button and name line; the native input hidden but focusable
+   (no display: none, so the required check can still point at it; no overflow, see PATTERNS.md) */
+.restore__pick,
+.restore__name {
+  display: none;
+}
+
+.has-js .restore__pick {
+  display: inline-flex;
+  flex: none;
+  white-space: nowrap;
+}
+
+.has-js .restore__name {
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+  color: var(--cc-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.has-js .restore__name--chosen {
+  color: var(--cc-text);
+  font-family: var(--cc-font-mono);
+}
+
+.has-js .restore__input {
+  position: absolute;
+  left: var(--cc-space-2);
+  bottom: 0;
+  width: var(--cc-border-w);
+  height: var(--cc-border-w);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  contain: paint;
+}
+
+.has-js .restore__input:focus-visible + .restore__pick {
+  outline: var(--cc-focus-w) solid var(--cc-focus);
+  outline-offset: var(--cc-focus-offset);
+}
+
+/* the no-script fallback: the native input, its button drawn like an outline button */
+.restore__input {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  color: var(--cc-text-muted);
+  font: inherit;
+  font-size: var(--cc-fs-sm);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.restore__input::file-selector-button {
+  min-height: calc(var(--cc-hit) - var(--cc-space-4));
+  margin-right: var(--cc-space-3);
+  padding: 0 var(--cc-space-3);
+  border: var(--cc-border-w) solid var(--cc-border-strong);
+  border-radius: var(--cc-radius-sm);
+  background: var(--cc-surface);
+  color: var(--cc-text);
+  font: inherit;
+  font-weight: var(--cc-fw-medium);
+  cursor: pointer;
+}
+
+.restore__input:hover::file-selector-button {
+  border-color: var(--cc-accent);
+}
+
+.restore__file .field__error {
+  line-height: var(--cc-lh);
+}
+
 /* ---------- Progress bars (shared by the jobs card, the top-bar line and the update row) ---------- */
 
 .jobs__bar,

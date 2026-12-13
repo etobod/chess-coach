@@ -29,7 +29,6 @@ browser, and keeps your games and notes private.
 
 ## Roadmap
 
-- Restore a backup from the settings page (backups can already be written).
 - A finer tension measure in the plans lens (static exchange evaluation).
 - One-click installers for macOS and Linux (today they install as below, with `uv`).
 
@@ -111,8 +110,8 @@ per-user data folder, never in the program folder:
 - macOS: `~/Library/Application Support/chess-coach`
 - Linux: `~/.local/share/chess-coach`
 
-Uninstalling or updating keeps this folder. **Settings › Data** writes a backup zip and can reset
-everything.
+Uninstalling or updating keeps this folder. **Settings › Data** writes a backup zip, restores one
+and can reset everything; `coach restore <zip>` restores a backup from the command line.
 
 ## Licence
 

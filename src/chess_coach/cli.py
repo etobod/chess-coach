@@ -443,6 +443,49 @@ def backup_command(
     _say(str(target))
 
 
+# Why `coach restore` refused a backup: one phrase per `RestoreRefused.reason`.
+RESTORE_REASONS = {
+    "not_backup": "the file is not a backup of this app",
+    "newer": "the backup was made by a newer version of the app",
+    "damaged": "the backup's database is damaged",
+    "too_large": "the backup is larger than app.restore_max_mb",
+    "jobs": "an import or analysis job is queued or running",
+    "busy": "a backup, a reset or another restore is running",
+    "settings": "the local settings.json could not be read",
+}
+
+
+@app.command("restore")
+def restore_command(
+    zip_file: Path = typer.Argument(..., metavar="ZIP", help="The backup zip written by coach backup or the settings page."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Restore without asking."),
+) -> None:
+    """Replace all current data with a backup zip. The API key, the engine path, start with Windows, the port, the
+    update source and this month's AI spend stay."""
+    from chess_coach import backup
+
+    if not zip_file.exists():
+        _say(f"error: {zip_file} does not exist", err=True)
+        raise typer.Exit(1)
+    if not yes and not typer.confirm(
+        f"Replace all current data (games, analyses, notes, drills, settings, repertoire files) with {zip_file}?"
+    ):
+        raise typer.Exit(1)
+    try:
+        left = backup.restore(zip_file)
+    except backup.RestoreRefused as error:
+        reason = RESTORE_REASONS.get(error.reason, error.reason)
+        _say(f"error: the backup could not be restored ({reason})", err=True)
+        raise typer.Exit(1)
+    except (OSError, sqlite3.Error) as error:
+        _say(f"error: the backup could not be restored ({error})", err=True)
+        raise typer.Exit(1)
+    _say(f"restored {zip_file}")
+    if left:
+        _say(f"error: could not write: {', '.join(left.files)}", err=True)
+        raise typer.Exit(1)
+
+
 @app.command("export")
 def export_command(
     kind: ExportKind = typer.Argument(..., help="anki, pgn, csv or json."),
@@ -508,7 +551,7 @@ def _doctor_checks(settings: Settings | None) -> list[tuple[str, bool, str]]:
         found.append(("data", True, str(folder)))
     except OSError as error:
         found.append(("data", False, f"{folder}: {error}"))
-    newest = max((number for number, _ in db.migrations()), default=0)
+    newest = db.newest_version()
     try:
         conn = db.connect()
         try:

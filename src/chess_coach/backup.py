@@ -4,8 +4,12 @@ The backup holds a snapshot of the database taken with SQLite's backup API, the 
 secret, the repertoire files and a manifest; never the engine, the logs, the session key or the instance
 files. D-04: a file the player may share holds no secret.
 
-A backup and a reset hold one file lock in the data folder, `data.lock`, so they exclude each other across
-processes too: a `coach backup` on the command line and a reset on the site never run at once (plan 058).
+A restore brings such a zip back (plan 077): it replaces the rows, the settings and the repertoire files, and
+keeps the AI spend, the secrets and the settings that belong to this computer.
+
+A backup, a reset and a restore hold one file lock in the data folder, `data.lock`, so they exclude each other
+across processes too: a `coach backup` on the command line and a reset or a restore on the site never run at once
+(plan 058).
 """
 
 from __future__ import annotations
@@ -16,18 +20,20 @@ import dataclasses
 import datetime as dt
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Iterator
 
 import chess_coach
 from chess_coach import db, instance, paths, repertoire
 from chess_coach.launcher import autostart
-from chess_coach.settings import BAD_SUFFIX, Settings
+from chess_coach.settings import BAD_SUFFIX, Settings, SettingsError
 
 APP = "chess-coach"
 MANIFEST = "manifest.json"
@@ -36,6 +42,14 @@ _TEMP_PREFIX = "backup-"
 _TEMP_SUFFIX = ".sqlite3"
 # The backup zips the site writes for a download, in the data folder until sent.
 DOWNLOAD_PREFIX = "download-"
+# The database a restore extracts from the zip and checks, in the data folder while the restore runs.
+_RESTORE_PREFIX = "restore-"
+# The site's copy of an uploaded backup zip, in the data folder while the restore runs.
+UPLOAD_PREFIX = "upload-"
+# The settings that belong to this computer and keep their local value on a restore. Every `secret` field is kept
+# too, found by its type, so a future secret is never taken from a zip. `app.update_repo` chooses whose installer
+# the app downloads and runs, so a zip made by someone else never sets it.
+LOCAL_SETTINGS = ("engine.path", "app.start_with_windows", "ui.port", "app.update_repo")
 
 
 # The names of the temporary files in the data folder that a backup is writing or sending right now: the sweep
@@ -289,7 +303,9 @@ def reset_all() -> ResetLeft:
         with _in_use_lock:
             _drain()
             leftovers += [path for path in [*_download_files(folder),
-                                            *folder.glob(f"{_TEMP_PREFIX}*{_TEMP_SUFFIX}*")]
+                                            *folder.glob(f"{_TEMP_PREFIX}*{_TEMP_SUFFIX}*"),
+                                            *folder.glob(f"{_RESTORE_PREFIX}*{_TEMP_SUFFIX}*"),
+                                            *folder.glob(f"{UPLOAD_PREFIX}*.zip")]
                           if not _in_use_now(path)]
         failed = []
         for path in leftovers:
@@ -306,3 +322,237 @@ def reset_all() -> ResetLeft:
             except OSError:
                 autostart_failed = True
         return ResetLeft(failed, autostart_failed)
+
+
+class RestoreRefused(Exception):
+    """A restore refused before anything changed. `reason` is one of:
+    `not_backup` (not a backup zip of this app), `newer` (made by a newer version), `damaged` (its database cannot
+    be opened or is not intact), `too_large` (over `app.restore_max_mb`), `jobs` (a job is queued or running),
+    `busy` (a backup, a reset or another restore held the data lock longer than `app.data_lock_seconds`) or
+    `settings` (the local `settings.json` could not be read, so the values kept from it would be lost)."""
+
+    def __init__(self, reason: str):
+        super().__init__(f"restore refused: {reason}")
+        self.reason = reason
+
+
+@dataclasses.dataclass(frozen=True)
+class RestoreLeft:
+    """The files a restore could not write after the rows were replaced: `settings.json`, `repertoire/<colour>.pgn`."""
+
+    files: list[str]
+
+    def __bool__(self) -> bool:
+        return bool(self.files)
+
+
+def claim_upload() -> Path:
+    """A new empty file in the data folder for the site's copy of an uploaded zip; free it with `release`."""
+    return _claim(UPLOAD_PREFIX, ".zip")
+
+
+# The zip entries a restore reads, each by its exact name: no other entry is extracted, so no name from the zip
+# ever becomes a file name.
+_REPERTOIRE_ENTRIES = {color: f"{repertoire.FOLDER}/{color}.pgn" for color in repertoire.COLORS}
+_RESTORE_ENTRIES = (MANIFEST, db.DB_FILE, SETTINGS_ENTRY, *_REPERTOIRE_ENTRIES.values())
+# What reading a zip entry raises on a broken or unsupported archive (a bad CRC, a cut stream, encryption, an
+# unknown compression method).
+_ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError)
+
+
+def _json_entry(archive: zipfile.ZipFile, name: str) -> Any:
+    try:
+        return json.loads(archive.read(name).decode("utf-8"))
+    except (ValueError, *_ZIP_ERRORS) as error:
+        raise RestoreRefused("not_backup") from error
+
+
+def restore(zip_path: Path) -> RestoreLeft:
+    """Replace the local data with the backup zip at `zip_path`: every row except the AI spend (`ai_usage`) and the
+    queued or running jobs of the zip, the settings except the secrets and `LOCAL_SETTINGS`, and the repertoire
+    files (a colour the zip lacks is removed). An older backup is migrated first.
+    Raises `RestoreRefused`, changing nothing, when the zip cannot be restored. The database file is never
+    swapped: its rows are replaced in one `BEGIN IMMEDIATE` transaction, so connections opened before keep working.
+    The restore holds the data lock `data.lock` from before that transaction to the last file written.
+    Returns `RestoreLeft`: the files that could not be written after the rows were replaced."""
+    zip_path = Path(zip_path)
+    local = Settings.load()
+    try:
+        archive = zipfile.ZipFile(zip_path)
+    except (zipfile.BadZipFile, OSError) as error:
+        raise RestoreRefused("not_backup") from error
+    with archive:
+        # 1. The zip: its size by the declared sizes, before any entry is read; then the manifest and the settings.
+        limit = int(local.get("app.restore_max_mb")) * 1024 * 1024
+        if sum(info.file_size for info in archive.infolist()) > limit:
+            raise RestoreRefused("too_large")
+        names = set(archive.namelist())
+        if MANIFEST not in names or db.DB_FILE not in names:
+            raise RestoreRefused("not_backup")
+        manifest = _json_entry(archive, MANIFEST)
+        if not isinstance(manifest, dict) or manifest.get("app") != APP:
+            raise RestoreRefused("not_backup")
+        schema = manifest.get("schema_version")
+        if isinstance(schema, bool) or not isinstance(schema, int):
+            raise RestoreRefused("not_backup")
+        newest = db.newest_version()
+        if schema > newest:
+            raise RestoreRefused("newer")
+        zip_settings: Any = _json_entry(archive, SETTINGS_ENTRY) if SETTINGS_ENTRY in names else {}
+        if not isinstance(zip_settings, dict):
+            raise RestoreRefused("not_backup")
+        pgn: dict[str, bytes] = {}
+        for color, entry in _REPERTOIRE_ENTRIES.items():
+            if entry in names:
+                try:
+                    pgn[color] = archive.read(entry)
+                except _ZIP_ERRORS as error:
+                    raise RestoreRefused("not_backup") from error
+        # 2. The local settings: the values kept from them must be readable.
+        if local._unread is not None:
+            raise RestoreRefused("settings")
+        # 3. The database: extracted into the data folder, migrated and checked there.
+        temp = _claim(_RESTORE_PREFIX, _TEMP_SUFFIX)
+        try:
+            try:
+                with archive.open(db.DB_FILE) as source, open(temp, "wb") as target:
+                    shutil.copyfileobj(source, target)
+            except _ZIP_ERRORS as error:
+                raise RestoreRefused("not_backup") from error
+            _check_restored(temp, newest)
+            # 4.–7. With the data lock held.
+            with contextlib.ExitStack() as held:
+                try:
+                    held.enter_context(_data_lock())
+                except TimeoutError as error:
+                    raise RestoreRefused("busy") from error
+                # The settings file is checked again under the lock, before any row changes.
+                local = Settings.load()
+                if local._unread is not None:
+                    raise RestoreRefused("settings")
+                _replace_rows(temp)
+                # The settings writers do not take the data lock, so the kept values are read once more right after
+                # the rows are replaced: a key saved while the rows were copied stays. A file that cannot be read
+                # then (unreadable, or moved to `.bad` as unparseable, or gone) gives defaults, so the values read
+                # under the lock before the rows changed are used instead.
+                latest = Settings.load()
+                read = latest._unread is None and latest.path.exists()
+                left = _restore_settings(latest if read else local, zip_settings)
+                left += _restore_repertoire(pgn)
+        finally:
+            # A temp file that cannot be deleted now (an antivirus holding it) never hides the result: the reset's
+            # sweep deletes it later.
+            with contextlib.suppress(OSError):
+                _remove(temp)
+            release(temp)
+    return RestoreLeft(left)
+
+
+def _check_restored(temp: Path, newest: int) -> None:
+    """Refuse a database made by a newer version (`newer`) or one that cannot be opened or is not intact (`damaged`);
+    an older schema is migrated in place."""
+    try:
+        with contextlib.closing(sqlite3.connect(temp)) as plain:
+            version = plain.execute("PRAGMA user_version").fetchone()[0]
+        if version > newest:
+            raise RestoreRefused("newer")
+        with contextlib.closing(db.connect(temp)) as conn:
+            result = conn.execute("PRAGMA integrity_check").fetchall()
+    except sqlite3.DatabaseError as error:
+        raise RestoreRefused("damaged") from error
+    if result != [("ok",)]:
+        raise RestoreRefused("damaged")
+
+
+def _replace_rows(temp: Path) -> None:
+    """Replace every row of the live database except `KEPT_TABLES` with the rows of the checked copy at `temp`; the
+    copy's queued or running jobs are left out. One `BEGIN IMMEDIATE` transaction, which also checks that no job is
+    queued or running."""
+    with contextlib.closing(db.connect()) as conn:
+        # ATTACH runs outside a transaction.
+        conn.execute("ATTACH DATABASE ? AS restored", (str(temp),))
+        try:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as error:
+                # A job holding the write lock past the busy timeout is a running job: refused, not a crash.
+                if "locked" not in str(error) and "busy" not in str(error):
+                    raise
+                raise RestoreRefused("jobs") from error
+            try:
+                # Self-references and the order of the inserts are checked at the commit.
+                conn.execute("PRAGMA defer_foreign_keys = ON")
+                placeholders = ", ".join("?" for _ in ACTIVE_JOB_STATES)
+                active = conn.execute(f"SELECT COUNT(*) FROM main.jobs WHERE state IN ({placeholders})",
+                                      ACTIVE_JOB_STATES).fetchone()[0]
+                if active:
+                    raise RestoreRefused("jobs")
+                tables = [name for name in _tables_children_first(conn) if name not in KEPT_TABLES]
+                for name in tables:
+                    conn.execute(f'DELETE FROM main."{name}"')
+                restored = {row[0] for row in conn.execute(
+                    "SELECT name FROM restored.sqlite_master WHERE type = 'table'")}
+                for name in reversed(tables):
+                    if name not in restored:
+                        continue
+                    columns = ", ".join(f'"{row[1]}"' for row in conn.execute(f'PRAGMA main.table_info("{name}")'))
+                    query = f'INSERT INTO main."{name}" ({columns}) SELECT {columns} FROM restored."{name}"'
+                    if name == "jobs":
+                        conn.execute(f"{query} WHERE state NOT IN ({placeholders})", ACTIVE_JOB_STATES)
+                    else:
+                        conn.execute(query)
+                conn.commit()
+            except BaseException as error:
+                conn.rollback()
+                if isinstance(error, sqlite3.IntegrityError):
+                    # The copy's rows break a key: checked at the commit, as the foreign keys are deferred.
+                    raise RestoreRefused("damaged") from error
+                raise
+        finally:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("DETACH DATABASE restored")
+
+
+def _restore_settings(local: Settings, data: dict) -> list[str]:
+    """Write the zip's settings, with the local value of every secret and of `LOCAL_SETTINGS`. A failure is reported
+    as the file left, never raised: the rows are already replaced."""
+    restored = Settings.from_data(data)
+    kept = [key for key, field in restored.fields.items() if field.type == "secret" or key in LOCAL_SETTINGS]
+    for key in kept:
+        restored._values.pop(key, None)
+        restored._invalid.pop(key, None)
+        if key in local._values:
+            restored._values[key] = local._values[key]
+        elif key in local._invalid:
+            restored._invalid[key] = local._invalid[key]
+    try:
+        restored.save()
+    except (OSError, SettingsError):
+        return [SETTINGS_ENTRY]
+    return []
+
+
+def _restore_repertoire(pgn: dict[str, bytes]) -> list[str]:
+    """Write each colour's file the zip holds, atomically, and remove the others. A failure is reported as the file
+    left, never raised."""
+    left = []
+    for color in repertoire.COLORS:
+        target = repertoire.path(color)
+        try:
+            if color in pgn:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+                try:
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(pgn[color])
+                    os.replace(tmp, target)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp)
+                    raise
+            else:
+                with contextlib.suppress(FileNotFoundError):
+                    target.unlink()
+        except OSError:
+            left.append(_REPERTOIRE_ENTRIES[color])
+    return left

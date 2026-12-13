@@ -12,6 +12,7 @@ from datetime import date
 import logging
 import os
 import secrets
+import shutil
 import sqlite3
 import threading
 import weakref
@@ -56,6 +57,9 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost")
 AUTOSTART_KEY = backup.AUTOSTART_KEY
 # The form field of a repertoire upload.
 REPERTOIRE_FIELD = "file"
+# The form field of a backup zip to restore (plan 077), and the chunk size its copy is written in.
+RESTORE_FIELD = "file"
+UPLOAD_CHUNK = 1024 * 1024
 
 # The navigation: (key, path); its text is the catalogue key `nav.<key>`.
 # Pages of later plans show the empty state until then.
@@ -725,6 +729,59 @@ def create_app(
             return reset_page(request, "left", left=left.files, autostart_left=left.autostart)
         return RedirectResponse("/", status_code=303)
 
+    def restore_page(request: Request, error: str | None = None, status_code: int = 200,
+                     left: list[str] | None = None, limit_mb: int | None = None,
+                     detail: str | None = None) -> HTMLResponse:
+        """The restore page (plan 077); `error` is `file` (no file chosen), `confirm` (box not ticked), `too_large`
+        (over `limit_mb`), a `RestoreRefused` reason (`not_backup`, `newer`, `damaged`, `settings`, `jobs`, `busy`),
+        `failed` (the restore failed on a file or database error, `detail`), `left` (the rows are restored, the
+        files in `left` could not be written) or `backup_busy` (a backup download waited too long for the lock)."""
+        response = page(request, "settings_restore.html", "settings",
+                        restore={"error": error, "left": left or [], "limit_mb": limit_mb, "detail": detail})
+        response.status_code = status_code
+        return response
+
+    def copy_upload(upload: Any, target: Path) -> None:
+        """Copy the spooled upload to `target` in chunks."""
+        upload.file.seek(0)
+        with open(target, "wb") as out:
+            shutil.copyfileobj(upload.file, out, UPLOAD_CHUNK)
+
+    # Registered before POST /settings/{group}, which would answer 404 for the unknown group "restore".
+    @app.get("/settings/restore", response_class=HTMLResponse)
+    def settings_restore(request: Request) -> HTMLResponse:
+        return restore_page(request)
+
+    @app.post("/settings/restore")
+    async def settings_restore_confirm(request: Request) -> Response:
+        form = await request.form()
+        upload = form.get(RESTORE_FIELD)
+        if upload is None or isinstance(upload, str) or not upload.filename or upload.size == 0:
+            return restore_page(request, "file", 400)
+        if not form.get("confirm"):
+            return restore_page(request, "confirm", 400)
+        limit_mb = int(Settings.load().get("app.restore_max_mb"))
+        if upload.size is not None and upload.size > limit_mb * 1024 * 1024:
+            return restore_page(request, "too_large", 400, limit_mb=limit_mb)
+        target = backup.claim_upload()
+        try:
+            # Copying the upload and replacing the rows may take a while, or wait on a job's write lock: off the
+            # event loop.
+            await run_in_threadpool(copy_upload, upload, target)
+            left = await run_in_threadpool(backup.restore, target)
+        except backup.RestoreRefused as refused:
+            if refused.reason in ("jobs", "busy"):
+                return restore_page(request, refused.reason, 409)
+            return restore_page(request, refused.reason, 400, limit_mb=limit_mb)
+        except (OSError, sqlite3.Error) as error:
+            logger.exception("the backup could not be restored")
+            return restore_page(request, "failed", 400, detail=str(error))
+        finally:
+            backup.release(target)
+        if left:
+            return restore_page(request, "left", left=left.files)
+        return RedirectResponse("/", status_code=303)
+
     # The update controls of Settings › App (plan 073); registered before POST /settings/{group} too.
     def app_section(request: Request, error: str | None = None, poll: bool = False) -> Response:
         """The App section after an update action; `error` is the catalogue key of a refusal; `poll`:
@@ -929,9 +986,12 @@ def create_app(
             # meanwhile releases the file, so the next download or a reset deletes it.
             await run_in_threadpool(backup.write_backup, target)
         except TimeoutError:
-            # A reset or another backup held the data lock past `app.data_lock_seconds`: the reset page shows
-            # why, beside its backup button.
+            # A reset, a restore or another backup held the data lock past `app.data_lock_seconds`: the page the
+            # backup button was on (the restore page sends `back=restore`, else the reset page) shows why.
             backup.release(target)
+            form = await request.form()
+            if form.get("back") == "restore":
+                return restore_page(request, "backup_busy", 409)
             return reset_page(request, "backup_busy", 409)
         except BaseException:
             backup.release(target)

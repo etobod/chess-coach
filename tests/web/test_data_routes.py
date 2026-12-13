@@ -624,3 +624,363 @@ def test_reset_and_backup_busy_when_data_lock_held_too_long(data_dir, other_proc
     assert _alerts(download.text) == [("/data/backup", busy)]
     assert _count("profiles") == 1 and _count("games") == 1
     assert Settings.load().get("profiles.current") == "lichess:alice"
+
+
+# ------------------------------------------------------------ plan 077: the restore page and its route
+
+RESTORE_REPLACED_KEYS = ("accounts", "games", "notes", "drills", "settings", "repertoire")
+RESTORE_KEPT_KEYS = ("api_key", "engine", "autostart", "port", "update_repo", "ai_spend")
+RESTORE_KEY = "sk-ant-test-Restore0123456789"
+
+
+class _Forms(HTMLParser):
+    """Each form by its action: its attributes and the tags inside it."""
+
+    def __init__(self):
+        super().__init__()
+        self.forms = {}
+        self.current = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = {k: (v if v is not None else "") for k, v in attrs}
+        if tag == "form":
+            self.current = attrs.get("action")
+            self.forms[self.current] = {"attrs": attrs, "tags": []}
+        elif self.current is not None:
+            self.forms[self.current]["tags"].append((tag, attrs))
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.current = None
+
+
+def _forms(html):
+    parser = _Forms()
+    parser.feed(html)
+    parser.close()
+    return parser.forms
+
+
+def _backup_bytes(tmp_path, name="chess-coach-backup.zip"):
+    target = tmp_path / name
+    backup.write_backup(target)
+    return target.read_bytes()
+
+
+def _zip_bytes(entries):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def _with_entries(content, **changes):
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    entries.update({name.replace("__", "."): value for name, value in changes.items()})
+    return _zip_bytes(entries)
+
+
+def _restore(client, token, content=None, confirm=True, headers=None):
+    data = {"csrf_token": token, **({"confirm": "true"} if confirm else {})}
+    files = {"file": ("chess-coach-backup.zip", content, "application/zip")} if content is not None else None
+    return client.post("/settings/restore", data=data, files=files, follow_redirects=False,
+                       headers={"X-CSRF-Token": token, **(headers or {})})
+
+
+def _restore_client(data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return TestClient(create_app(data_dir), base_url=BASE_URL, raise_server_exceptions=False)
+
+
+def _restore_setup(data_dir, tmp_path):
+    """A backup holding lichess:alice; the data folder then gains chesscom:bob as the current account."""
+    _account("lichess", "alice")
+    content = _backup_bytes(tmp_path)
+    _account("chesscom", "bob")
+    return content
+
+
+def _unchanged():
+    assert _count("profiles") == 2 and _count("games") == 2
+    assert Settings.load().get("profiles.current") == "chesscom:bob"
+
+
+def _restored():
+    conn = db.connect()
+    try:
+        assert conn.execute("SELECT source, username FROM profiles").fetchall() == [("lichess", "alice")]
+    finally:
+        conn.close()
+    assert Settings.load().get("profiles.current") == "lichess:alice"
+
+
+# ------------------------------------------------------------ plan 077 AC-13
+
+
+def test_restore_page(data_dir):
+    _account("lichess", "alice")
+    client = _client(data_dir)
+
+    page = client.get("/settings/restore")
+
+    assert page.status_code == 200
+    parsed = _parse(page.text)
+    text = " ".join("".join(parsed.text).split())
+    for key in RESTORE_REPLACED_KEYS:
+        assert t(f"settings.restore.replaced.{key}") in text, key
+    for key in RESTORE_KEPT_KEYS:
+        assert t(f"settings.restore.kept.{key}") in text, key
+    forms = _forms(page.text)
+    assert forms["/data/backup"]["attrs"].get("method", "").lower() == "post"
+    restore = forms["/settings/restore"]
+    assert restore["attrs"].get("method", "").lower() == "post"
+    assert restore["attrs"].get("enctype") == "multipart/form-data"
+    assert not any(name.startswith("hx-") for name in restore["attrs"])
+    tags = restore["tags"]
+    assert len([1 for tag, attrs in tags if tag == "input" and attrs.get("name") == "csrf_token"
+                and attrs.get("value")]) == 1
+    files = [attrs for tag, attrs in tags if tag == "input" and attrs.get("name") == "file"]
+    assert len(files) == 1 and files[0].get("type") == "file"
+    assert ".zip" in files[0].get("accept", "").split(",")
+    confirms = [attrs for tag, attrs in tags if tag == "input" and attrs.get("name") == "confirm"]
+    assert len(confirms) == 1 and confirms[0].get("type") == "checkbox" and "required" in confirms[0]
+    assert any(tag == "button" and "button--danger" in attrs.get("class", "").split()
+               and attrs.get("type", "submit") == "submit" for tag, attrs in tags)
+
+
+# ------------------------------------------------------------ plan 077 AC-14
+
+
+def test_restore_without_file_or_confirm(data_dir, tmp_path):
+    content = _restore_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+
+    for case, response in (("no file", _restore(client, token)),
+                           ("empty file", _restore(client, token, b"")),
+                           ("no confirm", _restore(client, token, content, confirm=False))):
+        assert response.status_code == 400, case
+        assert [form for form, _ in _alerts(response.text)] == ["/settings/restore"], case
+        _unchanged()
+
+
+def test_restore_upload_too_large(data_dir, tmp_path):
+    _restore_setup(data_dir, tmp_path)
+    settings = Settings.load()
+    settings.set("app.restore_max_mb", 1)
+    settings.save()
+    client = _restore_client(data_dir)
+    token = _token(client)
+
+    response = _restore(client, token, b"x" * (1024 * 1024 + 1))
+
+    assert response.status_code == 400
+    assert _alerts(response.text) == [("/settings/restore", t("settings.restore.too_large.error", limit=1))]
+    _unchanged()
+    assert list(data_dir.glob("upload-*")) == []
+
+
+def _newest():
+    return max(number for number, _ in db.migrations())
+
+
+def _refused_upload(reason, content):
+    if reason == "not_backup":
+        return b"this file is not a zip archive"
+    if reason == "newer":
+        manifest = json.loads(zipfile.ZipFile(io.BytesIO(content)).read("manifest.json"))
+        return _with_entries(content, manifest__json=json.dumps({**manifest, "schema_version": _newest() + 1}))
+    if reason == "damaged":
+        return _with_entries(content, coach__sqlite3=b"not a database file " * 300)
+    return content
+
+
+@pytest.mark.parametrize("reason", ["not_backup", "newer", "damaged", "settings"])
+def test_restore_refused_backup(data_dir, tmp_path, reason):
+    content = _restore_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    if reason == "settings":
+        # A folder in place of the local settings file: it cannot be read.
+        before = Settings.load().as_dict()
+        (data_dir / "settings.json").unlink()
+        (data_dir / "settings.json").mkdir()
+
+    response = _restore(client, token, _refused_upload(reason, content))
+
+    assert response.status_code == 400
+    assert _alerts(response.text) == [("/settings/restore", t(f"settings.restore.{reason}.error"))]
+    assert _count("profiles") == 2 and _count("games") == 2
+    if reason == "settings":
+        assert (data_dir / "settings.json").is_dir()
+    else:
+        _unchanged()
+    assert list(data_dir.glob("upload-*")) == [] and list(data_dir.glob("restore-*")) == []
+
+
+@pytest.mark.parametrize("job_state", ["queued", "running"])
+def test_restore_refused_with_job(data_dir, tmp_path, job_state):
+    content = _restore_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    _queue_job(job_state)
+
+    response = _restore(client, token, content)
+
+    assert response.status_code == 409
+    assert _has_error(response.text, link="/jobs")
+    _unchanged()
+
+
+def test_restore_and_its_backup_busy_when_data_lock_held_too_long(data_dir, tmp_path, other_process_lock):
+    content = _restore_setup(data_dir, tmp_path)
+    settings = Settings.load()
+    settings.set("app.data_lock_seconds", 1)
+    settings.save()
+    client = _restore_client(data_dir)
+    token = _token(client)
+    busy = t("settings.restore.busy.error")
+    other_process_lock(data_dir)
+
+    restore = _restore(client, token, content)
+    download = _post(client, "/data/backup", token, {"back": "restore"})
+
+    assert restore.status_code == 409
+    assert _alerts(restore.text) == [("/settings/restore", busy)]
+    assert download.status_code == 409
+    assert _alerts(download.text) == [("/data/backup", busy)]
+    # The restore page, not the reset page.
+    assert "/settings/restore" in _forms(download.text) and "/settings/reset" not in _forms(download.text)
+    _unchanged()
+
+
+def test_restore_confirmed(data_dir, tmp_path):
+    content = _restore_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+
+    response = _restore(client, token, content)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+    _restored()
+    assert list(data_dir.glob("upload-*")) == [] and list(data_dir.glob("restore-*")) == []
+
+
+# ------------------------------------------------------------ plan 077 AC-15
+
+
+def test_restore_into_fresh_folder_opens_dashboard(data_dir, tmp_path):
+    _account("lichess", "alice")
+    settings = Settings.load()
+    settings.set("app.first_run_done", True)
+    settings.set("import.contact", "restored@example.com")
+    settings.save()
+    content = _backup_bytes(tmp_path)
+    backup.reset_all()
+    settings = Settings.load()
+    settings.set("ai.api_key", RESTORE_KEY)
+    settings.save()
+    client = _restore_client(data_dir)
+    token = _token(client)
+    assert client.get("/", follow_redirects=False).headers.get("location", "").endswith("/welcome")
+
+    response = _restore(client, token, content)
+
+    assert response.status_code == 303
+    home = client.get("/", follow_redirects=False)
+    assert home.status_code == 200
+    page = client.get("/settings")
+    assert page.status_code == 200
+    tags = _parse(page.text).tags
+    assert [attrs.get("value") for tag, attrs in tags
+            if tag == "input" and attrs.get("name") == "import.contact"] == ["restored@example.com"]
+    assert any("field__state--set" in attrs.get("class", "").split() for tag, attrs in tags)
+    assert RESTORE_KEY not in page.text
+    assert Settings.load().get("ai.api_key") == RESTORE_KEY
+
+
+# ------------------------------------------------------------ plan 077 AC-16
+
+
+def test_restore_needs_token_and_local_host(data_dir, tmp_path):
+    content = _restore_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    files = {"file": ("chess-coach-backup.zip", content, "application/zip")}
+
+    refused = client.post("/settings/restore", data={"confirm": "true"}, files=files, follow_redirects=False)
+    foreign = _restore(client, token, content, headers={"Host": "evil.example"})
+
+    assert refused.status_code == 403
+    assert foreign.status_code == 403
+    _unchanged()
+
+
+# ------------------------------------------------------------ plan 077 AC-18
+
+
+def test_restore_reports_files_it_could_not_write(data_dir, tmp_path, monkeypatch):
+    import os
+
+    content = _restore_setup(data_dir, tmp_path)
+    client = _restore_client(data_dir)
+    token = _token(client)
+    real_replace = os.replace
+
+    def replace(source, target, *args, **kwargs):
+        if Path(target).name == "settings.json":
+            raise PermissionError(13, "The file is in use", str(target))
+        return real_replace(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    response = _restore(client, token, content)
+
+    monkeypatch.setattr(os, "replace", real_replace)
+    assert response.status_code == 200
+    alerts = _alerts(response.text)
+    assert len(alerts) == 1 and alerts[0][0] == "/settings/restore" and "settings.json" in alerts[0][1]
+    conn = db.connect()
+    try:
+        assert conn.execute("SELECT source, username FROM profiles").fetchall() == [("lichess", "alice")]
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------ plan 077 AC-19
+
+
+def test_restore_page_and_errors_in_polish(data_dir, tmp_path):
+    content = _restore_setup(data_dir, tmp_path)
+    settings = Settings.load()
+    settings.set("ui.language", "pl")
+    settings.save()
+    client = _restore_client(data_dir)
+    token = _token(client)
+    keys = ["settings.restore.title", "settings.restore.submit", "settings.restore.confirm.label",
+            *(f"settings.restore.replaced.{key}" for key in RESTORE_REPLACED_KEYS),
+            *(f"settings.restore.kept.{key}" for key in RESTORE_KEPT_KEYS)]
+    for key in keys:
+        assert t(key, "pl") != t(key, "en"), key
+
+    page = client.get("/settings/restore")
+
+    text = " ".join("".join(_parse(page.text).text).split())
+    for key in keys:
+        assert t(key, "pl") in text, key
+
+    for reason, response, status in (
+            ("confirm", _restore(client, token, content, confirm=False), 400),
+            ("not_backup", _restore(client, token, b"this file is not a zip archive"), 400),
+            ("damaged", _restore(client, token, _refused_upload("damaged", content)), 400)):
+        assert response.status_code == status, reason
+        assert t(f"settings.restore.{reason}.error", "pl") != t(f"settings.restore.{reason}.error", "en")
+        assert _alerts(response.text) == [("/settings/restore", t(f"settings.restore.{reason}.error", "pl"))]
+    _queue_job()
+    jobs = _restore(client, token, content)
+    assert jobs.status_code == 409
+    assert t("settings.restore.jobs.error", "pl") in " ".join(_parse(jobs.text).text)
+    _unchanged()
