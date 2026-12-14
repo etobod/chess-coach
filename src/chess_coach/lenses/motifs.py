@@ -3,6 +3,7 @@
 The only module that imports `chess_detect` (pinned in pyproject.toml): its tactic
 detectors judge one move on one board. A detector that fails is logged and skipped,
 so a fault in the package never stops the analysis or the `lenses` job.
+`hangingPiece` is kept only when the capture wins material after the whole exchange (SEE > 0).
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ from chess_detect.detectors import (
     SkewerDetector,
     TrappedPieceDetector,
 )
+
+from chess_coach import see
 
 if TYPE_CHECKING:
     from chess_coach.lenses.facts import PlyFacts
@@ -78,6 +81,8 @@ def detect(board: chess.Board, move: chess.Move) -> list[str]:
             theme = _THEMES.get(detector.key)
             if theme:
                 found.add(theme)
+    if "hangingPiece" in found and see.see(board, move) <= 0:
+        found.discard("hangingPiece")
     return [key for key in MOTIFS if key in found]
 
 

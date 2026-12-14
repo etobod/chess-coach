@@ -1831,3 +1831,23 @@ def test_update_settings_invalid_value_field_error(data_dir):
     stored = Settings.load()
     assert (stored.get("app.update_repo"), stored.get("app.update_check_hours"),
             stored.get("app.doctor_engine_seconds")) == ("etobod/chess-coach", 24, 10)
+
+
+def test_tension_see_toggle_queues_lenses(data_dir):
+    """Plan 083 AC-03: the `thresholds.tension_see` toggle is on the page, on by default; turning it off queues one `lenses` job."""
+    _add_profile("chesscom", "alice")
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+    assert page.status_code == 200
+    elements = _tree(page.text)
+    control = elements[_control(elements, "thresholds.tension_see")]
+    assert control["attrs"].get("type") == "checkbox"
+    assert "checked" in control["attrs"]
+    assert _lenses_jobs() == []
+
+    saved = _save_toggle(client, page.text, "thresholds.tension_see", False)
+
+    assert saved.status_code in (200, 303), saved.status_code
+    assert Settings.load().get("thresholds.tension_see") is False
+    queued = _lenses_jobs()
+    assert [(params, state) for _id, params, state in queued] == [({}, "queued")]

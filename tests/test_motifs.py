@@ -103,3 +103,45 @@ def test_package_not_copied_and_imported_once():
         if re.search(r"^\s*(?:from|import)\s+chess_detect\b", path.read_text(encoding="utf-8"), re.M)
     )
     assert importing == ["chess_coach/lenses/motifs.py"], importing
+
+
+# ------------------------------------------------------------------ plan 083 AC-07: hanging piece by SEE
+
+# The queen takes the e5 knight, which chess-detect calls hanging (the d4 pawn could take it), but the
+# d6 pawn takes the queen back: 3 - 9 + 1, the exchange loses material.
+LOSING_HANGING = ("4k3/8/3p4/4n3/3P4/8/8/4QK2 w - - 0 1", "e1e5")
+# The rook takes an undefended knight: the exchange wins it.
+WINNING_HANGING = ("4k3/8/8/R3n3/8/8/8/4K3 w - - 0 1", "a5e5")
+
+
+def _raw_hanging(fen, uci):
+    from chess_detect.context import MoveContext
+    from chess_detect.detectors import HangingCaptureDetector
+
+    return bool(HangingCaptureDetector().detect(MoveContext(chess.Board(fen), chess.Move.from_uci(uci))))
+
+
+@pytest.mark.parametrize("see_on", [True, False])
+def test_hanging_piece_needs_winning_exchange(data_dir, see_on):
+    from chess_coach.settings import Settings
+
+    settings = Settings.load()
+    settings.set("thresholds.tension_see", see_on)
+    settings.save()
+
+    # chess-detect tags both captures as hanging.
+    assert _raw_hanging(*LOSING_HANGING) and _raw_hanging(*WINNING_HANGING)
+    assert "hangingPiece" in _detect(*WINNING_HANGING)
+    found = _detect(*LOSING_HANGING)
+    assert "hangingPiece" not in found, found
+    assert _in_order(found), found
+
+
+def test_hanging_piece_rule_keeps_other_motifs(monkeypatch):
+    from chess_coach import see
+
+    found = _detect(*LOSING_HANGING)
+    # With an exchange that wins, the same move keeps every motif and gains only the hanging piece.
+    monkeypatch.setattr(see, "see", lambda board, move: 1)
+    winning = _detect(*LOSING_HANGING)
+    assert winning == sorted(set(found) | {"hangingPiece"}, key=THEMES.index), (found, winning)

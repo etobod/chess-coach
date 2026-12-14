@@ -402,6 +402,7 @@
   "settings.thresholds.lost_position_win_pct": "Pozycja przegrana poniżej win%",
   "settings.thresholds.mistake_pp": "Błąd: spadek win% (punkty)",
   "settings.thresholds.opening_move_number": "Debiut kończy się na ruchu",
+  "settings.thresholds.tension_see": "Napięcie liczy tylko bicia, które nie tracą materiału (SEE)",
   "settings.thresholds.wasted_win_eval": "Zmarnowana wygrana: ocena powyżej (piony)",
   "settings.ui.board_theme": "Kolory planszy",
   "settings.ui.coordinates": "Współrzędne",

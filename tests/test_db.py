@@ -437,3 +437,40 @@ def test_0016_annotations(tmp_path, data_dir):
             (2, 1, "circle", "e4", "e4", "primary")]
     finally:
         upgraded.close()
+
+
+def _database_at_0017(tmp_path, name, analysed, queued_lenses):
+    """A database at 0017 with one game (analysed or not) and, if asked, a queued `lenses` job."""
+    path = tmp_path / f"{name}.sqlite3"
+    old = db.connect(path, migrations_dir=_migrations_until(tmp_path, 17))
+    try:
+        assert old.execute("PRAGMA user_version").fetchone()[0] == 17
+        old.execute("INSERT INTO profiles (id, source, username) VALUES (1, 'lichess', 'alice')")
+        old.execute(
+            "INSERT INTO games (profile_id, source_game_id, played_at, color, result, pgn, analyzed_at)"
+            " VALUES (1, 'g1', '2026-11-01T00:00:00Z', 'white', 'win', '', ?)",
+            ("2026-12-01T00:00:00Z" if analysed else None,))
+        old.execute("DELETE FROM jobs")
+        if queued_lenses:
+            old.execute("INSERT INTO jobs (kind, params_json, state) VALUES ('lenses', '{}', 'queued')")
+        old.commit()
+    finally:
+        old.close()
+    return path
+
+
+@pytest.mark.parametrize("name, analysed, queued_lenses, expected", [
+    ("analysed", True, False, [("queued", "{}")]),
+    ("unanalysed", False, False, []),
+    ("already_queued", True, True, [("queued", "{}")]),
+])
+def test_0018_see_tension_job(tmp_path, data_dir, name, analysed, queued_lenses, expected):
+    """Plan 083 AC-06: the migration to 0018 queues one `lenses` job for analysed games, never a second."""
+    path = _database_at_0017(tmp_path, name, analysed, queued_lenses)
+
+    upgraded = db.connect(path, migrations_dir=_migrations_until(tmp_path, 18))
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 18
+        assert [tuple(row) for row in _lenses_jobs(upgraded)] == expected
+    finally:
+        upgraded.close()

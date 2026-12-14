@@ -593,3 +593,67 @@ def test_rerun_adds_motifs_only(conn):
     for (*_, old), (*_, new) in zip(before, after):
         assert {key: value for key, value in new.items() if key != "motifs"} == old
         assert sorted(new["motifs"]) == ["allowed", "missed"]
+
+
+# ------------------------------------------- plan 083 AC-04, AC-05: tension by the SEE rule
+
+from chess_coach.lenses import tactics as _tactics
+
+# White's only capture, Qxd5, loses the queen to exd5; neither side has a check or another capture.
+LOSING_CAPTURE_ONLY = "7k/6pp/4p3/3p4/8/8/8/K2Q4 w - - 0 30"
+# White's pawn can take the undefended d5 knight.
+WINNING_CAPTURE = "4k3/8/8/3n4/4P3/8/8/4K3 w - - 0 30"
+# Nothing to capture or check for either side.
+NO_TENSION = "4k3/8/8/8/8/8/8/1K3N2 w - - 0 30"
+
+# (ply, FEN, move, quality, stored tension): plies 59 and 61 are fast blunders.
+TENSION_MOVES = [
+    (59, LOSING_CAPTURE_ONLY, "a1b1", "blunder", 1),
+    (61, WINNING_CAPTURE, "e1d1", "blunder", 1),
+    (63, LOSING_CAPTURE_ONLY, "a1b1", "mistake", 1),
+    (65, NO_TENSION, "b1c1", "blunder", 0),
+]
+
+
+def _tension_game(conn):
+    moves = [_move(ply, "white", fen, uci, 60.0, 35.0 if quality == "blunder" else 25.0, quality, 4.0, tension)
+             for ply, fen, uci, quality, tension in TENSION_MOVES]
+    return _insert_game(conn, moves, source_game_id="tension083")
+
+
+def _tension_settings(see_on):
+    settings = _Settings()
+    settings.set("thresholds.tension_see", see_on)
+    return settings
+
+
+def _tension_by_ply(conn, game_id, settings):
+    return {ply.ply: ply.tension for ply in _facts.build_facts(conn, game_id, settings, "test-engine").plies}
+
+
+def _stored_tension(conn, game_id):
+    return conn.execute("SELECT ply, tension FROM moves WHERE game_id = ? ORDER BY ply", (game_id,)).fetchall()
+
+
+def test_build_facts_tension_see(conn):
+    game_id = _tension_game(conn)
+    stored = [(ply, tension) for ply, _, _, _, tension in TENSION_MOVES]
+
+    assert _tension_by_ply(conn, game_id, _tension_settings(True))[59] is False
+    assert _tension_by_ply(conn, game_id, _tension_settings(True))[61] is True
+    assert _tension_by_ply(conn, game_id, _tension_settings(True))[65] is False
+    assert _tension_by_ply(conn, game_id, _tension_settings(False)) == {59: True, 61: True, 63: True, 65: False}
+    # The database keeps the stored values.
+    assert [tuple(row) for row in _stored_tension(conn, game_id)] == stored
+
+
+def test_hasty_move_tension_see(conn):
+    game_id = _tension_game(conn)
+
+    def hasty_plies(see_on):
+        settings = _tension_settings(see_on)
+        facts = _facts.build_facts(conn, game_id, settings, "test-engine")
+        return sorted(c.ply for c in _tactics.analyze(facts, settings) if c.category == "hasty_move")
+
+    assert hasty_plies(True) == [61]
+    assert hasty_plies(False) == [59, 61]

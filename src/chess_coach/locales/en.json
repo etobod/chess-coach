@@ -402,6 +402,7 @@
   "settings.thresholds.lost_position_win_pct": "Lost position below win%",
   "settings.thresholds.mistake_pp": "Mistake: win% drop (points)",
   "settings.thresholds.opening_move_number": "Opening ends at move",
+  "settings.thresholds.tension_see": "Tension counts only captures that do not lose material (SEE)",
   "settings.thresholds.wasted_win_eval": "Wasted win: eval above (pawns)",
   "settings.ui.board_theme": "Board colours",
   "settings.ui.coordinates": "Coordinates",

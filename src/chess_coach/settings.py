@@ -176,6 +176,15 @@ FIELDS: list[Field] = [
         group="thresholds",
         label="settings.thresholds.endgame_no_queens",
     ),
+    # Tension (for 'Rushed move' and the report) counts only captures that do not lose
+    # material in the exchange (SEE >= 0); off: any capture counts, as stored at import.
+    Field(
+        key="thresholds.tension_see",
+        type="bool",
+        default=True,
+        group="thresholds",
+        label="settings.thresholds.tension_see",
+    ),
     # The lowest move quality of the player's that gets a mistake category.
     Field(key="lenses.min_quality", type="choice", default="mistake", group="lenses",
           label="settings.lenses.min_quality", choices=("inaccuracy", "mistake", "blunder")),

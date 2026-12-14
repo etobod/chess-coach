@@ -619,3 +619,24 @@ def test_restore_max_mb_field():
     for bad in (0, 4097):
         with pytest.raises(SettingsError):
             settings.set("app.restore_max_mb", bad)
+
+
+def test_tension_see_field(data_dir):
+    """Plan 083 AC-03: `thresholds.tension_see` is a bool of the thresholds group, on by default, labelled in en and pl."""
+    from pathlib import Path
+
+    import chess_coach
+
+    settings = _load()
+    field = settings.field("thresholds.tension_see")
+
+    assert (field.type, field.default, field.group, field.label) == (
+        "bool", True, "thresholds", "settings.thresholds.tension_see")
+    assert _values(settings)["thresholds.tension_see"] is True
+    settings.set("thresholds.tension_see", False)
+    settings.save()
+    assert _values(_load())["thresholds.tension_see"] is False
+    locales = Path(chess_coach.__file__).parent / "locales"
+    for language in ("en", "pl"):
+        catalogue = json.loads((locales / f"{language}.json").read_text(encoding="utf-8"))
+        assert catalogue.get("settings.thresholds.tension_see"), language

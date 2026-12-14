@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import chess
 import pytest
 
 from chess_coach import pgn
@@ -109,6 +110,24 @@ def test_tension():
     ).plies
     # Black is in check from the rook and has only king moves.
     assert check[0].tension is True
+
+
+# Plan 083 AC-02. White's queen can take the d5 pawn, which the e6 pawn defends; no other
+# capture or check exists for either side.
+LOSING_CAPTURE_ONLY = "7k/6pp/4p3/3p4/8/8/8/K2Q4 w - - 0 30"
+# White has the check Ra8+ and no capture.
+CHECK_AVAILABLE = "4k3/8/8/8/8/8/8/R3K3 w - - 0 30"
+# Black to move is in check from the e1 rook.
+IN_CHECK = "4k3/8/8/8/8/8/8/4R1K1 b - - 0 30"
+
+
+def test_tension_see_based():
+    assert pgn.has_tension(chess.Board(LOSING_CAPTURE_ONLY), see_based=True) is False
+    assert pgn.has_tension(chess.Board(LOSING_CAPTURE_ONLY), see_based=False) is True
+    assert pgn.has_tension(chess.Board(LOSING_CAPTURE_ONLY)) is True
+    for fen in (CHECK_AVAILABLE, IN_CHECK):
+        for see_based in (True, False):
+            assert pgn.has_tension(chess.Board(fen), see_based=see_based) is True, (fen, see_based)
 
 
 def test_fen_and_moves():

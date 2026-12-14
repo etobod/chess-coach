@@ -15,12 +15,11 @@ from typing import Any
 
 import chess
 
+from chess_coach import pgn
 from chess_coach.engine import tablebase
 from chess_coach.engine.evaluate import fen_key
+from chess_coach.see import PIECE_VALUES
 from chess_coach.settings import Settings
-
-# Piece values in pawns, for the endgame definition and material counts.
-PIECE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9, chess.KING: 0}
 
 MOVE_COLUMNS = (
     "ply", "color", "san", "uci", "fen_before", "clock_after", "time_spent", "tension",
@@ -173,11 +172,16 @@ def build_facts(conn: sqlite3.Connection, game_id: int, settings: Settings, engi
     facts = GameFacts(game_id, row[0], row[1] or "white", row[2], row[3], row[4], row[5], row[6], row[7], row[8],
                       row[9])
     previous: str | None = None
+    tension_see = bool(settings.get("thresholds.tension_see"))
     for values in conn.execute(
         f"SELECT {', '.join(MOVE_COLUMNS)} FROM moves WHERE game_id = ? ORDER BY ply", (game_id,)
     ).fetchall():
         data: dict[str, Any] = dict(zip(MOVE_COLUMNS, values))
         data["tension"] = None if data["tension"] is None else bool(data["tension"])
+        # The SEE rule only removes positions from the stored rule, and only blunders read
+        # tension, so a stored 0 stays and only a blunder's stored 1 is checked again.
+        if tension_see and data["tension"] and data["quality"] == "blunder":
+            data["tension"] = pgn.has_tension(chess.Board(data["fen_before"]), see_based=True)
         ply = PlyFacts(**data, player_color=facts.color)
         before = ply.board_before()
         after = ply.board_after()

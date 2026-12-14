@@ -1,7 +1,8 @@
 """Tactics lens: hasty move, missed opponent threat and missed own chance.
 
 Each looks at one move of the player that is at least `lenses.min_quality`:
-- hasty move: a blunder played under `thresholds.fast_move_seconds` with tension;
+- hasty move: a blunder played under `thresholds.fast_move_seconds` with tension, by the
+  rule `thresholds.tension_see` sets (only captures with SEE >= 0, or any capture);
 - missed opponent threat: the opponent's best reply wins material or mates;
 - missed own chance: the move gives back part of what the opponent's previous move gave.
 """

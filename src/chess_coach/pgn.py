@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 import chess
 import chess.pgn
 
+from chess_coach import see
+
 WHITE = "white"
 BLACK = "black"
 _TIME_CONTROL = re.compile(r"^(\d+(?:\.\d+)?)(?:\+(\d+(?:\.\d+)?))?$")
@@ -68,19 +70,28 @@ def parse_time_control(value: str | None) -> TimeControl | None:
     return TimeControl(float(match.group(1)), float(match.group(2) or 0))
 
 
-def _has_capture_or_check(board: chess.Board) -> bool:
-    return any(board.is_capture(move) or board.gives_check(move) for move in board.legal_moves)
+def _has_capture_or_check(board: chess.Board, see_based: bool) -> bool:
+    for move in board.legal_moves:
+        if board.gives_check(move):
+            return True
+        if board.is_capture(move) and (not see_based or see.see(board, move) >= 0):
+            return True
+    return False
 
 
-def has_tension(board: chess.Board) -> bool:
-    """The side to move is in check, has a capture or check, or the other side would have one."""
+def has_tension(board: chess.Board, see_based: bool = False) -> bool:
+    """The side to move is in check, has a capture or check, or the other side would have one.
+
+    With `see_based` (the setting `thresholds.tension_see`), a capture counts only when it
+    does not lose material in the exchange (SEE >= 0); import stores the rule without it.
+    """
     if board.is_check():
         return True
-    if _has_capture_or_check(board):
+    if _has_capture_or_check(board, see_based):
         return True
     board.push(chess.Move.null())
     try:
-        return _has_capture_or_check(board)
+        return _has_capture_or_check(board, see_based)
     finally:
         board.pop()
 

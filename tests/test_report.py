@@ -468,3 +468,44 @@ def test_plans_section_empty(tmp_path, monkeypatch):
     assert _has_count(unjudged, catalogue["game.review.none"], 1), unjudged
     assert not any(agreement.search(line) for line in unjudged), unjudged
     assert not any(no_data.search(line) for line in unjudged), unjudged
+
+
+# ------------------------------------------- plan 083 AC-05: tension blunders by the SEE rule
+
+# White's only capture, Qxd5, loses the queen to exd5; neither side has a check or another capture.
+LOSING_CAPTURE_ONLY = "7k/6pp/4p3/3p4/8/8/8/K2Q4 w - - 0 30"
+# White's pawn can take the undefended d5 knight.
+WINNING_CAPTURE = "4k3/8/8/3n4/4P3/8/8/4K3 w - - 0 30"
+
+
+def test_tension_blunder_share_see(data_dir):
+    from chess_coach import db
+
+    conn = db.connect()
+    try:
+        profile_id = conn.execute("INSERT INTO profiles (source, username) VALUES ('lichess', 'alice')").lastrowid
+        game_id = conn.execute(
+            "INSERT INTO games (profile_id, source_game_id, color, result, pgn, played_at, analyzed_at,"
+            " analysis_engine_key, time_control) VALUES (?, 'g083', 'white', 'loss', '', '2026-12-01',"
+            " '2026-12-01', 'test-engine', '600+5')",
+            (profile_id,),
+        ).lastrowid
+        for ply, fen, uci in ((59, LOSING_CAPTURE_ONLY, "a1b1"), (61, WINNING_CAPTURE, "e1d1")):
+            board = chess.Board(fen)
+            conn.execute(
+                "INSERT INTO moves (game_id, ply, color, san, uci, fen_before, time_spent, tension, win_before,"
+                " win_after, win_drop, quality) VALUES (?, ?, 'white', ?, ?, ?, 4.0, 1, 60.0, 25.0, 35.0, 'blunder')",
+                (game_id, ply, board.san(chess.Move.from_uci(uci)), uci, fen),
+            )
+        conn.commit()
+
+        def share(see_on):
+            settings = Settings()
+            settings.set("thresholds.tension_see", see_on)
+            return _stat(report.tactics(report.report_games(conn, profile_id, settings, 10), settings)[
+                "tension_blunder_share"])
+
+        assert share(True) == (pytest.approx(50.0), 2)
+        assert share(False) == (pytest.approx(100.0), 2)
+    finally:
+        conn.close()
