@@ -1,8 +1,12 @@
-## What's new in 0.1.1
+## What's new in 0.1.2
 
-- **Restore from a backup** in **Settings › Data** (or `coach restore <zip>`); your API key and this computer's own settings are kept, and it asks which update source to keep.
-- **Exchange-checked tension**: "Rushed move" no longer counts captures that lose material; a switch in **Settings › Thresholds** brings back the old rule.
-- The **Hanging piece** tag only when taking the piece really wins material.
+- **Update** on the Games page: one click fetches your new games and analyses them while you stay on the list; new games appear at the top and turn **Analysed** one by one.
+- **AI budget**: choose in **Settings › AI** what happens when the monthly budget is reached — nothing, a bar at the top, or pausing the explanations. No more limit of 20 explanations per run.
+- **Settings** grouped under six headings, with the rarely changed fields in an **Advanced** fold.
+- **Training** explains the idea of the right move after you answer, and **Show the continuation** plays the engine's line on the board.
+- **Spinners** show while the engine thinks: a Training answer, **Add to training**, and the job line at the top.
+- **Quick install**: the README's download link always gives the newest installer.
+- Fixed: no more black console window when the engine runs on Windows.
 
 All changes: [CHANGELOG](https://github.com/etobod/chess-coach/blob/master/CHANGELOG.md).
 

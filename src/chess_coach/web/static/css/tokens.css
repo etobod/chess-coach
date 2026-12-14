@@ -423,6 +423,13 @@
   --cc-wr-ba-value-min: 52px;     /* the value column, so "7.9 s" and "−0.38" line up right */
 }
 
+/* Spinner: where the engine thinks (Training answer, Add to training, the job line) (theme-independent) */
+:root {
+  --cc-spinner-size: 1.15em;      /* sized by the text it sits beside: a 13px status line, a 14px button row, the job line */
+  --cc-spinner-stroke: 2px;
+  --cc-spinner-turn: 0.9s;        /* one turn of the brass arc */
+}
+
 /* Reset confirmation page (theme-independent) */
 :root {
   --cc-reset-side-min: 260px;     /* "Deleted" beside "Kept" when both fit, stacked on a phone */

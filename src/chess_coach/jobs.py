@@ -197,9 +197,14 @@ def queue(kind: str, params: dict[str, Any] | None = None, conn: sqlite3.Connect
 
 
 def queue_new(
-    kind: str, params: dict[str, Any] | None = None, conn: sqlite3.Connection | None = None
+    kind: str, params: dict[str, Any] | None = None, conn: sqlite3.Connection | None = None,
+    after_id: int | None = None,
 ) -> tuple[int, bool]:
-    """As `queue`, and whether this call created the job (False: an existing one was returned)."""
+    """As `queue`, and whether this call created the job (False: an existing one was returned).
+
+    `after_id`: only a job queued after that one is the same work, as an analysis that must follow a
+    sync; an older one chose its input before the sync ran.
+    """
     if kind not in KINDS:
         raise ValueError(f"unknown job kind {kind!r}")
     params = dict(params or {})
@@ -212,8 +217,8 @@ def queue_new(
         states = "('queued')" if kind in ("lenses", "explain", "drills") else "('queued', 'running')"
         for job_id, params_json in conn.execute(
             f"SELECT id, params_json FROM jobs WHERE kind = ? AND state IN {states}"
-            " AND cancel_requested = 0 ORDER BY id",
-            (kind,),
+            " AND cancel_requested = 0 AND id > ? ORDER BY id",
+            (kind, after_id or 0),
         ).fetchall():
             existing = json.loads(params_json or "{}")
             # Only the same work is a duplicate: `analyze --last 1` is not a queued full analysis.
@@ -360,6 +365,35 @@ def running_for_profile(profile_id: int, conn: sqlite3.Connection | None = None)
     finally:
         if own:
             conn.close()
+
+
+def profile_jobs(profile_id: int, kinds: tuple[str, ...] = ("sync", "analyze"),
+                 conn: sqlite3.Connection | None = None) -> list[int]:
+    """The ids, oldest first, of the queued or running jobs of one of `kinds` for the profile, any params."""
+    if not kinds:
+        return []
+    own = conn is None
+    conn = conn if conn is not None else db_module.connect()
+    try:
+        marks = ", ".join("?" for _ in kinds)
+        rows = conn.execute(
+            f"SELECT id, params_json FROM jobs WHERE kind IN ({marks}) AND state IN ('queued', 'running')"
+            " ORDER BY id", tuple(kinds)).fetchall()
+        return [job_id for job_id, params_json in rows
+                if json.loads(params_json or "{}").get("profile_id") == profile_id]
+    finally:
+        if own:
+            conn.close()
+
+
+def profile_busy(profile_id: int, kinds: tuple[str, ...] = ("sync", "analyze"),
+                 conn: sqlite3.Connection | None = None) -> bool:
+    """Whether a job of one of `kinds` for the profile is queued or running, with any params.
+
+    The Games page's Update button and live list use it: the profile's `explain`, `drills` and
+    `lenses` jobs do not count by default.
+    """
+    return bool(profile_jobs(profile_id, kinds, conn))
 
 
 def withdraw_for_profile(profile_id: int, conn: sqlite3.Connection | None = None,

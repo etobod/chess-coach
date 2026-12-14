@@ -16,6 +16,8 @@ Translate = Callable[..., str]
 _URL = re.compile(r"https?://\S+")
 # The page a failed job's next step links to, by kind.
 NEXT_HREF = {"update_app": "/settings#group-app"}
+# The kinds whose running job makes the engine think: the job line shows a spinner for them (D-15).
+ENGINE_KINDS = ("analyze", "lenses", "drills")
 
 
 def _short(message: str) -> str:
@@ -155,5 +157,7 @@ def view(settings: Settings, t: Translate) -> dict[str, Any]:
         "history": [_item(job, by_id, t) for job in snap["history"]],
         # Poll while there is work; a page with nothing to wait for stays still.
         "working": active is not None or bool(queued),
+        # A running job of an engine kind: the job line shows the spinner.
+        "thinking": active is not None and active["state"] == "running" and active["kind"] in ENGINE_KINDS,
         "poll_seconds": settings.get("ui.poll_seconds"),
     }

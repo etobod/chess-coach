@@ -182,8 +182,12 @@ def test_main_with_inno_setup_writes_installer_and_checksums(tmp_path, monkeypat
     assert f"/DSourceDir={folder}" in command
     assert Path(command[-1]).resolve() == ISS.resolve()
     installer = tmp_path / f"ChessCoach-Setup-{chess_coach.__version__}.exe"
+    latest = tmp_path / "ChessCoach-Setup.exe"
+    # The fixed-name copy behind the README's latest-download link has the installer's bytes.
+    assert latest.read_bytes() == installer.read_bytes()
+    digest = hashlib.sha256(b"built installer").hexdigest()
     assert (tmp_path / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines() == [
-        f"{hashlib.sha256(b'built installer').hexdigest()}  {installer.name}"]
+        f"{digest}  {installer.name}", f"{digest}  ChessCoach-Setup.exe"]
 
 
 @pytest.mark.skipif(importlib.util.find_spec("PyInstaller") is None, reason="PyInstaller is not installed")

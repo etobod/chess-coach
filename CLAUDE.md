@@ -19,6 +19,7 @@
 <!-- Project conventions the code does not state by itself. A `Generated:` line names files reviews skip, e.g. `Generated: api/client_gen.py, build/`. -->
 
 ## Limits
+- The app runs only on Windows desktops; never judge or fix the look at phone widths (below 768 px).
 - The Claude API key lives in the user's data folder (entered in settings), never in the repository.
 - chess.com PubAPI requests go one after another, never in parallel; handle `429 Too Many Requests`; send a User-Agent with contact details.
 - No hard-coded thresholds or limits: they belong in the config file.
@@ -35,7 +36,7 @@ UI check: sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" scripts/ui_check.py
 Screenshots: on
 References: on
 Tokens: src/chess_coach/web/static/css/tokens.css
-Widths: 375, 768, 1440
+Widths: 768, 1440 (a Windows desktop app: no phone widths; 768 is a half-screen window)
 Pages: http://127.0.0.1:8765/, http://127.0.0.1:8765/games, http://127.0.0.1:8765/games/1, http://127.0.0.1:8765/games/3?ply=6, http://127.0.0.1:8765/openings, http://127.0.0.1:8765/mistakes, http://127.0.0.1:8765/endgames, http://127.0.0.1:8765/train, http://127.0.0.1:8765/report, http://127.0.0.1:8765/settings and http://127.0.0.1:8765/settings/restore; first run .venv/Scripts/python -B tools/seed_ui_data.py loc/tmp/ui-game, then start .venv\Scripts\coach serve --port 8765 --no-browser --data loc/tmp/ui-game
 Scene views: none
 Design plugin: none

@@ -179,3 +179,44 @@ def test_build_tools_listed():
     section = _section(text, "installer")
     assert "PyInstaller" in section and "Inno Setup" in section
     assert "not shipped" in section.lower() or "not shipped" in text.lower()
+
+
+# ------------------------------------------------------------ plan 088 AC-29, AC-30: quick install and release 0.1.2
+
+LATEST_INSTALLER = f"{REPOSITORY}/releases/latest/download/ChessCoach-Setup.exe"
+
+
+def test_readme_quick_install():
+    text = _read("README.md")
+    headings = [heading for heading in _sections(text)]
+    quick = next(i for i, heading in enumerate(headings) if heading.lower() == "quick install")
+    screenshots = next(i for i, heading in enumerate(headings) if heading.lower() == "screenshots")
+    about = next(i for i, heading in enumerate(headings) if heading.lower() == "about")
+    assert screenshots < quick < about, headings
+    body = _section(text, "quick", "install")
+    assert re.search(r"\]\(" + re.escape(LATEST_INSTALLER) + r"\)", body), body
+    assert body.index("More info") < body.index("Run anyway")
+    windows = next(heading for heading in headings if "install" in heading.lower() and "windows" in heading.lower())
+    assert f"(#{_anchor(windows)})" in body
+    assert "(#quick-install)" in text[:text.index("## ")]
+
+
+def test_release_texts_match_version():
+    """The newest CHANGELOG section and the release notes are those of the package version."""
+    version = chess_coach.__version__
+    changelog = _read("CHANGELOG.md")
+    versions = re.findall(r"^## (\d+\.\d+\.\d+)\b", changelog, flags=re.MULTILINE)
+    assert versions and versions[0] == version, versions[:3]
+    newest = re.split(r"^## ", changelog, flags=re.MULTILINE)[1]
+    assert newest.startswith(version)
+    assert "### New" in newest and "### Fixed" in newest
+    notes = _read("packaging/RELEASE-NOTES.md")
+    assert re.match(rf"## What's new in {re.escape(version)}\s*$", notes.splitlines()[0])
+
+
+def test_readme_gallery_files_exist():
+    text = _read("README.md")
+    shots = set(re.findall(r"docs/screenshots/[\w-]+\.png", _section(text, "screenshots")))
+    assert "docs/screenshots/settings.png" in shots, shots
+    for shot in shots:
+        assert (ROOT / shot).is_file(), shot

@@ -3,6 +3,35 @@
 All notable changes to Chess Coach. Versions follow [semantic versioning](https://semver.org/).
 The Windows installer of every version is on the [releases page](https://github.com/etobod/chess-coach/releases).
 
+## 0.1.2 — 2026-12-14
+
+### New
+
+- **Update on the Games page**: one **Update** button downloads the account's new games and analyses them,
+  and you stay on the page. The list refreshes itself while it works, shows the new games first and marks
+  each one **Analysed** as it is done; the button is disabled meanwhile. Without the engine, Update fetches
+  the games only and says that the analysis needs the engine, with a link to Settings.
+- **AI budget action**: **Settings › AI** lets you choose what happens when the monthly budget is reached:
+  Nothing, Info (a bar at the top of every page) or Stop (explanations pause, with the same bar). The amount,
+  the choice and "spent this month" sit together right after the key and the model.
+- **No per-run cap**: one explanation run writes every mistake that waits; only the budget limits it.
+- **Grouped settings**: the settings page is grouped under six headings, keeps its section list in view
+  while you scroll, has denser rows and hides rarely changed technical fields in a closed **Advanced** fold.
+- **The idea of the right move in Training**: after a right answer the coach explains in simple words what
+  the engine's best move does, the opponent's best reply and the plan; after a wrong answer **Why this
+  move?** shows the same text. It is written once per position and kept.
+- **Show the continuation** plays the engine's best line on the Training board forward and back, without a
+  key; the game's own explanation of the move, when there is one, is in a fold under the text.
+- **Spinners where the engine thinks**: while a Training answer is checked, while **Add to training** makes a
+  drill, and in the header job line while an analysis, lenses or drills job runs.
+- **Quick install**: the README starts with a download link that always gives the newest installer; the
+  release now also carries it under the fixed name `ChessCoach-Setup.exe`.
+
+### Fixed
+
+- Stockfish, and every other console program the app starts, no longer opens a black console window on
+  Windows.
+
 ## 0.1.1 — 2026-12-14
 
 ### New

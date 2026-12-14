@@ -13,17 +13,12 @@
       <h1 class="games__title">{{ t('games.title') }}</h1>
       <p class="games__count" id="games-count" aria-live="polite">{{ count_text() }}</p>
     </div>
-    <form class="games__sync" method="post" action="/jobs/sync">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="button button--outline games__sync-button">
-        <svg class="games__sync-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><path d="M18.5 3v4.2h-4.2M5.5 21v-4.2h4.2"/></svg>{{ t('jobs.sync_now') }}
-      </button>
-    </form>
+    {% include "_games_update.html" %}
   </div>
 
   {% if listing.everything %}
   <form class="games__filters" method="get" action="/games" aria-label="{{ t('games.filters') }}"
-        hx-get="/games" hx-trigger="change" hx-target="#games-results" hx-swap="outerHTML" hx-push-url="true" hx-sync="this:replace" hx-history="false">
+        hx-get="/games" hx-trigger="change" hx-target="#games-results" hx-swap="outerHTML" hx-push-url="true" hx-sync="closest .games:replace" hx-history="false">
     {# hx-history="false": a history snapshot keeps markup, not the chosen radios and options, so Back asks the server for the page of that URL instead. #}
     <fieldset class="games__group">
       <legend class="games__label">{{ t('games.filter.time_class') }}</legend>

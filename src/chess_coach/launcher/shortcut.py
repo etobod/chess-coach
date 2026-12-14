@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
+from chess_coach import proc
 from chess_coach.launcher import autostart
 
 APP_NAME = autostart.APP_NAME
@@ -60,8 +61,10 @@ def create_windows(command: list[str], runner: Callable[..., subprocess.Complete
         "CC_ICON": str(autostart.icon_dir() / "logo.ico"),
         "CC_NAME": APP_NAME,
     })
+    # The real PowerShell run opens no console window (D-15); an injected runner gets the same arguments as before.
+    extra = proc.hidden() if runner is subprocess.run else {}
     result = runner(["powershell", "-NoProfile", "-NonInteractive", "-Command", SCRIPT], env=env,
-                    capture_output=True)
+                    capture_output=True, **extra)
     out = _text(result.stdout)
     if result.returncode != 0:
         raise ShortcutError(_text(result.stderr).strip() or out.strip() or f"PowerShell exited {result.returncode}")

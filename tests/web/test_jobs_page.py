@@ -648,3 +648,53 @@ def test_update_app_running_text(data_dir, monkeypatch):
     t = i18n.translator(Settings.load().get("ui.language"))
     assert t("jobs.running.update_app") in _unescaped(page.text)
     assert t("jobs.kind.update_app") in _unescaped(page.text)
+
+
+# ------------------------------------------------- plan 088 M5: the job line spinner (AC-28)
+
+
+def _jobline_spinners(html):
+    """The elements of the job line whose class holds `spinner`, each with its text."""
+    elements = _tree(html)
+    line = [i for i, el in enumerate(elements) if el["attrs"].get("id") == "jobline"]
+    assert len(line) == 1, html[:300]
+
+    def inside(index):
+        parent = elements[index]["parent"]
+        while parent is not None:
+            if parent == line[0]:
+                return True
+            parent = elements[parent]["parent"]
+        return False
+
+    return [" ".join("".join(el["text"]).split()) for i, el in enumerate(elements)
+            if inside(i) and "spinner" in el["attrs"].get("class", "").split()]
+
+
+def test_jobline_spinner_while_engine_job_runs(data_dir, monkeypatch):
+    """AC-28: a spinning icon in the header job line while an analyze, lenses or drills job runs; none for
+    another kind, a queued job or no job."""
+    _no_network(monkeypatch)
+    _settings(app__auto_sync_on_start=False, ui__language="en")
+    profile_id = _add_profile("chesscom", "alice")
+    _settings(app__auto_sync_on_start=False, profiles__current="chesscom:alice")
+    client = _client(data_dir)
+    label = i18n.translator("en")("common.working")
+
+    assert _jobline_spinners(client.get("/jobs/line").text) == []
+
+    def only(kind, state):
+        conn = db.connect()
+        try:
+            conn.execute("DELETE FROM jobs")
+            conn.commit()
+        finally:
+            conn.close()
+        _insert_job(kind, {"profile_id": profile_id}, state, 1, 4, os.getpid() if state == "running" else None)
+        return _jobline_spinners(client.get("/jobs/line").text)
+
+    for kind in ("analyze", "lenses", "drills"):
+        assert only(kind, "running") == [label], kind
+    for kind in ("sync", "explain"):
+        assert only(kind, "running") == [], kind
+    assert only("analyze", "queued") == []

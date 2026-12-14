@@ -13,7 +13,7 @@ Your chess.com and Lichess games, checked move by move by Stockfish and explaine
 [![python](https://img.shields.io/badge/python-3.11%2B-3776ab)](#install-with-an-ai-agent)
 [![languages](https://img.shields.io/badge/UI-English%20%C2%B7%20Polski-c8963e)](#what-it-shows-you)
 
-[Screenshots](#screenshots) · [Install](#install-on-windows) · [Install with an AI agent](#install-with-an-ai-agent) · [Updating](#updating) · [Changelog](CHANGELOG.md)
+[Screenshots](#screenshots) · [Quick install](#quick-install) · [Install](#install-on-windows) · [Install with an AI agent](#install-with-an-ai-agent) · [Updating](#updating) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -36,7 +36,20 @@ Click any picture to see it full size. The pictures show the app with demo games
     <td align="center" width="25%"><a href="docs/screenshots/games.png"><img src="docs/screenshots/games.png" alt="Games: all your games with filters"></a><br><b>Games</b><br><sub>all your games with filters</sub></td>
     <td align="center" width="25%"><a href="docs/screenshots/endgames.png"><img src="docs/screenshots/endgames.png" alt="Endgames: conversion and thrown wins"></a><br><b>Endgames</b><br><sub>conversion and thrown wins</sub></td>
   </tr>
+  <tr>
+    <td align="center" width="25%"><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Settings: grouped by what they change"></a><br><b>Settings</b><br><sub>grouped by what they change</sub></td>
+  </tr>
 </table>
+
+## Quick install
+
+On Windows, download the installer and run it; it always gives you the newest version.
+
+**[Download the installer for Windows](https://github.com/etobod/chess-coach/releases/latest/download/ChessCoach-Setup.exe)**
+
+Windows may warn about an unknown app: click More info, then Run anyway.
+
+What the installer does, and the checksum, are under [Install on Windows](#install-on-windows).
 
 ## About
 

@@ -5,8 +5,8 @@ Usage: python tools/build_installer.py [--iscc <ISCC.exe>] [--skip-installer]
 1. PyInstaller builds `dist/Chess Coach/` from `packaging/chess-coach.spec`
    (needs the `build` extra: `pip install -e ".[build]"`).
 2. The Inno Setup compiler (`--iscc`, `ISCC` on PATH, or the default Inno Setup 6
-   folders) turns it into `dist/ChessCoach-Setup-<version>.exe`, and
-   `dist/SHA256SUMS.txt` gets one `<sha256>  <file name>` line per installer.
+   folders) turns it into `dist/ChessCoach-Setup-<version>.exe`, copied to the fixed name
+   `dist/ChessCoach-Setup.exe` (the README's latest-download link), and `dist/SHA256SUMS.txt` gets one `<sha256>  <file name>` line per installer.
    Without Inno Setup the installer is skipped and the script still exits 0.
 
 It runs from any working directory: every path is relative to the repository root.
@@ -30,6 +30,8 @@ DIST = ROOT / "dist"
 WORK = ROOT / "build" / "pyinstaller"
 APP_FOLDER = "Chess Coach"
 INSTALLER_PREFIX = "ChessCoach-Setup-"
+# The copy under a fixed name, so `releases/latest/download/<this>` always gives the newest installer.
+LATEST_INSTALLER = "ChessCoach-Setup.exe"
 CHECKSUMS = "SHA256SUMS.txt"
 INNO_FOLDER = "Inno Setup 6"
 ISCC_NAME = "ISCC.exe"
@@ -75,7 +77,8 @@ def sha256(path: Path) -> str:
 def write_checksums(folder: Path) -> Path:
     """Write `<folder>/SHA256SUMS.txt`: one `<sha256>  <file name>` line per installer in the folder."""
     folder = Path(folder)
-    installers = sorted(folder.glob(f"{INSTALLER_PREFIX}*.exe"))
+    # The versioned installers and the fixed-name copy (`ChessCoach-Setup*.exe`).
+    installers = sorted(folder.glob(f"{INSTALLER_PREFIX.rstrip('-')}*.exe"))
     lines = [f"{sha256(path)}  {path.name}\n" for path in installers]
     target = folder / CHECKSUMS
     target.write_text("".join(lines), encoding="utf-8", newline="\n")
@@ -116,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Installer skipped: Inno Setup 6 (ISCC.exe) was not found; give its path with --iscc.")
         return 0
     installer = build_installer(iscc, source, app_version)
+    latest = shutil.copyfile(installer, DIST / LATEST_INSTALLER)
+    print(f"Copied it to {latest}")
     checksums = write_checksums(DIST)
     print(f"Built {installer}")
     print(f"Wrote {checksums}")

@@ -46,6 +46,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           test -f "dist/ChessCoach-Setup-${version}.exe"
+          test -f dist/ChessCoach-Setup.exe
           test -f dist/SHA256SUMS.txt
 
       - name: Create the GitHub release
@@ -54,6 +55,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >
           gh release create "$GITHUB_REF_NAME"
-          "dist/ChessCoach-Setup-${GITHUB_REF_NAME#v}.exe" dist/SHA256SUMS.txt
+          "dist/ChessCoach-Setup-${GITHUB_REF_NAME#v}.exe" dist/ChessCoach-Setup.exe dist/SHA256SUMS.txt
           --title "Chess Coach ${GITHUB_REF_NAME#v}"
           --notes-file packaging/RELEASE-NOTES.md

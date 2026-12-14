@@ -126,7 +126,10 @@
         <input id="train-move" class="input input--mono train-form__input" type="text" name="move" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="{{ t('train.form.placeholder') }}" required>
         <button type="submit" class="button button--outline train-form__submit">{{ t('train.form.submit') }}</button>
       </div>
-      <p class="train-form__message" data-answer-message role="status" aria-live="polite"></p>
+      <div class="train-form__status">
+        <span class="spinner" data-answer-spinner hidden><span class="visually-hidden">{{ t('common.working') }}</span></span>
+        <p class="train-form__message" data-answer-message role="status" aria-live="polite"></p>
+      </div>
     </form>
   </section>
 

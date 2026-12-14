@@ -1503,3 +1503,25 @@ def test_filter_texts_polish(seeded):
         group, links = _filter_links(root, name)
         assert [_text(link) for link in links] == [polish[f"mistakes.filter.{name}.{v}"] for v in ("all", *values)]
         assert polish[f"mistakes.filter.{name}.label"] in _text(group), _text(group)
+
+
+# ---------------------------------------------------------------- plan 088 M4: Add to training spinner (AC-27)
+
+
+def test_add_to_training_spinner(seeded, tmp_path, fixtures_dir):
+    """AC-27: the Add to training form points htmx at a labelled spinner inside it, shown only during the
+    request (htmx's `htmx-indicator`), with its label in English and Polish."""
+    from chess_coach import i18n
+
+    items, _wrapper = _training_setup(seeded, tmp_path, fixtures_dir)
+    for language in ("en", "pl"):
+        _settings(ui__language=language)
+        form = _train_form(_get(_client(seeded), f"{URL}?item={_key_param(items['ok'])}"))
+        target = form.attrs.get("hx-indicator", "")
+        assert target.startswith("#"), form.attrs
+        found = [el for el in _walk(form) if el.attrs.get("id") == target[1:]]
+        assert len(found) == 1, target
+        spinner = found[0]
+        classes = spinner.attrs.get("class", "").split()
+        assert "spinner" in classes and "htmx-indicator" in classes, classes
+        assert _text(spinner) == i18n.translator(language)("common.working")

@@ -19,7 +19,7 @@ import weakref
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import chess
 from fastapi import Depends, FastAPI, Request
@@ -287,6 +287,18 @@ def create_app(
             conn.close()
         return page(request, "dashboard.html", "dashboard", view=view)
 
+    def games_update_context(request: Request, settings: Settings, profile: profiles.Profile,
+                             query: str) -> dict[str, Any]:
+        """What the Update button of the Games page needs: busy state, engine state and the page's query."""
+        return {
+            "update": {
+                "busy": jobs.profile_busy(profile.id),
+                "engine_found": accounts.engine_found(settings),
+                "query": query,
+            },
+            "csrf_token": csrf_token(request),
+        }
+
     @app.get("/games", response_class=HTMLResponse)
     def games_page(request: Request) -> HTMLResponse:
         settings = Settings.load()
@@ -298,16 +310,54 @@ def create_app(
             listing = games_view.view(conn, profile.id, request.query_params, settings)
         finally:
             conn.close()
+        # `full=1` asks for the whole games block (a refresh of a page that had no games yet).
+        full = request.query_params.get("full") == "1"
+        query = urlencode([(k, v) for k, v in request.query_params.multi_items() if k != "full"])
+        context = {"listing": listing, "poll_seconds": settings.get("ui.poll_seconds"),
+                   **games_update_context(request, settings, profile, f"?{query}" if query else "")}
         fragment = (request.headers.get("HX-Request") == "true" and request.headers.get("HX-Boosted") != "true"
-                    and request.headers.get("HX-History-Restore-Request") != "true")
+                    and request.headers.get("HX-History-Restore-Request") != "true" and not full)
         if fragment:
             # A filter or page change swaps only the results; a history restore needs the whole page.
-            response = templates.TemplateResponse(request, "games_results.html", {**_look(settings), "listing": listing})
+            response = templates.TemplateResponse(request, "games_results.html",
+                                                  {**_look(settings), **context})
         else:
-            response = page(request, "games.html", "games", listing=listing)
+            response = page(request, "games.html", "games", **context)
         # The same URL answers a fragment or a page, so caches must keep them apart.
         response.headers["Vary"] = "HX-Request, HX-History-Restore-Request"
         return response
+
+    def games_update_sync(request: Request, form: Mapping[str, str]) -> Response:
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return PlainTextResponse("No account", status_code=400)
+        # Without the engine only the games are fetched; the button's note says why.
+        kinds = accounts.FIRST_JOBS if accounts.engine_found(settings) else ("sync",)
+        params = {"profile_id": profile.id}
+        # A sync of this account already queued or running, with any params, is not doubled.
+        syncs = jobs.profile_jobs(profile.id, kinds=("sync",))
+        sync_id = syncs[-1] if syncs else jobs.queue_new("sync", params)[0]
+        if "analyze" in kinds:
+            # The games that sync fetches need a full analysis queued after it: an older one, or one
+            # with other params (`--last 5`), chose its games before the sync ran (AC-12). One queued
+            # after the sync is not doubled (AC-20).
+            jobs.queue_new("analyze", params, after_id=sync_id)
+        query = form.get("query", "")
+        if not (query.startswith("?") and "/" not in query and ":" not in query and "\\" not in query):
+            query = ""
+        if request.headers.get("HX-Request") != "true":
+            return RedirectResponse(f"/games{query}", status_code=303)
+        response = templates.TemplateResponse(request, "_games_update.html", {
+            **_look(settings), **games_update_context(request, settings, profile, query)})
+        # The games list refreshes itself on this event.
+        response.headers["HX-Trigger"] = "games-update"
+        return response
+
+    @app.post("/games/update")
+    async def games_update(request: Request) -> Response:
+        form = await request.form()
+        return await run_in_threadpool(games_update_sync, request, {k: str(v) for k, v in form.items()})
 
     def game_response(request: Request, settings: Settings, game_id: int, query: Mapping[str, str],
                       note_error: dict[str, Any] | None = None) -> HTMLResponse:

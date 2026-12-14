@@ -14,7 +14,26 @@
 {% set class_labels = {'bullet': t('choice.import.time_classes.bullet'), 'blitz': t('choice.import.time_classes.blitz'), 'rapid': t('choice.import.time_classes.rapid'), 'classical': t('choice.import.time_classes.classical'), 'daily': t('choice.import.time_classes.daily')} %}
 {% set outcome = {'win': t('games.outcome.win'), 'draw': t('games.outcome.draw'), 'loss': t('games.outcome.loss')} %}
 {% set outcome_short = {'win': t('games.outcome_short.win'), 'draw': t('games.outcome_short.draw'), 'loss': t('games.outcome_short.loss')} %}
-<div id="games-results" class="games__results">
+{#- The list asks the server again for its own query when an Update click fires `games-update`, and
+    every `ui.poll_seconds` while a sync or analysis of the account is queued or running. A page with no
+    games at all has no filters form: its refresh asks for the whole games block (`full=1`). -#}
+{% if listing.everything == 0 %}
+{% set refresh_url = '/games' ~ (update.query ~ '&full=1' if update.query else '?full=1') %}
+{% set refresh_target = 'closest .games' %}
+{% else %}
+{% set refresh_url = '/games' ~ update.query %}
+{% set refresh_target = '#games-results' %}
+{% endif %}
+{#- The Update refresh, a filter or a page click replaces any request in flight: the newest user action
+    wins. The poll alone yields (`drop`), so it never cancels the user's filter or page request. -#}
+<div id="games-results" class="games__results"
+     hx-get="{{ refresh_url }}" hx-trigger="games-update from:body" hx-swap="outerHTML" hx-push-url="false"
+     hx-sync="closest .games:replace"{% if listing.everything == 0 %} hx-target="closest .games" hx-select=".games"{% endif %}>
+  {% if update.busy %}
+  <div class="games__poll" hidden data-games-poll
+       hx-get="{{ refresh_url }}" hx-trigger="every {{ poll_seconds }}s" hx-target="{{ refresh_target }}"
+       hx-swap="outerHTML" hx-push-url="false" hx-sync="closest .games:drop"{% if listing.everything == 0 %} hx-select=".games"{% endif %}></div>
+  {% endif %}
   {% if listing.rows %}
   <div class="games__table-wrap">
     <table class="games__table" role="table">
@@ -111,4 +130,7 @@
 </div>
 {% if nav is not defined %}
 <p id="games-count" hx-swap-oob="innerHTML">{{ count_text() }}</p>
+{#- The Update button follows the jobs: enabled again once they end, the engine note kept. -#}
+{% set update_oob = true %}
+{% include "_games_update.html" %}
 {% endif %}

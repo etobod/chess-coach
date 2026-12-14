@@ -17,7 +17,7 @@ from pathlib import Path
 import chess
 import chess.engine
 
-from chess_coach import winpct
+from chess_coach import proc, winpct
 from chess_coach.engine import tablebase
 from chess_coach.engine.setup import find_engine
 from chess_coach.settings import Settings
@@ -96,7 +96,7 @@ class Evaluator:
         if path is None:
             raise EngineMissing()
         try:
-            engine = chess.engine.SimpleEngine.popen_uci(str(path))
+            engine = chess.engine.SimpleEngine.popen_uci(str(path), **proc.hidden())
         except (OSError, chess.engine.EngineError, chess.engine.EngineTerminatedError, TimeoutError) as error:
             raise EngineFailed(f"the engine {path} could not be started: {error}") from None
         try:

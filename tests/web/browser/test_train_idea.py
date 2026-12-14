@@ -232,3 +232,97 @@ def test_no_key_note_and_continuation(page, site):
     assert show.is_visible()
     show.click()
     assert right.locator("[data-line-strip]").is_visible()
+
+
+def _held_answer(page, held):
+    """Hold every answer request until the test lets it go (`continue_`) or fails it (`abort`)."""
+    page.route(ANSWER_ROUTE, lambda route: held.append(route))
+
+
+def _wait_held(page, held):
+    for _ in range(int(WAIT_MS / 50)):
+        if held:
+            return held[-1]
+        page.wait_for_timeout(50)
+    raise AssertionError("the answer was never sent")
+
+
+def _spinners(page):
+    """The visible spinners of the Training page, each with its accessible text."""
+    found = page.locator("main .spinner")
+    return [found.nth(i).text_content().strip() for i in range(found.count()) if found.nth(i).is_visible()]
+
+
+def _working_label(page):
+    from chess_coach import i18n
+
+    return i18n.translator(page.locator("html").get_attribute("lang") or "en")("common.working")
+
+
+def test_answer_spinner_until_verdict(page, site):
+    """Plan 088 AC-27: from the click on an answer until the verdict a labelled spinner shows; it goes when the
+    answer arrives."""
+    drill_id, fen, best = _drills(site)[0]
+    held = []
+    _held_answer(page, held)
+    _open(page, site, drill_id)
+    assert _spinners(page) == []
+
+    form = page.locator("[data-answer-form]")
+    form.locator("[name=move]").fill(chess.Board(fen).san(chess.Move.from_uci(best)))
+    form.locator("[name=move]").press("Enter")
+    route = _wait_held(page, held)
+
+    assert _spinners(page) == [_working_label(page)]
+    with page.expect_response(ANSWER_ROUTE, timeout=WAIT_MS):
+        route.continue_()
+    page.locator('[data-state-part="right"]:visible, [data-state-part="wrong"]:visible').first.wait_for(
+        state="visible", timeout=WAIT_MS)
+    assert _spinners(page) == []
+
+
+def test_answer_spinner_goes_on_failure(page, site):
+    """Plan 088 AC-27: a failed answer request removes the spinner too."""
+    drill_id, fen, best = _drills(site)[1]
+    held = []
+    _held_answer(page, held)
+    _open(page, site, drill_id)
+    message = page.locator("[data-answer-message]")
+
+    form = page.locator("[data-answer-form]")
+    form.locator("[name=move]").fill(chess.Board(fen).san(chess.Move.from_uci(best)))
+    form.locator("[name=move]").press("Enter")
+    route = _wait_held(page, held)
+    assert _spinners(page) == [_working_label(page)]
+    checking = message.text_content()
+
+    route.abort()
+    page.wait_for_function("([node, before]) => node.textContent !== before",
+                           arg=[message.element_handle(), checking], timeout=WAIT_MS)
+    assert _spinners(page) == []
+
+
+HIDDEN_ON_THE_WAY_UP = """node => {
+    const found = [];
+    for (let el = node; el && !el.matches('[data-answer-form]'); el = el.parentElement) {
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || el.hidden
+                || el.getAttribute('aria-hidden') === 'true') {
+            found.push(el.className || el.tagName);
+        }
+    }
+    return found;
+}"""
+
+
+def test_empty_answer_message_stays_in_tree(page, site):
+    """Plan 088 AC-31: the empty answer message (`role="status"`) and its wrapper are never `display: none`
+    (nor hidden in another way), so a screen reader announces each new message."""
+    drill_id, _fen, _best = _drills(site)[0]
+    for width in (768, 1440):
+        page.set_viewport_size({"width": width, "height": 900})
+        _open(page, site, drill_id)
+        message = page.locator("[data-answer-message]")
+        assert message.get_attribute("role") == "status"
+        assert message.text_content().strip() == ""
+        assert message.evaluate(HIDDEN_ON_THE_WAY_UP) == [], width

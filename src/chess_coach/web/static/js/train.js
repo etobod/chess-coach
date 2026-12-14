@@ -74,6 +74,7 @@ function start(root) {
     if (!holder || !panel || !form || !textsNode) return
     const texts = JSON.parse(textsNode.textContent)
     const message = form.querySelector("[data-answer-message]")
+    const spinner = form.querySelector("[data-answer-spinner]")
     const moveField = form.querySelector("[name=move]")
     const hintsField = form.querySelector("[data-hints-field]")
     const hintButton = root.querySelector("[data-hint-next]")
@@ -441,6 +442,7 @@ function start(root) {
         busy = true
         if (board.isMoveInputEnabled()) board.disableMoveInput()
         message.textContent = texts.checking
+        if (spinner) spinner.hidden = false
         const data = new FormData(form)
         data.set("move", move)
         data.set("hints", String(used))
@@ -464,6 +466,7 @@ function start(root) {
             failure = texts.failed
         }
         busy = false
+        if (spinner) spinner.hidden = true
         if (failure) {
             message.textContent = failure
             board.setPosition(drillFen, false)

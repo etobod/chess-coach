@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 import httpx
 import typer
 
-from chess_coach import __version__, db, exports, i18n, jobs, paths, profiles, repertoire
+from chess_coach import __version__, db, exports, i18n, jobs, paths, proc, profiles, repertoire
 from chess_coach import sync as sync_module
 from chess_coach.engine.evaluate import EngineMissing
 from chess_coach.engine.setup import find_engine
@@ -578,7 +578,7 @@ def _doctor_checks(settings: Settings | None) -> list[tuple[str, bool, str]]:
     else:
         try:
             process = chess.engine.SimpleEngine.popen_uci(
-                str(engine), timeout=float(settings.get("app.doctor_engine_seconds")))
+                str(engine), timeout=float(settings.get("app.doctor_engine_seconds")), **proc.hidden())
             process.quit()
             found.append(("engine", True, str(engine)))
         except (chess.engine.EngineError, OSError, TimeoutError) as error:

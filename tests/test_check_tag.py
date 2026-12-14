@@ -95,3 +95,14 @@ def test_release_notes():
     assert "More info" in text and "Run anyway" in text
     assert text.index("More info") < text.index("Run anyway")
     assert re.search(r"\]\(https://github\.com/etobod/chess-coach(#readme|/blob/[^)]*README\.md)?\)", text)
+
+
+def test_workflow_uploads_fixed_name_installer():
+    """Plan 088 AC-29: the release also carries `ChessCoach-Setup.exe`, checked before the upload."""
+    steps = _steps()
+    release = [step for step in steps if "gh release create" in step]
+    assert len(release) == 1, steps
+    assert re.search(r"(^|\s)\"?dist/ChessCoach-Setup\.exe\"?(\s|$)", release[0]), release[0]
+    checks = [step for step in steps[:steps.index(release[0])]
+              if re.search(r"test -f \"?dist/ChessCoach-Setup\.exe", step)]
+    assert checks, steps

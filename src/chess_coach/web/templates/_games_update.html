@@ -1,0 +1,14 @@
+{# The Update button of the Games page (plan 088 M1): one click fetches the account's new games and analyses them. #}
+<div id="games-update" class="games__update"{% if update_oob %} hx-swap-oob="true"{% endif %}>
+  <form class="games__sync" method="post" action="/games/update"
+        hx-post="/games/update" hx-target="#games-update" hx-swap="outerHTML" hx-disabled-elt="find button">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="query" value="{{ update.query }}">
+    <button type="submit" class="button button--outline games__sync-button"{% if update.busy %} disabled{% endif %}>
+      <svg class="games__sync-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><path d="M18.5 3v4.2h-4.2M5.5 21v-4.2h4.2"/></svg>{{ t('games.update') }}
+    </button>
+  </form>
+  {% if not update.engine_found %}
+  <p class="games__engine-note">{{ t('games.update.engine_note') }} <a class="games__engine-link" href="/settings#group-engine">{{ t('games.update.engine_link') }}</a>.</p>
+  {% endif %}
+</div>

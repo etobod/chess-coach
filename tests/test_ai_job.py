@@ -688,7 +688,7 @@ def test_one_run_explains_thirty(data_dir, fake_sdk):
         conn.close()
 
 
-def _account_chain(monkeypatch, games):
+def _account_chain(monkeypatch, games, start=None):
     """Queue an account's jobs as the Games Update button does and run every queued sync, analyze and
     explain job in order; the analysis is a stand-in that stores `games` analysed games."""
     from chess_coach.web import accounts
@@ -710,7 +710,10 @@ def _account_chain(monkeypatch, games):
         conn.commit()
     finally:
         conn.close()
-    accounts.queue_profile_jobs(profile_id)
+    if start is None:
+        accounts.queue_profile_jobs(profile_id)
+    else:
+        start(profile_id)
     ran = []
     while True:
         queued = [job_id for kind in ("sync", "analyze", "explain") for job_id in jobs.queued_ids(kind)]
@@ -750,3 +753,37 @@ def test_account_chain_stopped_by_budget_stop(data_dir, fake_sdk, monkeypatch):
     assert ran[-1]["stats"]["stopped"] == "budget", ran[-1]["stats"]
     assert fake_sdk.sdk.calls == []
     assert _explanations() == []
+
+
+def test_update_button_chain_explains_new_mistakes(data_dir, fake_sdk, monkeypatch, tmp_path):
+    """Plan 088 AC-12: the Games page Update click, with an engine and a key, ends in every new mistake explained
+    with no other click."""
+    import re
+
+    from fastapi.testclient import TestClient
+
+    from chess_coach.engine import setup as engine_setup
+    from chess_coach.web.app import create_app
+
+    settings = _settings()
+    settings.set("profiles.current", "lichess:alice")
+    settings.save()
+    engine = tmp_path / "stockfish.exe"
+    engine.write_bytes(b"")
+    monkeypatch.setattr(engine_setup, "find_engine", lambda settings: engine)
+
+    def click(profile_id):
+        client = TestClient(create_app(data_dir), base_url="http://127.0.0.1:8765")
+        page = client.get("/games")
+        assert page.status_code == 200, page.status_code
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        answer = client.post("/games/update", data={"csrf_token": token, "query": ""},
+                             headers={"X-CSRF-Token": token, "HX-Request": "true"}, follow_redirects=False)
+        assert answer.status_code == 200, answer.status_code
+
+    ran = _account_chain(monkeypatch, 3, start=click)
+
+    assert [job["kind"] for job in ran] == ["sync", "analyze", "explain"], ran
+    assert all(job["state"] == "done" for job in ran), ran
+    assert len(_explanations()) == 3
+    assert len(fake_sdk.sdk.calls) == 3

@@ -95,6 +95,41 @@ code {
   border: 0;
 }
 
+/* Spinner: a brass arc turning on a faint brass track while the engine thinks. The label inside is
+   visually hidden; a static ring under prefers-reduced-motion (end of file). */
+.spinner {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  width: var(--cc-spinner-size);
+  height: var(--cc-spinner-size);
+  border: var(--cc-spinner-stroke) solid var(--cc-accent-soft);
+  border-top-color: var(--cc-accent);
+  border-radius: var(--cc-radius-pill);
+  vertical-align: middle;
+  animation: cc-spin var(--cc-spinner-turn) linear infinite;
+}
+
+.spinner[hidden] {
+  display: none;
+}
+
+/* An htmx spinner takes no room until its request runs (htmx's own style only fades it) */
+.spinner.htmx-indicator {
+  display: none;
+}
+
+.htmx-request .spinner.htmx-indicator,
+.spinner.htmx-indicator.htmx-request {
+  display: inline-block;
+}
+
+@keyframes cc-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
 .skip-link {
   position: absolute;
   top: var(--cc-space-2);
@@ -2185,6 +2220,10 @@ code {
   text-decoration: underline;
 }
 
+.jobline__spinner {
+  margin-right: var(--cc-space-2);
+}
+
 .jobline__text {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -2645,12 +2684,41 @@ code {
   color: var(--cc-text-muted);
 }
 
+/* Update: the button keeps its place at the right of the title; the engine note hangs under it */
+.games__update {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--cc-space-2);
+  max-width: var(--cc-measure);
+}
+
 .games__sync {
   margin: 0;
 }
 
 .games__sync-button {
   gap: var(--cc-space-2);
+}
+
+/* Busy: the same words and icon, only quieter, until the sync and analysis end */
+.games__sync-button:disabled,
+.games__sync-button:disabled:hover {
+  border-color: var(--cc-border);
+  background: transparent;
+  color: var(--cc-text-faint);
+  cursor: not-allowed;
+}
+
+.games__engine-note {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  text-align: right;
+}
+
+.games__engine-link {
+  color: var(--cc-link);
 }
 
 .games__sync-icon {
@@ -6904,6 +6972,11 @@ code {
   border-color: transparent;
 }
 
+/* beside the button while the drill is made; the panel swap takes it away */
+.mx-train__spinner {
+  align-self: center;
+}
+
 .mx-train__check {
   flex: none;
   width: var(--cc-icon-sm);
@@ -7291,8 +7364,33 @@ code {
   font-size: var(--cc-fs-sm);
 }
 
+/* Empty, the live region stays in the accessibility tree (never display: none) so each new message is
+   announced; it takes no room. */
 .train-form__message:empty {
-  display: none;
+  position: absolute;
+  width: var(--cc-border-w);
+  height: var(--cc-border-w);
+  clip-path: inset(50%);
+  contain: paint;
+}
+
+/* The spinner and the answer message on one line under the field; the line takes no room when both are gone */
+.train-form__status {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+}
+
+/* Empty, it takes no room but stays in the accessibility tree, so its live region announces each new
+   message; display: none would remove it until the text appears. */
+.train-form__status:not(:has(> .spinner:not([hidden]), > .train-form__message:not(:empty))) {
+  position: absolute;
+  width: var(--cc-border-w);
+  height: var(--cc-border-w);
+  clip-path: inset(50%);
+  contain: paint;
 }
 
 /* Right: the answer's state, then the hints */
@@ -8549,6 +8647,11 @@ a.wr__arrow:hover {
 
   .evalbar__white {
     transition: none;
+  }
+
+  /* a still ring: the brass arc stays where it is */
+  .spinner {
+    animation: none;
   }
 
   /* a still segment in the middle of the track instead of the sweep */
