@@ -358,26 +358,6 @@ def test_ai_reask_count(data_dir):
     assert _values(_load())["ai.reask_count"] == 5
 
 
-def test_ai_explain_per_run(data_dir):
-    """Plan 025 M4 K7: how many mistakes one explain run explains at most, its default and range."""
-    settings = _load()
-    assert _values(settings)["ai.explain_per_run"] == 20
-    assert settings.field("ai.explain_per_run").group == "ai"
-
-    for bad in (0, 501, -1, "20", 2.5, True):
-        with pytest.raises(SettingsError):
-            settings.set("ai.explain_per_run", bad)
-    with pytest.raises(SettingsError):
-        settings.set_text("ai.explain_per_run", "many")
-    assert _values(settings)["ai.explain_per_run"] == 20
-
-    settings.set_text("ai.explain_per_run", "1")
-    assert _values(settings)["ai.explain_per_run"] == 1
-    settings.set("ai.explain_per_run", 500)
-    settings.save()
-    assert _values(_load())["ai.explain_per_run"] == 500
-
-
 def _dashboard_setting(key, default, low, high):
     """A `dashboard.*` setting: its default, group, bounds, invalid values and labels in en and pl."""
     from pathlib import Path
@@ -640,3 +620,55 @@ def test_tension_see_field(data_dir):
     for language in ("en", "pl"):
         catalogue = json.loads((locales / f"{language}.json").read_text(encoding="utf-8"))
         assert catalogue.get("settings.thresholds.tension_see"), language
+
+
+def test_ai_budget_action_field(data_dir):
+    """Plan 087 AC-01: `ai.budget_action` is a choice of the AI group, Nothing / Info / Stop, Stop by default,
+    labelled with its options in en and pl."""
+    from pathlib import Path
+
+    import chess_coach
+
+    settings = _load()
+    field = settings.field("ai.budget_action")
+
+    assert (field.type, field.group, field.default) == ("choice", "ai", "stop")
+    assert tuple(field.choices) == ("nothing", "info", "stop")
+    assert _values(settings)["ai.budget_action"] == "stop"
+    with pytest.raises(SettingsError):
+        settings.set("ai.budget_action", "pause")
+    settings.set("ai.budget_action", "info")
+    settings.save()
+    assert _values(_load())["ai.budget_action"] == "info"
+    locales = Path(chess_coach.__file__).parent / "locales"
+    for language in ("en", "pl"):
+        catalogue = json.loads((locales / f"{language}.json").read_text(encoding="utf-8"))
+        assert catalogue.get(field.label), language
+        for choice in field.choices:
+            assert catalogue.get(f"choice.ai.budget_action.{choice}"), (language, choice)
+
+
+def test_ai_explain_per_run_removed(data_dir):
+    """Plan 087 AC-10: `ai.explain_per_run` is gone from the fields and both catalogues; an old file holding
+    it still loads with its other values, and a save keeps working."""
+    from pathlib import Path
+
+    import chess_coach
+    from chess_coach.settings import FIELDS
+
+    assert "ai.explain_per_run" not in {f.key for f in FIELDS}
+    assert "ai.explain_per_run" not in _values(_load())
+    locales = Path(chess_coach.__file__).parent / "locales"
+    for language in ("en", "pl"):
+        catalogue = json.loads((locales / f"{language}.json").read_text(encoding="utf-8"))
+        assert not [key for key in catalogue if "explain_per_run" in key], language
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "settings.json").write_text(
+        json.dumps({"ai.explain_per_run": 20, "ai.monthly_budget_usd": 7.5}), encoding="utf-8")
+    settings = _load()
+    assert _values(settings)["ai.monthly_budget_usd"] == 7.5
+    assert "ai.explain_per_run" not in _values(settings)
+    settings.set("ai.reask_count", 2)
+    settings.save()
+    assert _values(_load())["ai.reask_count"] == 2

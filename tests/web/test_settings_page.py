@@ -937,15 +937,15 @@ def test_app_data_and_exports_blocks(data_dir):
     backups = _forms_posting(elements, "/data/backup")
     assert len(backups) == 1
     section = _section_of(elements, backups[0])
-    # Data is a group of its own, right after the App group, with its own title and outside the App form.
+    # Data is a section of its own under the "data" heading, with its own h3 title and outside the App form.
     app_section = _section_of(elements, _control(elements, "app.start_with_windows"))
     assert section != app_section
-    groups = [i for i, e in enumerate(elements) if e["tag"] == "section"
-              and not any(elements[a]["tag"] == "section" for a in _ancestors(elements, i))]
-    assert groups.index(section) == groups.index(app_section) + 1
+    data_heading = [i for i, e in enumerate(elements) if e["attrs"].get("id") == "heading-data"]
+    assert len(data_heading) == 1 and _inside(elements, section, data_heading[0])
+    assert not _inside(elements, app_section, data_heading[0])
     titles = [i for i, e in enumerate(elements) if e["tag"] in ("h2", "h3") and _inside(elements, i, section)
               and _text(e)]
-    assert titles and elements[titles[0]]["tag"] == "h2"
+    assert titles and elements[titles[0]]["tag"] == "h3"
     assert _form_of(elements, backups[0]) is None
     assert not _inside(elements, section, app_section)
     _plain_post_with_token(elements, backups[0], token)
@@ -1851,3 +1851,215 @@ def test_tension_see_toggle_queues_lenses(data_dir):
     assert Settings.load().get("thresholds.tension_see") is False
     queued = _lenses_jobs()
     assert [(params, state) for _id, params, state in queued] == [({}, "queued")]
+
+
+# ------------------------------------------- plan 087: headings, Advanced fold, AI order, budget bar
+
+# Plan 087 M6: the six headings in order, each with its sections (section ids `group-<name>`).
+HEADING_SECTIONS = {
+    "general": ["ui", "app"],
+    "accounts": ["accounts", "profiles", "import"],
+    "analysis": ["engine", "tablebase", "thresholds", "lenses", "jobs"],
+    "ai": ["ai", "notes"],
+    "pages": ["dashboard", "games", "mistakes", "openings", "repertoire", "endgames", "training", "report"],
+    "data": ["data"],
+}
+# Plan 087 M5: the fields in the closed Advanced fold of their section.
+ADVANCED_FIELDS = {
+    "ui.port", "ui.poll_seconds",
+    "import.request_gap_seconds", "import.retry_wait_seconds", "import.max_retry_after_seconds",
+    "import.check_wait_seconds", "import.request_timeout_seconds", "import.max_retries",
+    "engine.threads", "engine.hash_mb", "engine.multipv",
+    "tablebase.max_pieces",
+    "lenses.report_games",
+    "jobs.stale_seconds", "jobs.history_size", "jobs.poll_seconds",
+    "ai.max_tokens", "ai.reask_count",
+    "repertoire.max_file_kb",
+    "notes.max_chars", "notes.max_marks",
+    "training.drill_multipv",
+    "app.first_run_done", "app.update_repo", "app.update_check_hours", "app.doctor_engine_seconds",
+    "app.instance_timeout_seconds", "app.start_lock_seconds", "app.data_lock_seconds", "app.restore_max_mb",
+}
+
+
+def _headings(elements):
+    return [i for i, e in enumerate(elements) if "data-heading" in e["attrs"]]
+
+
+def _field_keys():
+    from chess_coach.settings import FIELDS
+
+    return {field.key for field in FIELDS}
+
+
+def test_six_headings_hold_every_section_once(data_dir):
+    """AC-06: six headings in order, each with its sections; every section, every field and the reset and
+    restore links belong to exactly one heading."""
+    _add_profile("lichess", "alice")
+    page = _client(data_dir).get(SETTINGS_URL)
+    assert page.status_code == 200
+    elements = _tree(page.text)
+    headings = _headings(elements)
+
+    assert [elements[i]["attrs"].get("id") for i in headings] == [f"heading-{k}" for k in HEADING_SECTIONS]
+    for heading, key in zip(headings, HEADING_SECTIONS):
+        titles = [i for i, e in enumerate(elements) if e["tag"] == "h2" and _inside(elements, i, heading)]
+        assert len(titles) == 1 and _text(elements[titles[0]]), key
+        sections = [e["attrs"]["id"] for i, e in enumerate(elements)
+                    if e["attrs"].get("id", "").startswith("group-") and e["tag"] == "section"
+                    and _inside(elements, i, heading)]
+        assert sections == [f"group-{name}" for name in HEADING_SECTIONS[key]], key
+
+    def owners(index):
+        return [h for h in headings if _inside(elements, index, h)]
+
+    for index, element in enumerate(elements):
+        if element["tag"] == "section" and element["attrs"].get("id", "").startswith("group-"):
+            assert len(owners(index)) == 1, element["attrs"]["id"]
+    names = {e["attrs"].get("name") for e in elements if e["tag"] in CONTROL_TAGS}
+    hidden_by_design = {"app.first_run_done", "profiles.current", "ai.api_key"}
+    for key in sorted(_field_keys() - hidden_by_design):
+        if key in names:
+            assert len(owners(_control(elements, key))) == 1, key
+    for href in ("/settings/reset", "/settings/restore"):
+        links = [i for i, e in enumerate(elements) if e["tag"] in ("a", "form")
+                 and (e["attrs"].get("href") == href or e["attrs"].get("action", "").startswith(href))]
+        assert links, href
+        assert all(owners(i) == [headings[-1]] for i in links), href
+
+
+def test_settings_nav_and_picker_list_headings(data_dir):
+    """AC-05, AC-06: the section list and the narrow-screen `<select>` show the six headings with their
+    sections, linking to `#group-<name>`."""
+    page = _client(data_dir).get(SETTINGS_URL)
+    elements = _tree(page.text)
+
+    heading_links = [e["attrs"]["data-nav-heading"] for e in elements if "data-nav-heading" in e["attrs"]]
+    assert heading_links == [f"heading-{k}" for k in HEADING_SECTIONS]
+    section_links = [e["attrs"]["href"] for e in elements if "data-nav-section" in e["attrs"]]
+    expected = [f"#group-{name}" for names in HEADING_SECTIONS.values() for name in names]
+    assert section_links == expected
+    picker = [i for i, e in enumerate(elements) if e["tag"] == "select" and e["attrs"].get("id") == "settings-picker"]
+    assert len(picker) == 1
+    groups = [i for i, e in enumerate(elements) if e["tag"] == "optgroup" and e["parent"] == picker[0]]
+    assert len(groups) == 6
+    options = [e["attrs"]["value"] for e in elements if e["tag"] == "option" and e["parent"] in groups]
+    assert options == [link[1:] for link in expected]
+
+
+def test_advanced_fold_holds_exactly_technical_fields(data_dir):
+    """AC-09: each section with technical fields has one closed Advanced fold holding exactly those fields."""
+    _add_profile("lichess", "alice")
+    page = _client(data_dir).get(SETTINGS_URL)
+    elements = _tree(page.text)
+    folds = [i for i, e in enumerate(elements)
+             if e["tag"] == "details" and "settings-group__advanced" in e["attrs"].get("class", "").split()]
+
+    assert folds
+    inside = set()
+    for fold in folds:
+        assert "open" not in elements[fold]["attrs"]
+        summaries = [e for e in elements if e["tag"] == "summary" and e["parent"] == fold]
+        assert len(summaries) == 1 and _text(summaries[0])
+        keys = {n for n in elements[fold]["names"] if "." in n}
+        assert len({key.split(".")[0] for key in keys}) == 1, keys
+        inside |= keys
+    on_page = {n for e in elements for n in e["names"] if "." in n}
+    assert inside == ADVANCED_FIELDS & on_page
+    assert ADVANCED_FIELDS - {"app.first_run_done"} <= on_page
+    # A section has at most one fold.
+    sections = [_section_of(elements, fold) for fold in folds]
+    assert len(sections) == len(set(sections))
+
+
+def test_advanced_fold_labels_polish(data_dir):
+    """AC-09: the fold is labelled in Polish too."""
+    settings = Settings.load()
+    settings.set("ui.language", "pl")
+    settings.save()
+    elements = _tree(_client(data_dir).get(SETTINGS_URL).text)
+    summaries = [_text(e) for i, e in enumerate(elements) if e["tag"] == "summary"
+                 and "settings-group__advanced" in elements[e["parent"]]["attrs"].get("class", "")]
+    assert summaries and all(text == "Zaawansowane" for text in summaries), summaries
+
+
+def test_advanced_field_saves(data_dir):
+    """AC-09: a field in the closed fold is submitted and saved with its section."""
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+
+    response = _save_group(client, page.text, "engine.threads", "3")
+
+    assert response.status_code in (200, 303), response.status_code
+    assert Settings.load().get("engine.threads") == 3
+
+
+def test_ai_section_order(data_dir):
+    """AC-03: in the AI section the key, the model, the budget, the action and the spend line come in that order."""
+    page = _client(data_dir).get(SETTINGS_URL)
+    elements = _tree(page.text)
+    section = _ai_section(elements)
+    names = [e["attrs"]["name"] for i, e in enumerate(elements)
+             if e["tag"] in ("input", "select", "textarea") and e["attrs"].get("name", "").startswith("ai.")
+             and e["attrs"].get("type") != "hidden" and _inside(elements, i, section)]
+    names = list(dict.fromkeys(names))
+    assert names[:4] == ["ai.api_key", "ai.model", "ai.monthly_budget_usd", "ai.budget_action"], names
+    spend_rows = [i for i, e in enumerate(elements) if "data-month-spend" in e["attrs"]]
+    assert len(spend_rows) == 1 and _inside(elements, spend_rows[0], section)
+    action = [i for i, e in enumerate(elements) if e["attrs"].get("name") == "ai.budget_action"]
+    assert action[-1] < spend_rows[0]
+    later = [i for i, e in enumerate(elements) if e["tag"] in ("input", "select", "textarea")
+             and e["attrs"].get("name", "").startswith("ai.") and e["attrs"].get("type") != "hidden"
+             and e["attrs"].get("name") not in names[:4]]
+    assert all(i > spend_rows[0] for i in later)
+    if elements[action[0]]["tag"] == "select":
+        values = [option["attrs"].get("value") for option in _options(elements, action[0])]
+    else:
+        values = [elements[i]["attrs"].get("value") for i in action]
+    assert values == ["nothing", "info", "stop"]
+
+
+def test_explain_per_run_not_on_page(data_dir):
+    """AC-10: the per-run cap is not on the settings page."""
+    page = _client(data_dir).get(SETTINGS_URL)
+    assert "explain_per_run" not in page.text
+
+
+def test_saving_higher_budget_removes_bar(data_dir):
+    """AC-04: an htmx save of a budget above the spend swaps the bar out of band to an empty one."""
+    from chess_coach.ai import spend
+    from chess_coach.ai.client import Usage
+
+    _add_profile("lichess", "alice")
+    settings = Settings.load()
+    settings.set("ai.monthly_budget_usd", 1.0)
+    settings.set("ai.budget_action", "stop")
+    settings.save()
+    conn = db.connect()
+    try:
+        usage = Usage(input_tokens=100, output_tokens=100, cache_read_tokens=0, cache_write_tokens=0)
+        spend.record(conn, usage, 2.0, "claude-haiku-5-5", 0, 0, at=datetime.now().astimezone())
+        conn.commit()
+    finally:
+        conn.close()
+    client = _client(data_dir)
+    page = client.get(SETTINGS_URL)
+    elements = _tree(page.text)
+    bars = [e for e in elements if e["attrs"].get("id") == "budget-bar"]
+    assert len(bars) == 1 and _text(bars[0])
+
+    form = _form_of(elements, _control(elements, "ai.monthly_budget_usd"))
+    values = _form_values(elements, form)
+    values["ai.monthly_budget_usd"] = ["50"]
+    field, token = _csrf_token(page.text)
+    data = {name: (value if len(value) != 1 else value[0]) for name, value in values.items()}
+    data[field] = token
+    response = client.post(_form_url(elements, form), data=data,
+                           headers={"X-CSRF-Token": token, "HX-Request": "true"}, follow_redirects=False)
+
+    assert response.status_code == 200
+    assert Settings.load().get("ai.monthly_budget_usd") == 50
+    swapped = [e for e in _tree(response.text) if e["attrs"].get("id") == "budget-bar"]
+    assert len(swapped) == 1
+    assert swapped[0]["attrs"].get("hx-swap-oob") == "true"
+    assert _text(swapped[0]) == ""

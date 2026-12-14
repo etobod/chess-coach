@@ -1,5 +1,5 @@
 <section class="settings-group accounts" id="{{ section.id }}" aria-labelledby="{{ section.id }}-title">
-  <h2 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h2>
+  <h3 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h3>
   <p class="accounts__help">{{ t('accounts.help') }}</p>
   {% if section.message %}<p class="settings-group__status settings-group__status--ok" role="status">{{ section.message }}</p>{% endif %}
   {% if section.error %}<p class="field__error" id="accounts-error" role="alert">{{ section.error }}</p>{% endif %}
@@ -35,7 +35,7 @@
   {% endif %}
   <form class="accounts__add" method="post" action="/accounts/add" hx-post="/accounts/add" hx-target="closest section" hx-swap="outerHTML" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <h3 class="accounts__add-title">{{ t('accounts.add.title') }}</h3>
+    <h4 class="accounts__add-title">{{ t('accounts.add.title') }}</h4>
     <div class="accounts__add-row">
       <div class="field__stack">
         <label class="field__label" for="account-source">{{ t('accounts.add.source') }}</label>

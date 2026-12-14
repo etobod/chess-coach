@@ -55,6 +55,8 @@ def _drill_view(conn: sqlite3.Connection, drill: dict[str, Any], t: Translate) -
         "hint_square": best[:2],
         "hint_arrow": best[:4],
         "answer_url": f"/train/{drill['id']}/answer",
+        # Where the page script asks for the idea of the best move (B-12).
+        "idea_url": f"/train/{drill['id']}/idea",
         "box": drill["box"],
     }
 

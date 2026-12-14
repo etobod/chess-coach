@@ -15,12 +15,38 @@ from datetime import datetime, timezone
 from chess_coach import __version__, db, jobs, repertoire, resources, updates, winpct
 from chess_coach.ai import models as ai_models
 from chess_coach.ai import spend
-from chess_coach.settings import Field, Settings, SettingsError
+from chess_coach.settings import FIELDS, Field, Settings, SettingsError
 
-# Sections of the page, in the order of `Settings.dc.html`; a field group the list
-# does not name yet goes at the end, so a later plan's group shows without work here.
-GROUP_ORDER = ("ui", "profiles", "import", "engine", "tablebase", "thresholds", "lenses", "notes", "ai", "repertoire",
-               "openings", "dashboard", "mistakes", "endgames", "training", "report", "jobs", "app")
+# The settings page's headings in page order, each with its sections (ids without "group-", B-08).
+# `accounts` and `data` are page sections without settings fields.
+HEADINGS = (
+    ("general", ("ui", "app")),
+    ("accounts", ("accounts", "profiles", "import")),
+    ("analysis", ("engine", "tablebase", "thresholds", "lenses", "jobs")),
+    ("ai", ("ai", "notes")),
+    ("pages", ("dashboard", "games", "mistakes", "openings", "repertoire", "endgames", "training", "report")),
+    ("data", ("data",)),
+)
+PAGE_SECTIONS = ("accounts", "data")
+GROUP_ORDER = tuple(name for _, names in HEADINGS for name in names if name not in PAGE_SECTIONS)
+_unplaced = {field.group for field in FIELDS} - set(GROUP_ORDER)
+if _unplaced:
+    raise RuntimeError(f"settings groups without a heading in HEADINGS: {sorted(_unplaced)}")
+
+
+def headings(sections: list[dict[str, Any]], t: Callable[..., str]) -> list[dict[str, Any]]:
+    """The page's sections under their headings, in heading order; a section no heading names
+    goes under the last one that holds a section, so it still shows."""
+    by_id = {section["id"]: section for section in sections}
+    result = []
+    for key, names in HEADINGS:
+        held = [by_id.pop(f"group-{name}") for name in names if f"group-{name}" in by_id]
+        if held:
+            result.append({"key": key, "id": f"heading-{key}", "title": t(f"settings.heading.{key}"),
+                           "sections": held})
+    if by_id and result:
+        result[-1]["sections"].extend(by_id.values())
+    return result
 # Choices up to this many show as a segmented control, more as a select.
 SEGMENTED_MAX = 4
 # Choices shown as a select whatever their count: their labels are too long for a segment.
@@ -135,6 +161,7 @@ def group_view(settings: Settings, group: str, t: Translate, *, submitted: Mappi
     """One section of the settings page; `update_error` is the App group's refused update action."""
     errors = errors or {}
     fields = []
+    advanced_fields = []
     for field in settings.fields.values():
         if field.group != group:
             continue
@@ -142,10 +169,14 @@ def group_view(settings: Settings, group: str, t: Translate, *, submitted: Mappi
         value = submitted[field.key] if submitted is not None and field.key in submitted else stored
         if field.type == "secret":
             value = ""
-        fields.append(field_view(field, value, t, error=errors.get(field.key), profile_keys=profile_keys,
-                                 is_set=field.type == "secret" and bool(stored)))
+        (advanced_fields if field.advanced else fields).append(
+            field_view(field, value, t, error=errors.get(field.key), profile_keys=profile_keys,
+                       is_set=field.type == "secret" and bool(stored)))
     view = {"name": group, "id": f"group-{group}", "title": t(f"settings.group.{group}"),
-            "fields": fields, "saved": saved, "failed": bool(errors)}
+            "fields": fields, "advanced_fields": advanced_fields,
+            # A field refused on save shows its fold open.
+            "advanced_open": any(f["error"] for f in advanced_fields),
+            "saved": saved, "failed": bool(errors)}
     if group == "thresholds":
         view["win_formula"] = win_formula()
     if group == "ai":
@@ -283,6 +314,19 @@ def month_spend_line(settings: Settings, t: Translate) -> str:
         conn.close()
     return t("settings.ai.month_spend", spend=f"{used:.2f}",
              budget=f"{float(settings.get('ai.monthly_budget_usd')):.2f}")
+
+
+def budget_bar(settings: Settings) -> dict[str, str] | None:
+    """The top bar of every page once this month's spend reaches the budget (D-14): the action
+    (`info` or `stop`) and both amounts in the month-spend line's format; None for no bar."""
+    conn = db.connect()
+    try:
+        state = spend.budget_state(conn, settings, datetime.now(timezone.utc))
+    finally:
+        conn.close()
+    if state is None:
+        return None
+    return {"action": state["action"], "spent": f"{state['spent']:.2f}", "budget": f"{state['budget']:.2f}"}
 
 
 def repertoire_rows(t: Translate, notes: Mapping[str, tuple[str, str]] | None = None) -> list[dict[str, Any]]:

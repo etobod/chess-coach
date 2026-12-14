@@ -158,10 +158,19 @@
   --cc-input-text-w: 280px;
   --cc-select-min: 200px;
   --cc-settings-label-min: 240px;
-  --cc-settings-main-min: 520px;
+  --cc-settings-label-col: 176px;       /* a field's label and help; the control starts right after it, on one line for
+                                           full-width and paired rows alike; only toggles, numbers and two-segment controls pair */
+  --cc-settings-label-share: 40cqi;     /* ...but never more than this share of the section, so a 768 px card keeps room for a select */
+  --cc-settings-pair-gap: var(--cc-space-8); /* the gutter between the two fields of a row */
+  /* the control sits beside its label from 26rem of the section's width, two short fields per row from 46rem (set in app.css) */
   --cc-settings-main-max: 860px;
-  --cc-settings-nav-item: 128px; /* one per line in the side column, several when stacked */
+  --cc-settings-nav-row: 32px;  /* a section row of the side list from 48rem, under its 44px heading row */
+  --cc-settings-picker-h: calc(var(--cc-control-h) + var(--cc-space-2) * 2 + var(--cc-border-w)); /* the phone's sticky section bar */
+  --cc-settings-heading-room: calc(var(--cc-fs-xl) * var(--cc-lh-tight) + var(--cc-space-4) * 2); /* a heading's title above its first section when scrolled to */
   --cc-duration: 120ms;
+  --cc-fold-mark: 7px;          /* the chevron of the Advanced fold */
+  --cc-fold-turn-closed: -45deg; /* points right: closed */
+  --cc-fold-turn-open: 45deg;   /* points down: open */
 
   /* Board themes for the swatches (and the board later) */
   --cc-board-brown-light: #ecdab9;
@@ -208,8 +217,7 @@
 /* Shared page column, settings nav marker, jobs history rows (theme-independent) */
 :root {
   --cc-column-max: calc(var(--cc-side-w) + var(--cc-space-4) + var(--cc-settings-main-max)); /* settings and jobs share one centred column */
-  --cc-nav-line: 3px;           /* brass line on the current settings section */
-  --cc-settings-nav-col: 176px; /* one settings nav cell: fits "Endgame tablebases" on one line */
+  --cc-nav-line: 3px;           /* brass line on the current settings heading and section */
   --cc-jobs-col-job: 180px;     /* history row: each cell's base width; rows wrap into cards when they no longer fit */
   --cc-jobs-col-started: 136px;
   --cc-jobs-col-duration: 64px;
@@ -376,6 +384,8 @@
   --cc-dash-train-icon: 24px;
   --cc-dash-train-text-min: 180px; /* the block's two lines before Start training wraps under them */
   /* one column below 48rem (tiles, board, answer, queue), rail beside the board from 48rem, three columns from 80rem (set in app.css) */
+  --cc-idea-measure: 46ch;        /* the coach's idea of the move: short lines a young player reads at a glance */
+  --cc-lh-idea: 1.6;              /* ...with room between them */
 }
 
 /* Endgames page (theme-independent) */

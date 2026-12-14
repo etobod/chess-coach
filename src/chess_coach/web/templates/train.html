@@ -10,6 +10,47 @@
 {% macro day(iso) -%}
 {%- if iso and iso | length >= 10 -%}{%- set month = iso[5:7] | int -%}{{ iso[8:10] | int }} {{ months[month - 1] if 1 <= month <= 12 else iso[5:7] }} {{ iso[0:4] }}{%- else -%}{{ iso or '' }}{%- endif -%}
 {%- endmacro %}
+{#- The coach's note on the best move under a verdict: after a right answer the script asks at once (the block shows
+    when it does); after a wrong one the block holds only the "Why this move?" button until it is pressed.
+    "Show the continuation" comes right after this block, then the game's explanation fold, inside the same part. -#}
+{% macro idea_block(name, ask) -%}
+<section class="train-idea" data-idea aria-labelledby="train-idea-title-{{ name }}" tabindex="-1"{% if not ask %} hidden{% endif %}>
+  {% if ask %}<button type="button" class="button button--small button--outline train-idea__ask" data-idea-ask>{{ t('train.idea.why') }}</button>{% endif %}
+  <h4 id="train-idea-title-{{ name }}" class="train-idea__title" data-idea-title hidden>{{ t('train.idea.title') }}</h4>
+  <p class="train-idea__status" data-idea-status role="status"></p>
+  <p class="train-idea__text" data-idea-text hidden></p>
+</section>
+{%- endmacro %}
+{#- The engine's continuation, no key and no AI: a button right under the idea (beside its one-line note when there is
+    no key or the budget is reached), opening a strip of the line's moves with back / forward and close; the script
+    fills the moves. -#}
+{% macro line_block(name, has_line) -%}
+<div class="train-line" data-line{% if not has_line %} hidden{% endif %}>
+  <button type="button" class="button button--small button--outline train-line__show" data-line-show>{{ t('train.continuation.show') }}</button>
+  <div class="train-line__strip" role="group" aria-label="{{ t('train.continuation.label') }}" tabindex="-1" data-line-strip hidden>
+    <ol class="train-line__moves" data-line-moves></ol>
+    <div class="train-line__controls">
+      <button type="button" class="board__button train-line__step" data-line-step="prev" aria-label="{{ t('train.continuation.back') }}" title="{{ t('train.continuation.back') }}" aria-keyshortcuts="ArrowLeft">
+        <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M15 6l-6 6 6 6"/></svg>
+      </button>
+      <button type="button" class="board__button train-line__step" data-line-step="next" aria-label="{{ t('train.continuation.forward') }}" title="{{ t('train.continuation.forward') }}" aria-keyshortcuts="ArrowRight">
+        <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
+      <button type="button" class="board__button train-line__close" data-line-close aria-label="{{ t('train.continuation.close') }}" title="{{ t('train.continuation.close') }}">
+        <svg class="board__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+{%- endmacro %}
+{#- The game's own explanation of the played move, already written: a closed fold under the idea, shown whether or not
+    the idea could be written; no fold when the game has none. -#}
+{% macro game_fold(played, text) -%}
+<details class="train-fold" data-game-fold{% if not text %} hidden{% endif %}>
+  <summary class="train-fold__summary">{{ t('train.game_explanation', move=played) }}</summary>
+  <p class="train-fold__text" data-game-fold-text>{{ text or '' }}</p>
+</details>
+{%- endmacro %}
 {% set d = view.drill %}
 {% set a = view.answer %}
 {% set state = a.state if a else 'idle' %}
@@ -90,7 +131,7 @@
   </section>
 
   <div class="train__side">
-    <section class="train-state train-state--{{ state }}" data-train-state="{{ state }}" data-drill="{{ d.id }}" aria-label="{{ t('train.state.label') }}" aria-live="polite">
+    <section class="train-state train-state--{{ state }}" data-train-state="{{ state }}" data-drill="{{ d.id }}" data-idea-url="{{ d.idea_url }}" aria-label="{{ t('train.state.label') }}" aria-live="polite">
       <div class="train-state__part" data-state-part="idle"{% if state != 'idle' %} hidden{% endif %}>
         <h3 class="train-state__title">{{ t('train.idle.title') }}</h3>
         {% if d.date %}<p class="train-state__text" data-game-date="{{ d.date }}"{% if d.opponent %} data-opponent{% endif %}>{% if d.opponent %}{{ t('train.idle.game', date=day(d.date), opponent=d.opponent) }}{% else %}{{ t('train.idle.game_no_opponent', date=day(d.date)) }}{% endif %}</p>
@@ -103,6 +144,9 @@
         <p class="train-verdict train-verdict--wrong" data-slot="played">{{ a.played_san ~ '?' if a and state == 'wrong' else '' }}</p>
         <p class="train-state__text" data-slot="reply-line"{% if a and state == 'wrong' and not a.reply_san %} hidden{% endif %}><span class="train-state__move" data-slot="reply">{{ a.reply_san if a and state == 'wrong' and a.reply_san else '' }}</span> {{ t('train.wrong.reply') }}</p>
         <p class="train-state__text" data-slot="no-reply"{% if not (a and state == 'wrong' and not a.reply_san) %} hidden{% endif %}>{{ t('train.wrong.no_reply') }}</p>
+        {{ idea_block('wrong', true) }}
+        {{ line_block('wrong', a and state == 'wrong' and a.continuation) }}
+        {{ game_fold(d.played, a.game_explanation if a and state == 'wrong' else none) }}
         <div class="train-state__actions">
           <a class="button train-state__retry" href="/train?drill={{ d.id }}" data-retry>{{ t('train.wrong.retry') }}</a>
         </div>
@@ -112,6 +156,9 @@
         <h3 class="train-state__title train-state__title--right">{{ t('train.right.title') }}</h3>
         <p class="train-verdict train-verdict--right" data-slot="played">{{ a.played_san ~ '!' if a and state == 'right' else '' }}</p>
         <p class="train-state__text" data-slot="first-choice"{% if not (a and state == 'right' and a.best_san and a.best_san != a.played_san) %} hidden{% endif %}>{% if a and a.best_san %}{{ t('train.right.first_choice', move=a.best_san) }}{% endif %}</p>
+        {{ idea_block('right', false) }}
+        {{ line_block('right', a and state == 'right' and a.continuation) }}
+        {{ game_fold(d.played, a.game_explanation if a and state == 'right' else none) }}
         <p class="train-state__note" data-slot="schedule">{% if a and state == 'right' %}{% if a.scheduled and a.interval_days is not none %}{{ t('train.right.next_review', days=plural('train.days', a.interval_days), date=day(a.next_review_on)) }}{% else %}{{ t('train.right.not_scheduled') }}{% endif %}{% endif %}</p>
         <div class="train-state__actions">
           <a class="button button--primary" href="{{ view.next_href }}" data-next>{{ t('train.right.next') if view.next_href != '/train' else t('train.right.finish') }}</a>
@@ -147,10 +194,15 @@
     'firstChoice': t('train.right.first_choice'),
     'checking': t('train.form.checking'),
     'illegal': t('train.form.illegal'),
-    'failed': t('train.form.failed')
+    'failed': t('train.form.failed'),
+    'ideaWriting': t('train.idea.writing'),
+    'ideaNoKey': t('train.idea.no_key'),
+    'ideaBudget': t('train.idea.budget'),
+    'ideaFailed': t('train.idea.failed')
   } %}
   <script type="application/json" data-train-texts>{{ texts | tojson }}</script>
+  <script type="application/json" data-train-line>{{ (a.continuation if a and a.continuation else none) | tojson }}</script>
   {% endif %}
 </div>
-{% if d and not view.empty %}<script src="/static/js/board_look_logic.js"></script><script src="/static/js/train_logic.js"></script><script type="module" src="/static/js/train.js"></script>{% endif %}
+{% if d and not view.empty %}<script src="/static/js/board_look_logic.js"></script><script src="/static/js/game_view_logic.js"></script><script src="/static/js/train_logic.js"></script><script type="module" src="/static/js/train.js"></script>{% endif %}
 {% endblock %}

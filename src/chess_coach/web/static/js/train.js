@@ -1,4 +1,5 @@
-// The /train page: the drill board with move input, the typed answer, the result states and the hints.
+// The /train page: the drill board with move input, the typed answer, the result states, the idea of the best
+// move and the hints.
 // The pure logic (move text, hint steps, result state, hint overlays) is TrainLogic (train_logic.js), read at
 // call time; the board extensions come from board_overlays.js, as on every board of the app.
 import {Chessboard, COLOR, BORDER_TYPE, INPUT_EVENT_TYPE} from "../vendor/cm-chessboard/src/Chessboard.js"
@@ -159,6 +160,220 @@ function start(root) {
         showHints()
     }
 
+    // ---- the idea of the best move (a coach's note under the verdict)
+
+    let ideaUrl = panel.dataset.ideaUrl || ""
+    let ideaTicket = 0 // a newer ask or a clear makes an answer still on its way stale
+
+    function ideaParts(name) {
+        const block = part(name).querySelector("[data-idea]")
+        return {
+            block: block,
+            ask: block.querySelector("[data-idea-ask]"),
+            title: block.querySelector("[data-idea-title]"),
+            status: block.querySelector("[data-idea-status]"),
+            text: block.querySelector("[data-idea-text]")
+        }
+    }
+
+    function clearIdea() {
+        ideaTicket++
+        for (const name of ["wrong", "right"]) {
+            const idea = ideaParts(name)
+            idea.title.hidden = true
+            idea.status.textContent = ""
+            idea.text.textContent = ""
+            idea.text.hidden = true
+            if (idea.ask) idea.ask.hidden = false
+            idea.block.hidden = !idea.ask
+            const fold = part(name).querySelector("[data-game-fold]")
+            fold.open = false
+            fold.hidden = true
+            fold.querySelector("[data-game-fold-text]").textContent = ""
+        }
+    }
+
+    // the game's own explanation of the played move: a closed fold under the idea, none when there is no text
+    function showFold(name, text) {
+        const fold = part(name).querySelector("[data-game-fold]")
+        fold.open = false
+        fold.querySelector("[data-game-fold-text]").textContent = text || ""
+        fold.hidden = !text
+    }
+
+    async function askIdea(name) {
+        const idea = ideaParts(name)
+        if (!ideaUrl) return
+        const ticket = ++ideaTicket
+        const hadFocus = idea.ask && document.activeElement === idea.ask
+        if (idea.ask) idea.ask.hidden = true
+        idea.block.hidden = false
+        idea.title.hidden = false
+        idea.status.textContent = texts.ideaWriting
+        if (hadFocus) idea.block.focus()
+        const token = document.querySelector('meta[name="csrf-token"]')
+        const data = new FormData()
+        data.set("csrf_token", form.querySelector("[name=csrf_token]").value)
+        let json = null
+        try {
+            const response = await fetch(ideaUrl, {
+                method: "POST",
+                body: data,
+                headers: {"Accept": "application/json", "X-CSRF-Token": token ? token.content : ""},
+                credentials: "same-origin"
+            })
+            if (response.ok) json = await response.json()
+        } catch (error) {
+            json = null
+        }
+        if (ticket !== ideaTicket) return
+        const result = logic().ideaResult(json)
+        if (result.text) {
+            idea.text.textContent = result.text
+            idea.text.hidden = false
+            idea.status.textContent = ""
+        } else {
+            idea.status.textContent = texts[result.note]
+        }
+    }
+
+    ideaParts("wrong").ask.addEventListener("click", () => askIdea("wrong"))
+    panel.querySelector("[data-next]").addEventListener("click", () => {
+        clearIdea()
+        clearLine()
+    })
+
+    // ---- the engine's continuation, stepped on the board (no key, no AI)
+
+    const lineNode = root.querySelector("[data-train-line]")
+    let line = lineNode ? logic().resultState({continuation: JSON.parse(lineNode.textContent)}).continuation : null
+    let lineIndex = 0
+    let lineOpen = null // the part whose strip is open
+    // the board as the answer left it, for the close button: position, last move and the reply's arrow
+    let answerView = {fen: holder.dataset.fen, last: squaresOf(holder.dataset.lastMove), arrow: mode === "wrong" ? squaresOf(holder.dataset.reply) : null}
+
+    function lineParts(name) {
+        const block = part(name).querySelector("[data-line]")
+        return {
+            block: block,
+            show: block.querySelector("[data-line-show]"),
+            strip: block.querySelector("[data-line-strip]"),
+            moves: block.querySelector("[data-line-moves]"),
+            prev: block.querySelector('[data-line-step="prev"]'),
+            next: block.querySelector('[data-line-step="next"]')
+        }
+    }
+
+    function drawLine() {
+        if (!lineOpen || !line) return
+        const parts = lineParts(lineOpen)
+        const count = line.fens.length
+        const shown = logic().lineShown(line, drillFen, lineIndex)
+        board.setPosition(shown.fen, true)
+        board.setLastMove(shown.lastMove)
+        parts.moves.querySelectorAll("[data-line-move]").forEach((move) => {
+            const current = Number(move.dataset.lineMove) === lineIndex
+            if (current) move.setAttribute("aria-current", "step")
+            else move.removeAttribute("aria-current")
+        })
+        parts.prev.setAttribute("aria-disabled", String(lineIndex <= 0))
+        parts.next.setAttribute("aria-disabled", String(lineIndex >= count))
+    }
+
+    function goLine(action, index) {
+        if (!lineOpen || !line) return
+        const count = line.fens.length
+        lineIndex = action ? logic().lineStep(action, lineIndex, count) : Math.max(0, Math.min(count, index))
+        drawLine()
+    }
+
+    function fillMoves(parts) {
+        parts.moves.textContent = ""
+        const numbers = logic().lineNumbers(drillFen, line.san.length)
+        line.san.forEach((san, i) => {
+            const item = document.createElement("li")
+            item.className = "train-line__item"
+            if (numbers[i]) {
+                const number = document.createElement("span")
+                number.className = "train-line__number"
+                number.textContent = numbers[i]
+                item.append(number)
+            }
+            const move = document.createElement("button")
+            move.type = "button"
+            move.className = "train-line__move"
+            move.tabIndex = -1
+            move.dataset.lineMove = String(i + 1)
+            move.textContent = san
+            item.append(move)
+            parts.moves.append(item)
+        })
+    }
+
+    function openLine(name) {
+        if (!line) return
+        const parts = lineParts(name)
+        fillMoves(parts)
+        lineOpen = name
+        lineIndex = 0
+        parts.show.hidden = true
+        parts.strip.hidden = false
+        board.removeArrows()
+        drawLine()
+        parts.strip.focus()
+    }
+
+    // close the strip; `restore` puts the board back as the answer left it
+    function closeLine(restore) {
+        if (!lineOpen) return
+        const parts = lineParts(lineOpen)
+        lineOpen = null
+        parts.strip.hidden = true
+        parts.moves.textContent = ""
+        parts.show.hidden = false
+        if (!restore) return
+        board.setPosition(answerView.fen, false)
+        board.setLastMove(answerView.last)
+        board.removeArrows()
+        if (answerView.arrow) board.addArrow(REPLY, answerView.arrow[0], answerView.arrow[1])
+        parts.show.focus()
+    }
+
+    // a new answer, Try again or Next: no strip and no button until an answer brings a line
+    function clearLine() {
+        closeLine(false)
+        line = null
+        for (const name of ["wrong", "right"]) lineParts(name).block.hidden = true
+    }
+
+    function showLine(name, continuation) {
+        line = continuation
+        lineParts(name).block.hidden = !line
+    }
+
+    for (const name of ["wrong", "right"]) {
+        const parts = lineParts(name)
+        parts.show.addEventListener("click", () => openLine(name))
+        parts.block.querySelector("[data-line-close]").addEventListener("click", () => closeLine(true))
+        parts.prev.addEventListener("click", () => goLine("prev"))
+        parts.next.addEventListener("click", () => goLine("next"))
+        parts.moves.addEventListener("click", (event) => {
+            const move = event.target.closest("[data-line-move]")
+            if (move) goLine(null, Number(move.dataset.lineMove))
+        })
+        parts.strip.addEventListener("keydown", (event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey) return
+            const action = {ArrowLeft: "prev", ArrowRight: "next", Home: "first", End: "last"}[event.key]
+            if (action) {
+                event.preventDefault()
+                goLine(action)
+            } else if (event.key === "Escape") {
+                event.preventDefault()
+                closeLine(true)
+            }
+        })
+    }
+
     function reviewText(result) {
         if (!result.scheduled || result.intervalDays === null) return texts.notScheduled
         const days = texts.days[String(result.intervalDays)] || String(result.intervalDays)
@@ -175,6 +390,12 @@ function start(root) {
         board.removeArrows()
         board.setHinted(null)
         engineOff.hidden = result.checkedWithEngine
+        if (json && json.idea_url) ideaUrl = json.idea_url
+        clearIdea()
+        clearLine()
+        answerView = {fen: result.fen || drillFen, last: squaresOf(json.played_uci), arrow: result.arrow}
+        showLine(result.state, result.continuation)
+        showFold(result.state, result.gameExplanation)
         if (result.state === "wrong") {
             const wrong = part("wrong")
             slot("played", wrong).textContent = (result.playedSan || "") + "?"
@@ -193,6 +414,7 @@ function start(root) {
             slot("schedule", right).textContent = reviewText(result)
             show("right")
             panel.querySelector("[data-next]").focus()
+            askIdea("right")
         }
     }
 
@@ -201,6 +423,8 @@ function start(root) {
         board.setLastMove(null)
         board.removeArrows()
         engineOff.hidden = true
+        clearIdea()
+        clearLine()
         message.textContent = ""
         show("idle")
     }
@@ -285,6 +509,8 @@ function start(root) {
         if (reply) board.addArrow(REPLY, reply[0], reply[1])
     }
     show(mode)
+    // a page rendered after a form answer: the idea of a right answer is asked for at once, as after a script answer
+    if (mode === "right") askIdea("right")
 }
 
 const root = document.querySelector("[data-train]")

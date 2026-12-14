@@ -32,6 +32,8 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from chess_coach import (annotations, backup, db, drills, exports, games, i18n, jobs, notes, paths, profiles,
                           repertoire, resources, updates)
+from chess_coach.ai import client as ai_client
+from chess_coach.ai import idea
 from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
 from chess_coach.engine.setup import find_engine
 from chess_coach.launcher import autostart
@@ -244,7 +246,12 @@ def create_app(
         if not context.get("bare"):
             # The top-bar progress line of the running job, on every page.
             base["jobline"] = jobs_view.view(settings, base["t"])
+            # The AI budget bar (D-14), read per request so a saved change shows without a restart.
+            base["budget_bar"] = settings_view.budget_bar(settings)
         base.update(context)
+        if template == "settings.html":
+            # The settings page's sections under their six headings (B-08), for every way it is drawn.
+            base["headings"] = settings_view.headings(base["sections"], base["t"])
         return templates.TemplateResponse(request, template, base)
 
     def board_look(settings: Settings) -> dict[str, Any]:
@@ -566,11 +573,54 @@ def create_app(
             # The local date, as the drills job and seed use for `due_on`.
             today = date.today()
             result.update(drills.record_answer(conn, drill_id, result["correct"], hints, settings, today))
+            result["idea_url"] = f"/train/{drill_id}/idea"
+            # The game's stored explanation of this mistake, shown in a closed fold (B-16); no Claude call.
+            result["game_explanation"] = games.stored_explanation(conn, settings, int(drill["game_id"]),
+                                                                  int(drill["ply"]))
+            # The drill's own stored line from its best move, to step on the board (B-17); no key, no AI.
+            line = games._line(drill["fen"], idea.drill_line(conn, drill))
+            result["continuation"] = line if line is not None and len(line["san"]) >= 2 else None
         finally:
             conn.close()
         if "application/json" in request.headers.get("accept", ""):
             return JSONResponse(result)
         return train_response(request, settings, profile.id, answer=result, drill_id=drill_id)
+
+    @app.post("/train/{drill_id}/idea")
+    async def train_idea(request: Request, drill_id: int) -> Response:
+        # A Claude call takes seconds: off the event loop, as the answer check is.
+        return await run_in_threadpool(train_idea_sync, drill_id)
+
+    def train_idea_sync(drill_id: int) -> Response:
+        """The idea of the drill's best move (B-12) as JSON `{"status", "text"}`: `no_key`, `budget` or
+        `no_line` with no call; `ok` with the text; `failed` for a stored failed check or refusal;
+        `error` when the call fails."""
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        conn = db.connect()
+        try:
+            drill = drills.get_drill(conn, drill_id, profile.id)
+            if drill is None:
+                return PlainTextResponse("Not Found", status_code=404)
+            # A stored text costs nothing: it shows even without a key or with Stop reached (B-13).
+            kept = idea.stored(conn, idea.input_key(conn, settings, drill)[0])
+            if kept is not None and kept["status"] == "ok" and kept["text"]:
+                return JSONResponse({"status": "ok", "text": kept["text"]})
+            status = idea.idea_status(conn, settings, drill)
+            if status is not None:
+                return JSONResponse({"status": status, "text": None})
+            try:
+                found = idea.idea_one(conn, ai_client.ClaudeClient(settings), settings, drill)
+            except ai_client.AiError:
+                logger.exception("training idea: drill %s could not be explained", drill_id)
+                return JSONResponse({"status": "error", "text": None})
+        finally:
+            conn.close()
+        if found["status"] == "ok" and found["text"]:
+            return JSONResponse({"status": "ok", "text": found["text"]})
+        return JSONResponse({"status": "failed", "text": None})
 
     def train_response(request: Request, settings: Settings, profile_id: int,
                        answer: dict[str, Any] | None = None, drill_id: int | None = None) -> HTMLResponse:
@@ -665,16 +715,14 @@ def create_app(
 
     def settings_sections(settings: Settings, t: settings_view.Translate,
                           accounts_section: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        """Every group of the settings page, with Accounts after the interface group and Data after the App
-        group (mockup order)."""
+        """Every section of the settings page in heading order (`settings_view.HEADINGS`); Accounts and
+        Data are page sections of their own headings."""
         choices = profile_choices()
         sections = [settings_view.group_view(settings, group, t, profile_keys=choices)
                     for group in settings_view.groups(settings)]
-        place = next((i + 1 for i, s in enumerate(sections) if s["name"] == "ui"), 0)
-        sections.insert(place, accounts_section or accounts_view(t))
-        # The Data group follows the App group, as a group of its own (mockup order).
-        place = next((i + 1 for i, s in enumerate(sections) if s.get("name") == "app"), len(sections))
-        sections.insert(place, data_view(settings, t))
+        sections += [accounts_section or accounts_view(t), data_view(settings, t)]
+        order = [f"group-{name}" for _, names in settings_view.HEADINGS for name in names]
+        sections.sort(key=lambda s: order.index(s["id"]) if s["id"] in order else len(order))
         return sections
 
     @app.get("/settings", response_class=HTMLResponse)
@@ -684,12 +732,18 @@ def create_app(
         return page(request, "settings.html", "settings", sections=settings_sections(settings, t))
 
     def group_response(request: Request, settings: Settings, section: dict[str, Any],
-                       refresh: bool = False) -> Response:
-        """The saved or refused group: the section alone for htmx, else the whole page."""
+                       refresh: bool = False, bar_changed: bool = False) -> Response:
+        """The saved or refused group: the section alone for htmx, else the whole page.
+
+        `bar_changed`: the save changed the AI budget bar, so the htmx answer also carries the bar
+        out of band and it appears or goes at once."""
         if request.headers.get("hx-request") == "true":
+            extra: dict[str, Any] = {}
+            if bar_changed:
+                extra = {"bar_oob": True, "budget_bar": settings_view.budget_bar(settings)}
             response = templates.TemplateResponse(
                 request, "settings_group.html",
-                {**_look(settings), "section": section, "csrf_token": csrf_token(request)})
+                {**_look(settings), "section": section, "csrf_token": csrf_token(request), **extra})
             if refresh:
                 response.headers["HX-Refresh"] = "true"
             return response
@@ -697,7 +751,7 @@ def create_app(
             t = i18n.translator(settings.get("ui.language"))
             sections = [section if s.get("name") == section["name"] else s
                         for s in settings_sections(Settings.load(), t)]
-            return page(request, "settings.html", "settings", sections=sections)
+            return page(request, "settings.html", "settings", sections=sections, refused=section["id"])
         return RedirectResponse(f"/settings#{section['id']}", status_code=303)
 
     def reset_page(request: Request, error: str | None = None, status_code: int = 200,
@@ -832,7 +886,7 @@ def create_app(
         if error and request.headers.get("hx-request") != "true":
             # A plain form POST would be redirected and lose the error: the whole page shows it.
             sections = [section if s.get("name") == "app" else s for s in settings_sections(settings, t)]
-            response = page(request, "settings.html", "settings", sections=sections)
+            response = page(request, "settings.html", "settings", sections=sections, refused=section["id"])
             response.status_code = 400
             return response
         return group_response(request, settings, section)
@@ -898,6 +952,7 @@ def create_app(
         explain_before = jobs.explain_values(settings)
         training_before = jobs.training_values(settings)
         autostart_before = settings.get(AUTOSTART_KEY)
+        bar_before = settings_view.budget_bar(settings)
         t = i18n.translator(settings.get("ui.language"))
         form = await request.form()
         choices = profile_choices()
@@ -922,7 +977,8 @@ def create_app(
         t = i18n.translator(settings.get("ui.language"))
         section = settings_view.group_view(settings, group, t, profile_keys=choices, saved=True)
         changed_look = before != (settings.get("ui.theme"), settings.get("ui.language"))
-        return group_response(request, settings, section, refresh=changed_look)
+        bar_changed = settings_view.budget_bar(settings) != bar_before
+        return group_response(request, settings, section, refresh=changed_look, bar_changed=bar_changed)
 
     def repertoire_response(request: Request, color: str, kind: str, text: str) -> Response:
         """The Repertoire section after an upload or a removal; an error keeps the old file.
@@ -940,7 +996,7 @@ def create_app(
                 {**_look(settings), "section": section, "csrf_token": csrf_token(request)})
         if kind == "error":
             sections = [section if s.get("name") == "repertoire" else s for s in settings_sections(settings, t)]
-            response = page(request, "settings.html", "settings", sections=sections)
+            response = page(request, "settings.html", "settings", sections=sections, refused=section["id"])
             response.status_code = 400
             return response
         return RedirectResponse(f"/settings#{section['id']}", status_code=303)
@@ -1072,7 +1128,8 @@ def create_app(
             return response
         if section["error"]:
             t = i18n.translator(settings.get("ui.language"))
-            return page(request, "settings.html", "settings", sections=settings_sections(settings, t, section))
+            return page(request, "settings.html", "settings", sections=settings_sections(settings, t, section),
+                        refused=section["id"])
         return RedirectResponse(f"/settings#{section['id']}", status_code=303)
 
     def save_choice(changes: dict[str, Any], only_if_empty: tuple[str, ...] = ()) -> None:

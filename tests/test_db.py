@@ -474,3 +474,48 @@ def test_0018_see_tension_job(tmp_path, data_dir, name, analysed, queued_lenses,
         assert [tuple(row) for row in _lenses_jobs(upgraded)] == expected
     finally:
         upgraded.close()
+
+
+def test_0019_drill_ideas(tmp_path, data_dir):
+    """Plan 087 M8: a database at 0018 gets `drill_ideas`, one row per input hash, kept with its drill."""
+    path = tmp_path / "at_0018.sqlite3"
+    old = db.connect(path, migrations_dir=_migrations_until(tmp_path, 18))
+    try:
+        assert old.execute("PRAGMA user_version").fetchone()[0] == 18
+        assert old.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'drill_ideas'").fetchone()[0] == 0
+        old.execute("INSERT INTO profiles (id, source, username) VALUES (1, 'lichess', 'alice')")
+        old.execute("INSERT INTO games (id, profile_id, source_game_id, color, result, pgn)"
+                    " VALUES (1, 1, 'g1', 'white', 'win', '')")
+        for drill, ply in ((1, 5), (2, 7)):
+            old.execute("INSERT INTO drills (id, game_id, ply, fen, best_move_uci, box, due_on, source)"
+                        " VALUES (?, 1, ?, '8/8/8/8/8/8/8/8 w - - 0 1', 'e2e4', 1, '2026-12-01', 'auto')",
+                        (drill, ply))
+        old.commit()
+    finally:
+        old.close()
+
+    upgraded = db.connect(path)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == db.migrations()[-1][0]
+
+        def insert(drill_id, input_hash, status, text):
+            upgraded.execute(
+                "INSERT INTO drill_ideas (drill_id, input_hash, language, model, prompt_version, status, text,"
+                " created_at) VALUES (?, ?, 'en', 'claude-haiku-5-5', 1, ?, ?, '2026-12-14 10:00:00')",
+                (drill_id, input_hash, status, text))
+
+        insert(1, "h1", "ok", "The knight takes the centre.")
+        insert(1, "h2", "failed_check", None)
+        insert(2, "h3", "refused", None)
+        upgraded.commit()
+        with pytest.raises(sqlite3.IntegrityError):
+            insert(2, "h1", "ok", "Same input twice.")
+        with pytest.raises(sqlite3.IntegrityError):
+            insert(2, "h4", "pending", None)
+        upgraded.rollback()
+
+        upgraded.execute("DELETE FROM drills WHERE id = 1")
+        upgraded.commit()
+        assert upgraded.execute("SELECT drill_id, input_hash FROM drill_ideas").fetchall() == [(2, "h3")]
+    finally:
+        upgraded.close()

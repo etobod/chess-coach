@@ -46,6 +46,7 @@
     </div>
     {% if jobline %}{% include "jobline.html" %}{% endif %}
   </header>
+  {% include "budget_bar.html" %}
   {% endif %}
   <main id="main" class="page{% if bare %} page--bare{% endif %}">
     {% block content %}{% endblock %}
@@ -58,34 +59,6 @@
       if (here && nav.scrollWidth > nav.clientWidth) {
         nav.scrollLeft = here.offsetLeft - nav.offsetLeft - (nav.clientWidth - here.offsetWidth) / 2;
       }
-      /* settings: mark the section being read in the side nav */
-      var links = Array.prototype.slice.call(document.querySelectorAll(".settings__nav-item"));
-      if (!links.length) return;
-      var queued = false;
-      function mark() {
-        queued = false;
-        var line = window.innerHeight / 3;
-        var atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 1;
-        var current = links[0];
-        links.forEach(function (a) {
-          var section = document.getElementById(a.hash.slice(1));
-          if (section && (atEnd || section.getBoundingClientRect().top <= line)) current = a;
-        });
-        if (atEnd && location.hash) {
-          links.forEach(function (a) { if (a.hash === location.hash) current = a; });
-        }
-        links.forEach(function (a) {
-          if (a === current) a.setAttribute("aria-current", "location");
-          else a.removeAttribute("aria-current");
-        });
-      }
-      function queue() {
-        if (!queued) { queued = true; window.requestAnimationFrame(mark); }
-      }
-      window.addEventListener("scroll", queue, { passive: true });
-      window.addEventListener("resize", queue);
-      window.addEventListener("hashchange", queue);
-      mark();
     })();
   </script>
 </body>

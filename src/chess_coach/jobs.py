@@ -605,7 +605,7 @@ def _review_rows(conn: sqlite3.Connection) -> list[tuple]:
 
 def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
     """Review the notes, then explain the badged mistakes, that have nothing stored for their current input yet,
-    within the run's cap and the month's budget.
+    all of them in one run unless the budget action stops it (`spend.budget_blocks`).
 
     A note is reviewed only on a current key moment (D-10); the notes come first, since a note just saved is
     what queued the job.
@@ -620,7 +620,6 @@ def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, pro
         return stats
     language = explain.language(settings)
     model = settings.get("ai.model")
-    cap = int(settings.get("ai.explain_per_run"))
     client = ClaudeClient(settings)
     first_usage = conn.execute("SELECT COALESCE(MAX(id), 0) FROM ai_usage").fetchone()[0]
     facts_of: dict[int, Any] = {}
@@ -654,15 +653,15 @@ def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, pro
                           conn, client, settings, game_facts, mistake, language),
                       "written"))
 
-    progress(0, min(len(tasks), cap), None)
+    # Only what still waits counts, once: 3 new mistakes read "of 3", not "of" every stored one too.
+    waiting_tasks = [task for task in tasks if not task[2]()]
+    total = len(waiting_tasks)
+    progress(0, total, None)
     asked = 0
-    for game_id, ply, done, ask, written in tasks:
+    for game_id, ply, done, ask, written in waiting_tasks:
         if done():
             continue
-        if asked >= cap:
-            stats["stopped"] = "cap"
-            break
-        if spend.budget_left(conn, settings, dt.datetime.now(dt.timezone.utc)) <= 0:
+        if spend.budget_blocks(conn, settings, dt.datetime.now(dt.timezone.utc)):
             stats["stopped"] = "budget"
             break
         asked += 1
@@ -682,7 +681,7 @@ def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, pro
             # `ok`, `failed_check` or `refused`.
             outcome = written if stored.get("status") == "ok" else str(stored.get("status"))
             stats[outcome] = stats.get(outcome, 0) + 1
-        progress(asked, min(len(tasks), cap), None)
+        progress(asked, total, None)
     spent = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM ai_usage WHERE id > ?", (first_usage,)).fetchone()
     stats["cost_usd"] = round(float(spent[0]), 6)
     return stats

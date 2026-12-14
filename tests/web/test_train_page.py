@@ -544,3 +544,246 @@ def test_queue_from_settings(data_dir):
     settings.save()
     root = _page(TestClient(create_app(data_dir), base_url=BASE_URL), "/train")
     assert len(_with(root, "data-queue-item")) == 1
+
+
+# ---------------------------------------------------------------- plan 087 M8-M10: the idea of the move
+#
+# API assumptions kept in one place (plan 087 M8/M9 fix the route and the JSON names):
+# - `POST /train/<id>/idea` answers JSON `{"status", "text"}`: `no_key` or `budget` with no call, `ok` with
+#   the text; the answer JSON adds `idea_url`, `continuation` (None without a stored line of two moves or
+#   more, else a dict whose `san` lists the moves) and `game_explanation` (the game's stored text or None);
+# - the drill's stored line is a `positions` row with `line_multipv >= 2`, its first line from the best move;
+# - every `ClaudeClient` gets a fake SDK by wrapping `__init__`, as in tests/test_ai_job.py.
+
+import json  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+import pytest  # noqa: E402
+
+from chess_coach.ai.client import ClaudeClient, Usage  # noqa: E402
+
+import test_ai_job  # noqa: E402
+
+IDEA_FEN = test_ai_job._middle(30)
+IDEA_PLY = test_ai_job._BADGED_PLY
+IDEA_BEST = "d2d4"
+IDEA_LINE = ["d2d4", "d7d5", "b1c3"]  # d4 d5 Nc3
+IDEA_TEXT = "d4 takes the centre. Black answers d5, and Nc3 then brings a knight out."
+
+
+class _IdeaSdk:
+    """Answers an explanation request (schema with a category) with test_ai_job's text and an idea request
+    with IDEA_TEXT; records every call."""
+
+    def __init__(self):
+        self.calls = []
+        self.messages = SimpleNamespace(stream=self._stream, create=self._create)
+
+    def _respond(self, kwargs):
+        self.calls.append(kwargs)
+        properties = kwargs["output_config"]["format"]["schema"]["properties"]
+        if "category" in properties:
+            return test_ai_job._answer(properties["category"]["enum"][0])
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps({"explanation": IDEA_TEXT}))],
+            usage=SimpleNamespace(input_tokens=800, output_tokens=300, cache_read_input_tokens=0,
+                                  cache_creation_input_tokens=0),
+        )
+
+    def _stream(self, **kwargs):
+        return test_ai_job._FakeStream(self._respond(kwargs))
+
+    def _create(self, **kwargs):
+        return self._respond(kwargs)
+
+
+@pytest.fixture
+def idea_sdk(monkeypatch):
+    holder = SimpleNamespace(sdk=_IdeaSdk())
+    real_init = ClaudeClient.__init__
+
+    def init(self, settings, *args, **kwargs):
+        real_init(self, settings, sdk=holder.sdk)
+
+    monkeypatch.setattr(ClaudeClient, "__init__", init)
+    return holder
+
+
+def _idea_setup(data_dir, api_key="sk-test", explained=True, with_line=True):
+    """Alice's analysed game with the blunder at ply 41 and its drill (best d4); returns the drill id.
+    With `explained` the game's explanation is written by the explain job first."""
+    from chess_coach.drills import add_drill
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    test_ai_job._settings(api_key=api_key)
+    settings = Settings.load()
+    settings.set("profiles.current", "lichess:alice")
+    settings.save()
+    conn = db.connect()
+    try:
+        profile_id = conn.execute(
+            "INSERT INTO profiles (source, username, created_at) VALUES ('lichess', 'alice', '2026-01-01')"
+        ).lastrowid
+        game_id = test_ai_job._insert_game(conn, profile_id, "idea0001", "2026-11-01T10:00:00Z", IDEA_FEN)
+        if with_line:
+            conn.execute(
+                "INSERT INTO positions (fen_key, engine_key, depth, score_cp, score_mate, best_move_uci, pv_uci,"
+                " line_scores_json, line_multipv) VALUES (?, 'drill-engine', 14, 40, NULL, ?, ?, ?, 2)",
+                (" ".join(IDEA_FEN.split()[:4]), IDEA_BEST, json.dumps([IDEA_LINE, ["c2c4", "e7e5"]]),
+                 json.dumps([[40, None], [10, None]])),
+            )
+        conn.commit()
+        drill_id = add_drill(conn, game_id, IDEA_PLY, "auto", IDEA_BEST, date.today())
+        conn.commit()
+    finally:
+        conn.close()
+    if explained and api_key:
+        test_ai_job._run_explain()
+    return drill_id
+
+
+def _idea_post(client, url, data=None, with_token=True):
+    page = client.get("/")
+    field, token = _csrf_token(page.text)
+    data = dict(data or {})
+    headers = dict(JSON)
+    if with_token:
+        data[field] = token
+        data["csrf_token"] = token
+        headers["X-CSRF-Token"] = token
+    return client.post(url, data=data, headers=headers, follow_redirects=False)
+
+
+def _usage_count():
+    conn = db.connect()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM ai_usage").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_answer_json_has_idea_continuation_and_game_explanation(data_dir, idea_sdk):
+    """AC-13, AC-16, AC-17: the answer gives the idea route, the drill's stored line to step and the game's
+    stored explanation; giving them makes no Claude call."""
+    drill_id = _idea_setup(data_dir)
+    calls = len(idea_sdk.sdk.calls)
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+
+    response = _idea_post(client, f"/train/{drill_id}/answer", {"move": "d4", "hints": "0"})
+
+    assert response.status_code == 200, response.status_code
+    answer = response.json()
+    assert answer["correct"] is True
+    assert answer["idea_url"] == f"/train/{drill_id}/idea"
+    assert answer["continuation"]["san"] == ["d4", "d5", "Nc3"]
+    assert answer["game_explanation"] == test_ai_job.TEXT
+    assert len(idea_sdk.sdk.calls) == calls
+
+
+def test_answer_json_without_line_or_explanation(data_dir, idea_sdk):
+    """AC-16, AC-17: without the game's explanation there is none, without a stored line no continuation;
+    a wrong answer gets the idea route too."""
+    drill_id = _idea_setup(data_dir, explained=False, with_line=False)
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+
+    answer = _idea_post(client, f"/train/{drill_id}/answer", {"move": "a3", "hints": "0"}).json()
+
+    assert answer["correct"] is False
+    assert answer["idea_url"] == f"/train/{drill_id}/idea"
+    assert answer["game_explanation"] is None
+    assert answer["continuation"] is None
+    assert idea_sdk.sdk.calls == []
+
+
+def test_idea_route_writes_once_and_reuses(data_dir, idea_sdk):
+    """AC-14, AC-15, AC-18: the first ask writes the text and records its spend; the second makes no call."""
+    drill_id = _idea_setup(data_dir, explained=False)
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+
+    first = _idea_post(client, f"/train/{drill_id}/idea")
+    assert first.status_code == 200, first.status_code
+    assert first.json() == {"status": "ok", "text": IDEA_TEXT}
+    assert len(idea_sdk.sdk.calls) == 1
+    assert _usage_count() == 1
+
+    again = _idea_post(client, f"/train/{drill_id}/idea")
+    assert again.json() == {"status": "ok", "text": IDEA_TEXT}
+    assert len(idea_sdk.sdk.calls) == 1
+    assert _usage_count() == 1
+
+
+def test_idea_route_no_key_and_budget_no_call(data_dir, idea_sdk):
+    """AC-18: no key, or Stop with the budget reached, answers a status with no Claude call."""
+    from datetime import datetime
+
+    from chess_coach.ai import spend
+
+    drill_id = _idea_setup(data_dir, api_key="", explained=False)
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+    assert _idea_post(client, f"/train/{drill_id}/idea").json() == {"status": "no_key", "text": None}
+
+    settings = Settings.load()
+    settings.set("ai.api_key", "sk-test")
+    settings.set("ai.budget_action", "stop")
+    settings.set("ai.monthly_budget_usd", 1.0)
+    settings.save()
+    conn = db.connect()
+    try:
+        usage = Usage(input_tokens=1, output_tokens=1, cache_read_tokens=0, cache_write_tokens=0)
+        spend.record(conn, usage, 1.5, test_ai_job.MODEL, 0, 0, at=datetime.now().astimezone())
+        conn.commit()
+    finally:
+        conn.close()
+    assert _idea_post(client, f"/train/{drill_id}/idea").json() == {"status": "budget", "text": None}
+    assert idea_sdk.sdk.calls == []
+
+
+def test_idea_route_kept_text_without_key_or_over_budget(data_dir, idea_sdk):
+    """AC-15: a drill whose idea is already kept shows that text again with no Claude call, also after the
+    key is removed and with Stop and the budget reached."""
+    from datetime import datetime
+
+    from chess_coach.ai import spend
+
+    drill_id = _idea_setup(data_dir, explained=False)
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+    assert _idea_post(client, f"/train/{drill_id}/idea").json() == {"status": "ok", "text": IDEA_TEXT}
+    calls = len(idea_sdk.sdk.calls)
+    usage_rows = _usage_count()
+
+    settings = Settings.load()
+    settings.set("ai.api_key", "")
+    settings.save()
+    without_key = _idea_post(client, f"/train/{drill_id}/idea")
+    assert without_key.status_code == 200, without_key.status_code
+    assert without_key.json() == {"status": "ok", "text": IDEA_TEXT}
+
+    settings = Settings.load()
+    settings.set("ai.api_key", "sk-test")
+    settings.set("ai.budget_action", "stop")
+    settings.set("ai.monthly_budget_usd", 1.0)
+    settings.save()
+    conn = db.connect()
+    try:
+        usage = Usage(input_tokens=1, output_tokens=1, cache_read_tokens=0, cache_write_tokens=0)
+        spend.record(conn, usage, 1.5, test_ai_job.MODEL, 0, 0, at=datetime.now().astimezone())
+        conn.commit()
+    finally:
+        conn.close()
+    over_budget = _idea_post(client, f"/train/{drill_id}/idea")
+    assert over_budget.status_code == 200, over_budget.status_code
+    assert over_budget.json() == {"status": "ok", "text": IDEA_TEXT}
+
+    assert len(idea_sdk.sdk.calls) == calls
+    assert _usage_count() == usage_rows + 1  # only the spend row written above
+
+
+def test_idea_route_refuses(data_dir, idea_sdk):
+    """Plan 087 (TEST-PLAN b, new POST route): no CSRF token is refused; another drill id is not found."""
+    drill_id = _idea_setup(data_dir, explained=False)
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+
+    assert _idea_post(client, f"/train/{drill_id}/idea", with_token=False).status_code == 403
+    assert _idea_post(client, f"/train/{drill_id + 1000}/idea").status_code == 404
+    assert idea_sdk.sdk.calls == []

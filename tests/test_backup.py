@@ -1555,3 +1555,36 @@ def test_take_upload_when_the_copy_is_gone(data, no_waiting_upload):
 
     assert backup.take_upload(claimed.name) is None
     assert backup.take_upload(claimed.name) is None
+
+
+# ------------------------------------------------------------ plan 087: drill ideas
+
+
+def _add_drill_idea(text):
+    with contextlib.closing(db.connect()) as conn:
+        drill_id = conn.execute("SELECT id FROM drills ORDER BY id LIMIT 1").fetchone()[0]
+        conn.execute(
+            "INSERT INTO drill_ideas (drill_id, input_hash, language, model, prompt_version, status, text, created_at)"
+            " VALUES (?, ?, 'en', 'claude-haiku-5-5', 1, 'ok', ?, '2026-12-14 10:00:00')",
+            (drill_id, f"hash-{text}", text))
+        conn.commit()
+
+
+def _drill_ideas():
+    with contextlib.closing(db.connect()) as conn:
+        return [row[0] for row in conn.execute("SELECT text FROM drill_ideas ORDER BY id")]
+
+
+def test_drill_ideas_backup_restore_reset(data, tmp_path):
+    """Plan 087 (TEST-PLAN b, new table): a drill's idea is in the backup, comes back with a restore and goes
+    with a reset."""
+    _add_drill_idea("in the backup")
+    zipped = _backup(tmp_path)
+    assert _db_rows(_entries(zipped)["coach.sqlite3"], tmp_path)["drill_ideas"]
+
+    _add_drill_idea("written after the backup")
+    backup.restore(zipped)
+    assert _drill_ideas() == ["in the backup"]
+
+    backup.reset_all()
+    assert _drill_ideas() == []

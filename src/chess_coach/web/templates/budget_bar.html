@@ -1,0 +1,8 @@
+{#- The AI budget bar under the top bar. The container always exists with a fixed id, empty when the
+    month's spend is within the budget, so a settings save can swap it out of band (`bar_oob`).
+    Info and Stop look the same; only the text differs. -#}
+<div id="budget-bar" class="budget-bar"{% if bar_oob %} hx-swap-oob="true"{% endif %}{% if budget_bar %} role="status"{% endif %}>
+{%- if budget_bar -%}
+<div class="budget-bar__inner"><p class="budget-bar__text">{{ t('budget_bar.stop' if budget_bar.action == 'stop' else 'budget_bar.info', spent=budget_bar.spent, budget=budget_bar.budget) }}</p><a class="budget-bar__link" href="/settings#group-ai">{{ t('budget_bar.link') }}</a></div>
+{%- endif -%}
+</div>

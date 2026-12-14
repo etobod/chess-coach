@@ -50,3 +50,23 @@ def month_spend(conn: sqlite3.Connection, now: datetime) -> float:
 def budget_left(conn: sqlite3.Connection, settings: Settings, now: datetime) -> float:
     """`ai.monthly_budget_usd` minus this month's spend, never below 0."""
     return max(0.0, float(settings.get("ai.monthly_budget_usd")) - month_spend(conn, now))
+
+
+def budget_state(conn: sqlite3.Connection, settings: Settings, now: datetime | None = None) -> dict | None:
+    """`{"action", "spent", "budget"}` when the action is info or stop and this month's spend has
+    reached `ai.monthly_budget_usd`; else None (D-14)."""
+    action = settings.get("ai.budget_action")
+    if action not in ("info", "stop"):
+        return None
+    spent = month_spend(conn, now or datetime.now(timezone.utc))
+    budget = float(settings.get("ai.monthly_budget_usd"))
+    if spent < budget:
+        return None
+    return {"action": action, "spent": spent, "budget": budget}
+
+
+def budget_blocks(conn: sqlite3.Connection, settings: Settings, now: datetime | None = None) -> bool:
+    """True only when the action is stop and nothing is left of the budget."""
+    if settings.get("ai.budget_action") != "stop":
+        return False
+    return budget_left(conn, settings, now or datetime.now(timezone.utc)) <= 0

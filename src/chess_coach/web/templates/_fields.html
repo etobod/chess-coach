@@ -2,6 +2,9 @@
 {% macro settings_field(f) %}
 {% set err_id = f.id ~ '-error' %}
 {% set swatches = f.key == 'ui.board_theme' %}
+{#- The model's options carry two bare prices; the line under the label says what they are (AC-19). -#}
+{% set help_key = 'settings.ai.model_help' if f.key == 'ai.model' else none %}
+{% set described = ([f.id ~ '-help'] if help_key else []) + ([err_id] if f.error else []) %}
 <div class="field field--{{ f.widget }}{% if f.error %} field--invalid{% endif %}" data-field="{{ f.key }}">
   <div class="field__text">
     {% if f.widget in ('segmented', 'checks') %}
@@ -11,6 +14,9 @@
     {% endif %}
     {% if f.widget == 'secret' %}
     <span class="field__help field__state{% if f.is_set %} field__state--set{% endif %}">{{ t('settings.secret.set') if f.is_set else t('settings.secret.not_set') }}</span>
+    {% endif %}
+    {% if help_key %}
+    <span class="field__help" id="{{ f.id }}-help">{{ t(help_key) }}</span>
     {% endif %}
   </div>
   <div class="field__control">
@@ -29,7 +35,7 @@
       {% endfor %}
     </div>
     {% elif f.widget in ('select', 'profile') %}
-    <select class="input input--select" id="{{ f.id }}" name="{{ f.key }}"{% if f.error %} aria-invalid="true" aria-describedby="{{ err_id }}"{% endif %}>
+    <select class="input input--select" id="{{ f.id }}" name="{{ f.key }}"{% if f.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described|join(' ') }}"{% endif %}>
       {% for o in f.options %}
       <option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>
       {% endfor %}

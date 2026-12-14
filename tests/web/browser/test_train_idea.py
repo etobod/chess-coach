@@ -1,0 +1,234 @@
+"""Plan 087 (AC-13, AC-16, AC-17, AC-18): the idea of the move, the continuation and the game's fold on /train.
+
+The answer is the real `coach serve` answer of the seeded folder; to show a stored line and a stored game
+explanation, and a wrong verdict (the seeded folder's stand-in engine finds most moves fine), the test sets them
+in that answer in the browser (the server side is tests/web/test_train_page.py).
+The idea answer is the real one (the seeded folder has no Claude key) or a stand-in `{"status", "text"}`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+import chess
+
+from conftest import _db
+
+WAIT_MS = 15000
+IDEA_TEXT = "The best move takes the centre; the reply defends, and the plan is to bring a piece out."
+FOLD_TEXT = "The game's own explanation of this mistake."
+ANSWER_ROUTE = re.compile(r"/train/\d+/answer$")
+IDEA_ROUTE = re.compile(r"/train/\d+/idea$")
+
+
+def _drills(site):
+    """(id, fen, best_move_uci) of every seeded drill."""
+    conn = _db(site.folder)
+    try:
+        rows = conn.execute(
+            "SELECT d.id, m.fen_before, d.best_move_uci FROM drills d"
+            " JOIN moves m ON m.game_id = d.game_id AND m.ply = d.ply ORDER BY d.id").fetchall()
+    finally:
+        conn.close()
+    return [tuple(row) for row in rows]
+
+
+def _line(fen, best_uci, length=4):
+    """The best move and then legal first moves: a line of `length` moves from `fen`."""
+    board = chess.Board(fen)
+    san, ucis, fens = [], [], []
+    move = chess.Move.from_uci(best_uci)
+    for _ in range(length):
+        san.append(board.san(move))
+        ucis.append(move.uci())
+        board.push(move)
+        fens.append(board.fen())
+        move = sorted(board.legal_moves, key=lambda m: m.uci())[0]
+    return {"san": san, "uci": ucis, "fens": fens}
+
+
+def _wrong_san(site, drill_id):
+    """The move the player made in the game: the mistake the drill is about, so a wrong answer."""
+    conn = _db(site.folder)
+    try:
+        fen, uci = conn.execute(
+            "SELECT m.fen_before, m.uci FROM drills d JOIN moves m ON m.game_id = d.game_id AND m.ply = d.ply"
+            " WHERE d.id = ?", (drill_id,)).fetchone()
+    finally:
+        conn.close()
+    return chess.Board(fen).san(chess.Move.from_uci(uci))
+
+
+def _add_to_answer(page, extra):
+    def handle(route):
+        response = route.fetch()
+        body = response.json()
+        body.update(extra)
+        route.fulfill(response=response, body=json.dumps(body), content_type="application/json")
+
+    page.route(ANSWER_ROUTE, handle)
+
+
+def _idea_answer(page, text, asked):
+    def handle(route):
+        asked.append(route.request.url)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "ok", "text": text}))
+
+    page.route(IDEA_ROUTE, handle)
+
+
+def _open(page, site, drill_id):
+    page.goto(f"{site.address.rstrip('/')}/train?drill={drill_id}")
+    page.wait_for_selector(f'[data-train-state][data-drill="{drill_id}"]', timeout=WAIT_MS)
+
+
+def _type_answer(page, san):
+    form = page.locator("[data-answer-form]")
+    form.locator("[name=move]").fill(san)
+    with page.expect_response(ANSWER_ROUTE, timeout=WAIT_MS) as answered:
+        form.locator("[name=move]").press("Enter")
+    return answered.value.json()
+
+
+def _pieces(page):
+    return sorted(page.locator("g[data-piece][data-square]").evaluate_all(
+        "nodes => nodes.map(n => n.dataset.piece + '@' + n.dataset.square)"))
+
+
+def _expected_pieces(fen):
+    board = chess.Board(fen)
+    return sorted(("w" if piece.color else "b") + piece.symbol().lower() + "@" + chess.square_name(square)
+                  for square, piece in board.piece_map().items())
+
+
+def _board_shows(page, fen):
+    """Wait until the board's pieces are those of `fen` (moves are animated)."""
+    expected = _expected_pieces(fen)
+    for _ in range(50):
+        if _pieces(page) == expected:
+            return
+        page.wait_for_timeout(100)
+    assert _pieces(page) == expected
+
+
+def test_right_answer_shows_idea_without_click(page, site):
+    """AC-13, AC-16: after a right answer the idea is asked and shown with no click; the game's explanation
+    is in a closed fold under it."""
+    drill_id, fen, best = _drills(site)[0]
+    asked = []
+    _idea_answer(page, IDEA_TEXT, asked)
+    _add_to_answer(page, {"game_explanation": FOLD_TEXT, "continuation": _line(fen, best)})
+    _open(page, site, drill_id)
+
+    _type_answer(page, chess.Board(fen).san(chess.Move.from_uci(best)))
+
+    right = page.locator('[data-state-part="right"]')
+    right.wait_for(state="visible", timeout=WAIT_MS)
+    text = right.locator("[data-idea-text]")
+    text.wait_for(state="visible", timeout=WAIT_MS)
+    assert text.inner_text().strip() == IDEA_TEXT
+    assert len(asked) == 1
+    assert right.locator("[data-idea-title]").is_visible()
+    assert right.locator("[data-idea-ask]").count() == 0
+    fold = right.locator("[data-game-fold]")
+    assert fold.is_visible()
+    assert fold.evaluate("node => node.open") is False
+    assert not fold.locator("[data-game-fold-text]").is_visible()
+    fold.locator("summary").click()
+    assert fold.locator("[data-game-fold-text]").inner_text().strip() == FOLD_TEXT
+
+
+def test_wrong_answer_idea_after_why_button(page, site):
+    """AC-13, AC-16: after a wrong answer the idea waits for "Why this move?"; no game explanation, no fold."""
+    drill_id, fen, best = _drills(site)[1]
+    asked = []
+    _idea_answer(page, IDEA_TEXT, asked)
+    _add_to_answer(page, {"correct": False, "game_explanation": None, "continuation": _line(fen, best)})
+    _open(page, site, drill_id)
+
+    _type_answer(page, _wrong_san(site, drill_id))
+
+    wrong = page.locator('[data-state-part="wrong"]')
+    wrong.wait_for(state="visible", timeout=WAIT_MS)
+    ask = wrong.locator("[data-idea-ask]")
+    ask.wait_for(state="visible", timeout=WAIT_MS)
+    page.wait_for_timeout(500)
+    assert asked == []
+    assert not wrong.locator("[data-idea-text]").is_visible()
+    assert not wrong.locator("[data-game-fold]").is_visible()
+
+    ask.click()
+
+    text = wrong.locator("[data-idea-text]")
+    text.wait_for(state="visible", timeout=WAIT_MS)
+    assert text.inner_text().strip() == IDEA_TEXT
+    assert len(asked) == 1
+    assert not ask.is_visible()
+
+
+def test_continuation_steps_forward_and_back(page, site):
+    """AC-17: "Show the continuation" plays the line on the board forward and back, marking the current move."""
+    drill_id, fen, best = _drills(site)[1]
+    line = _line(fen, best)
+    _idea_answer(page, IDEA_TEXT, [])
+    _add_to_answer(page, {"correct": False, "game_explanation": None, "continuation": line})
+    _open(page, site, drill_id)
+    _type_answer(page, _wrong_san(site, drill_id))
+    wrong = page.locator('[data-state-part="wrong"]')
+    wrong.wait_for(state="visible", timeout=WAIT_MS)
+    show = wrong.locator("[data-line-show]")
+    show.wait_for(state="visible", timeout=WAIT_MS)
+    page.wait_for_timeout(500)
+
+    show.click()
+
+    strip = wrong.locator("[data-line-strip]")
+    strip.wait_for(state="visible", timeout=WAIT_MS)
+    moves = strip.locator("[data-line-move]")
+    assert moves.all_inner_texts() == line["san"]
+    forward = strip.locator('[data-line-step="next"]')
+    back = strip.locator('[data-line-step="prev"]')
+    # Step 0 is the drill's position; step n the position after the line's n-th move.
+    _board_shows(page, fen)
+    assert back.get_attribute("aria-disabled") == "true"
+
+    forward.click()
+    _board_shows(page, line["fens"][0])
+    assert moves.nth(0).get_attribute("aria-current") == "step"
+    forward.click()
+    _board_shows(page, line["fens"][1])
+    assert moves.nth(1).get_attribute("aria-current") == "step"
+    assert moves.nth(0).get_attribute("aria-current") is None
+
+    back.click()
+    _board_shows(page, line["fens"][0])
+    assert moves.nth(0).get_attribute("aria-current") == "step"
+    back.click()
+    _board_shows(page, fen)
+    assert back.get_attribute("aria-disabled") == "true"
+
+
+def test_no_key_note_and_continuation(page, site):
+    """AC-18: with no key (the seeded folder has none) the idea shows its one-line note, the continuation
+    button still works, and a game explanation-less answer has no fold."""
+    drill_id, fen, best = _drills(site)[0]
+    _add_to_answer(page, {"game_explanation": None, "continuation": _line(fen, best)})
+    _open(page, site, drill_id)
+
+    _type_answer(page, chess.Board(fen).san(chess.Move.from_uci(best)))
+
+    right = page.locator('[data-state-part="right"]')
+    right.wait_for(state="visible", timeout=WAIT_MS)
+    status = right.locator("[data-idea-status]")
+    page.wait_for_function(
+        "node => node.textContent.trim().length > 0 && !node.textContent.includes('…')",
+        arg=status.element_handle(), timeout=WAIT_MS)
+    note = status.inner_text().strip()
+    assert "\n" not in note and note
+    assert not right.locator("[data-idea-text]").is_visible()
+    assert not right.locator("[data-game-fold]").is_visible()
+    show = right.locator("[data-line-show]")
+    assert show.is_visible()
+    show.click()
+    assert right.locator("[data-line-strip]").is_visible()

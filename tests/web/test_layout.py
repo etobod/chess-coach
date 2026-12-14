@@ -265,3 +265,123 @@ def test_quit_page_names_launcher(data_dir):
         assert "coach serve" not in response.text
         texts[language] = response.text
     assert texts["en"] != texts["pl"]
+
+
+# ------------------------------------------- plan 087: the AI budget bar
+
+BAR_PAGES = ("/", "/games", "/mistakes", "/train", "/report", "/settings")
+
+
+class _Bar(HTMLParser):
+    """The `#budget-bar` element of a page: whether it is there, its text, links and buttons."""
+
+    def __init__(self):
+        super().__init__()
+        self.found = 0
+        self.text = []
+        self.hrefs = []
+        self.buttons = 0
+        self._depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if self._depth:
+            if tag not in ("br", "img", "input"):
+                self._depth += 1
+            if tag == "a":
+                self.hrefs.append(attrs.get("href"))
+            if tag == "button":
+                self.buttons += 1
+        elif attrs.get("id") == "budget-bar":
+            self.found += 1
+            self._depth = 1
+
+    def handle_endtag(self, tag):
+        if self._depth:
+            self._depth -= 1
+
+    def handle_data(self, data):
+        if self._depth and data.strip():
+            self.text.append(data.strip())
+
+
+def _bar(html):
+    bar = _Bar()
+    bar.feed(html)
+    bar.close()
+    return bar
+
+
+def _spend(cost):
+    from datetime import datetime
+
+    from chess_coach.ai import spend
+    from chess_coach.ai.client import Usage
+
+    conn = db.connect()
+    try:
+        usage = Usage(input_tokens=100, output_tokens=100, cache_read_tokens=0, cache_write_tokens=0)
+        spend.record(conn, usage, cost, "claude-haiku-5-5", 0, 0, at=datetime.now().astimezone())
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _budget(action, amount):
+    settings = Settings.load()
+    settings.set("ai.budget_action", action)
+    settings.set("ai.monthly_budget_usd", amount)
+    settings.save()
+
+
+def test_budget_bar_on_every_page(data_dir):
+    """AC-02: over the budget with Info or Stop, every page shows the bar with both amounts and a link to
+    the AI section, and no close button; Info and Stop say different things."""
+    _add_profile("chesscom", "alice")
+    _spend(5.25)
+    texts = {}
+    for action in ("info", "stop"):
+        _budget(action, 5.0)
+        _app, client = _client(data_dir)
+        for path in BAR_PAGES:
+            response = client.get(path)
+            assert response.status_code == 200, (action, path)
+            bar = _bar(response.text)
+            assert bar.found == 1, (action, path)
+            text = " ".join(bar.text)
+            assert "5.25" in text and "5.00" in text, (action, path, text)
+            assert "/settings#group-ai" in bar.hrefs, (action, path, bar.hrefs)
+            assert bar.buttons == 0, (action, path)
+            texts[action] = text
+    assert texts["info"] != texts["stop"]
+
+
+def test_no_budget_bar_with_nothing_or_under_budget(data_dir):
+    """AC-02: with Nothing, or under the budget, no page shows the bar."""
+    _add_profile("chesscom", "alice")
+    _spend(2.0)
+    for action, amount in (("nothing", 1.0), ("stop", 5.0), ("info", 5.0)):
+        _budget(action, amount)
+        _app, client = _client(data_dir)
+        for path in BAR_PAGES:
+            response = client.get(path)
+            assert response.status_code == 200, (action, path)
+            bar = _bar(response.text)
+            assert bar.text == [] and bar.hrefs == [], (action, amount, path, bar.text)
+
+
+def test_budget_bar_gone_after_change_without_restart(data_dir):
+    """AC-04: raising the amount, or choosing Nothing, takes the bar away on the next page, same app."""
+    _add_profile("chesscom", "alice")
+    _spend(5.25)
+    _budget("stop", 5.0)
+    _app, client = _client(data_dir)
+    assert _bar(client.get("/games").text).text
+
+    _budget("stop", 10.0)
+    assert _bar(client.get("/games").text).text == []
+
+    _budget("info", 5.0)
+    assert _bar(client.get("/games").text).text
+    _budget("nothing", 5.0)
+    assert _bar(client.get("/games").text).text == []

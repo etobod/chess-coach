@@ -324,7 +324,7 @@ def waiting(conn: sqlite3.Connection, settings: Settings) -> str:
     """Why nothing is stored yet for a current input: `no_key`, `budget` or `pending`."""
     if not settings.get("ai.api_key"):
         return "no_key"
-    if spend.budget_left(conn, settings, dt.datetime.now(dt.timezone.utc)) <= 0:
+    if spend.budget_blocks(conn, settings, dt.datetime.now(dt.timezone.utc)):
         return "budget"
     return "pending"
 
@@ -395,6 +395,23 @@ def explanation(conn: sqlite3.Connection, settings: Settings, facts: GameFacts, 
     stored = conn.execute("SELECT status, text FROM explanations WHERE input_hash = ?", (key,)).fetchone()
     status, text = (stored[0], stored[1]) if stored is not None else (why, None)
     return {"category": mistake["category"], "status": status, "text": text if status == "ok" else None}
+
+
+def stored_explanation(conn: sqlite3.Connection, settings: Settings, game_id: int, ply: int) -> str | None:
+    """The stored `ok` explanation text of the game's mistake at `ply` under the current hash, else None;
+    never calls Claude (Training shows it in a fold, B-16)."""
+    row = conn.execute(
+        "SELECT id, game_id, ply, lens, category, severity, details_json FROM mistakes"
+        " WHERE game_id = ? AND ply = ? AND category IS NOT NULL ORDER BY id LIMIT 1", (game_id, ply)
+    ).fetchone()
+    engine_key = notes.engine_key(conn, game_id)
+    if row is None or engine_key is None:
+        return None
+    facts = build_facts(conn, game_id, settings, engine_key)
+    if ply not in facts.by_ply():
+        return None
+    found = explanation(conn, settings, facts, ply, row, "waiting")
+    return found["text"] if found["status"] == "ok" else None
 
 
 def _edge(eval_text: str | None) -> float | None:

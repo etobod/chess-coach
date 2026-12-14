@@ -434,61 +434,136 @@ code {
   line-height: var(--cc-lh-tight);
 }
 
-/* side column beside the groups; when there is no room it stacks above them */
+/* one column on a phone (the picker bar, then the open heading); from 48rem the list sits beside the groups */
 .settings__layout {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
+  flex-direction: column;
   gap: var(--cc-space-4);
 }
 
-/* one column beside the groups; stacked above them it becomes an even grid */
-.settings__nav {
-  flex: 1 1 var(--cc-side-w);
-  min-width: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--cc-settings-nav-col)), 1fr));
-  gap: var(--cc-track-pad);
-  padding: var(--cc-space-2);
-  border-radius: var(--cc-radius-md);
-  background: var(--cc-surface);
+/* The phone's section picker: a bar that stays at the top while the sections scroll under it. It runs into
+   the page padding, so it reads as a bar, not a field. */
+.settings__picker {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-3);
+  margin: 0 calc(var(--cc-space-4) * -1);
+  padding: var(--cc-space-2) var(--cc-space-4);
+  background: var(--cc-bg);
+  border-bottom: var(--cc-border-w) solid var(--cc-border);
 }
 
-.settings__nav-item {
+.settings__picker[hidden] {
+  display: none;
+}
+
+.settings__picker-label {
+  flex: none;
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-medium);
+  color: var(--cc-text);
+}
+
+.settings__picker-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+/* The side list: headings in bold, their sections under them on a thin rule. Body text colour throughout;
+   the brass bar alone says where the reader is. */
+.settings__nav {
+  min-width: 0;
+}
+
+.settings-nav,
+.settings-nav__sections {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+}
+
+.settings-nav__heading-link,
+.settings-nav__item {
   display: flex;
   align-items: center;
   min-width: 0;
   min-height: var(--cc-hit);
-  padding: 0 var(--cc-space-3);
-  border-left: var(--cc-nav-line) solid transparent;
-  border-radius: var(--cc-radius-sm);
-  color: var(--cc-text-muted);
-  font-weight: var(--cc-fw-medium);
+  padding: var(--cc-space-1) var(--cc-space-3);
+  color: var(--cc-text);
   line-height: var(--cc-lh-tight);
   text-decoration: none;
 }
 
-.settings__nav-item:hover {
-  background: var(--cc-surface-3);
-  color: var(--cc-text);
+.settings-nav__heading-link {
+  border-radius: var(--cc-radius-sm);
+  font-weight: var(--cc-fw-bold);
 }
 
-.settings__nav-item[aria-current] {
-  border-left-color: var(--cc-accent);
-  background: var(--cc-surface-3);
-  color: var(--cc-text);
+.settings-nav__sections {
+  margin-left: var(--cc-space-3);
+  border-left: var(--cc-border-w) solid var(--cc-border);
 }
 
-.settings__nav-item:focus-visible {
+/* the item's bar lies over the rule, not beside it */
+.settings-nav__item {
+  margin-left: calc(var(--cc-border-w) * -1);
+  border-radius: 0 var(--cc-radius-sm) var(--cc-radius-sm) 0;
+  font-size: var(--cc-fs-md);
+}
+
+.settings-nav__heading-link:hover,
+.settings-nav__item:hover {
+  background: var(--cc-surface);
+}
+
+.settings-nav__heading-link[aria-current],
+.settings-nav__item[aria-current] {
+  box-shadow: inset var(--cc-nav-line) 0 0 var(--cc-accent);
+}
+
+.settings-nav__item[aria-current] {
+  background: var(--cc-accent-soft);
+  font-weight: var(--cc-fw-medium);
+}
+
+.settings-nav__heading-link:focus-visible,
+.settings-nav__item:focus-visible {
   outline-offset: calc(var(--cc-focus-offset) * -1);
 }
 
 .settings__groups {
-  flex: 999 1 var(--cc-settings-main-min);
   min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: var(--cc-space-8);
+}
+
+/* one heading: its title, then its section cards */
+.settings__heading {
+  display: flex;
+  flex-direction: column;
   gap: var(--cc-space-4);
+}
+
+.settings__heading[hidden] {
+  display: none;
+}
+
+.settings__heading-title {
+  margin: 0;
+  font-size: var(--cc-fs-xl);
+  font-weight: var(--cc-fw-bold);
+  line-height: var(--cc-lh-tight);
 }
 
 .settings-group {
@@ -496,6 +571,52 @@ code {
   border-radius: var(--cc-radius-md);
   background: var(--cc-surface);
   scroll-margin-top: var(--cc-space-4);
+}
+
+/* a heading's first section scrolls in with the heading's title above it */
+.settings__heading-title + .settings-group {
+  scroll-margin-top: var(--cc-settings-heading-room);
+}
+
+@media (max-width: 47.99rem) {
+  .settings[data-nav-ready] .settings__nav {
+    display: none;
+  }
+
+  .settings[data-nav-ready] .settings-group {
+    scroll-margin-top: calc(var(--cc-settings-picker-h) + var(--cc-space-4));
+  }
+
+  .settings[data-nav-ready] .settings__heading-title + .settings-group {
+    scroll-margin-top: calc(var(--cc-settings-picker-h) + var(--cc-settings-heading-room));
+  }
+}
+
+@media (min-width: 48rem) {
+  .settings__layout {
+    display: grid;
+    grid-template-columns: var(--cc-side-w) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .settings__picker {
+    display: none;
+  }
+
+  /* stays in view under the scrolled-away top bar, with its own scroll when taller than the window; at most
+     the window less its top offset and the page's bottom padding, so at the page's end the layout's bottom
+     never pushes its top out of view */
+  .settings__nav {
+    position: sticky;
+    top: var(--cc-space-4);
+    max-height: calc(100vh - var(--cc-space-4) - var(--cc-space-12));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .settings-nav__item {
+    min-height: var(--cc-settings-nav-row);
+  }
 }
 
 .settings-group__title {
@@ -545,20 +666,140 @@ code {
   stroke-linejoin: round;
 }
 
+/* The Advanced fold: one quiet row in the field rhythm, the technical fields under it when open */
+.settings-group__advanced {
+  margin: 0;
+}
+
+.settings-group__advanced-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+  min-height: var(--cc-hit);
+  padding: var(--cc-space-2) 0;
+  border-top: var(--cc-border-w) solid var(--cc-border);
+  list-style: none;
+  cursor: pointer;
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-medium);
+  color: var(--cc-text-muted);
+}
+
+.settings-group__advanced-toggle::-webkit-details-marker {
+  display: none;
+}
+
+.settings-group__advanced-toggle::before {
+  content: "";
+  flex: none;
+  width: var(--cc-fold-mark);
+  height: var(--cc-fold-mark);
+  margin-inline: var(--cc-space-1);
+  border-right: var(--cc-line-w) solid var(--cc-accent);
+  border-bottom: var(--cc-line-w) solid var(--cc-accent);
+  transform: rotate(var(--cc-fold-turn-closed));
+  transition: transform var(--cc-duration) ease;
+}
+
+.settings-group__advanced[open] > .settings-group__advanced-toggle::before {
+  transform: rotate(var(--cc-fold-turn-open));
+}
+
+.settings-group__advanced-toggle:hover,
+.settings-group__advanced[open] > .settings-group__advanced-toggle {
+  color: var(--cc-text);
+}
+
+.settings-group__advanced-toggle:focus-visible {
+  outline-offset: calc(var(--cc-focus-offset) * -1);
+}
+
 /* ---------- Settings field ---------- */
 
+/* A ledger row: label and help in one column, the control right after it. On a narrow card the control
+   sits under its label; from 26rem of the section's width they share the row; from 46rem the short
+   controls (a switch, a number, two segments) pair up two to a row, long ones keep the full width. */
+.settings-group__form {
+  container: settings-form / inline-size;
+}
+
+.settings-group__fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
+
 .field {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  gap: var(--cc-space-2) var(--cc-space-4);
-  padding: var(--cc-space-3) 0;
+  gap: var(--cc-space-1) var(--cc-space-4);
+  padding: var(--cc-space-2) 0;
   border-top: var(--cc-border-w) solid var(--cc-border);
 }
 
 .field__text {
-  flex: 1 1 var(--cc-settings-label-min);
   min-width: 0;
+}
+
+@container settings-form (width >= 26rem) {
+  .field,
+  .update-row {
+    grid-template-columns:
+      minmax(0, min(var(--cc-settings-label-col), var(--cc-settings-label-share)))
+      minmax(0, 1fr);
+  }
+
+  /* an error or a note stands under the control it is about */
+  .field > .field__error,
+  .update-row > .field__error,
+  .update-row > .field__help {
+    grid-column: 2;
+  }
+}
+
+@container settings-form (width >= 46rem) {
+  .settings-group__fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--cc-settings-pair-gap);
+  }
+
+  .settings-group__fields > * {
+    grid-column: 1 / -1;
+  }
+
+  .settings-group__fields > .field--toggle,
+  .settings-group__fields > .field--number,
+  .settings-group__fields > .field--segmented:not(:has(.segmented__option:nth-child(3))) {
+    grid-column: auto;
+    /* the same label column as a full-width row, so the left pair's control stands on the card's one control
+       line; a three-segment control is too wide for a half and keeps a full row */
+    grid-template-columns:
+      minmax(0, min(var(--cc-settings-label-col), var(--cc-settings-label-share)))
+      minmax(max-content, 1fr);
+  }
+}
+
+/* A segmented control of three or more options is never squeezed into a second line of options: it stands
+   beside its label when it fits, else it moves under the label whole. Only a control wider than the whole
+   card still wraps its options. */
+@container settings-form (width >= 26rem) {
+  .settings-group__fields > .field--segmented:has(.segmented__option:nth-child(3)) {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .settings-group__fields > .field--segmented:has(.segmented__option:nth-child(3)) > .field__text {
+    flex: 0 0 min(var(--cc-settings-label-col), var(--cc-settings-label-share));
+  }
+
+  .settings-group__fields > .field--segmented:has(.segmented__option:nth-child(3)) > .field__control {
+    flex: 0 0 auto;
+  }
+
+  .settings-group__fields > .field--segmented:has(.segmented__option:nth-child(3)) > .field__error {
+    flex-basis: 100%;
+  }
 }
 
 .field__label {
@@ -596,17 +837,12 @@ code {
 }
 
 .field__control {
-  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--cc-space-2);
-}
-
-.field--readonly .field__control {
-  flex: 1 1 var(--cc-settings-label-min);
 }
 
 .field__value {
@@ -1443,24 +1679,22 @@ code {
 
 /* ---------- Version row (settings, App group) ---------- */
 
-/* the mockup's button row: the label on the left; the check's result, then the next step, on the right */
+/* a field row like the others: the label in the label column; the check's result, then the next step, after it */
 .update-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  gap: var(--cc-space-2) var(--cc-space-4);
+  gap: var(--cc-space-1) var(--cc-space-4);
   margin: 0;
-  padding: var(--cc-space-3) 0;
+  padding: var(--cc-space-2) 0;
   border-top: var(--cc-border-w) solid var(--cc-border);
 }
 
 .update-row__text {
-  flex: 1 1 auto;
   min-width: 0;
 }
 
 .update-row__controls {
-  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
   display: flex;
@@ -1538,10 +1772,6 @@ code {
   font-size: var(--cc-fs-sm);
   overflow-wrap: anywhere;
   user-select: all;
-}
-
-.update-row > .field__error {
-  flex: 1 1 100%;
 }
 
 .data-row__button {
@@ -1969,6 +2199,52 @@ code {
   width: 100%;
   height: var(--cc-jobline-h);
   --bar-track: transparent;
+}
+
+/* ---------- AI budget bar ---------- */
+
+/* one calm band under the top bar, the same for Info and Stop; its content keeps the page column.
+   Empty (within budget), the container takes no space. */
+.budget-bar {
+  background: var(--cc-mistake-soft);
+  border-bottom: var(--cc-line-w) solid var(--cc-mistake);
+}
+
+.budget-bar:empty {
+  display: none;
+}
+
+.budget-bar__inner {
+  max-width: var(--cc-content-max);
+  margin: 0 auto;
+  padding: var(--cc-space-2) var(--cc-space-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--cc-space-1) var(--cc-space-4);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+}
+
+.budget-bar__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--cc-text);
+  overflow-wrap: anywhere;
+}
+
+.budget-bar__link {
+  flex: none;
+  color: var(--cc-text);
+  font-weight: var(--cc-fw-medium);
+  text-decoration: underline;
+  text-decoration-color: var(--cc-mistake);
+  text-underline-offset: var(--cc-space-1);
+}
+
+.budget-bar__link:hover {
+  text-decoration-color: currentColor;
 }
 
 /* ---------- Jobs page ---------- */
@@ -7107,6 +7383,218 @@ code {
   gap: var(--cc-space-2);
 }
 
+/* The idea of the best move: a coach's note after a hairline under the verdict, in plain words for a young player.
+   The one large thing in it is the reading size; the heading, the writing state and the notes stay small and muted. */
+.train-idea {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--cc-space-2);
+  margin-top: var(--cc-space-1);
+  padding-top: var(--cc-space-3);
+  border-top: var(--cc-border-w) solid var(--cc-border);
+}
+
+.train-idea:focus {
+  outline: none;
+}
+
+.train-idea:focus-visible {
+  outline: var(--cc-focus-w) solid var(--cc-focus);
+  outline-offset: var(--cc-focus-offset);
+}
+
+/* only the button before it is pressed: no rule above a lone button */
+.train-idea:has(> .train-idea__title[hidden]) {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.train-idea__title {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-medium);
+}
+
+.train-idea__status {
+  margin: 0;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  line-height: var(--cc-lh);
+}
+
+.train-idea__status:empty {
+  display: none;
+}
+
+.train-idea__text {
+  margin: 0;
+  max-width: var(--cc-idea-measure);
+  color: var(--cc-text);
+  font-size: var(--cc-fs-lg);
+  line-height: var(--cc-lh-idea);
+  white-space: pre-line;
+  overflow-wrap: break-word;
+}
+
+/* The engine's continuation: a button under the idea (beside its note with no key or a spent budget); opened, the
+   line reads as a run of the score with the move on the board marked as on the game page's scoresheet, then the
+   game page's step buttons and a close on the far side */
+.train-line {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--cc-space-2);
+}
+
+.train-line__strip {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cc-space-2);
+  border-radius: var(--cc-radius-sm);
+}
+
+.train-line__strip:focus {
+  outline: none;
+}
+
+.train-line__strip:focus-visible {
+  outline: var(--cc-focus-w) solid var(--cc-focus);
+  outline-offset: var(--cc-focus-offset);
+}
+
+.train-line__moves {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cc-space-1);
+  font-family: var(--cc-font-mono);
+  font-size: var(--cc-fs-md);
+}
+
+.train-line__item {
+  display: inline-flex;
+  align-items: center;
+}
+
+.train-line__number {
+  padding-left: var(--cc-space-1);
+  color: var(--cc-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.train-line__move {
+  min-height: var(--cc-control-h);
+  padding: 0 var(--cc-space-2);
+  border: 0;
+  border-radius: var(--cc-radius-sm);
+  background: transparent;
+  color: var(--cc-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.train-line__move:hover {
+  background: var(--cc-surface-3);
+}
+
+.train-line__move[aria-current="step"] {
+  background: var(--cc-accent-soft);
+  box-shadow: inset 0 calc(var(--cc-nav-line) * -1) 0 var(--cc-accent);
+}
+
+.train-line__controls {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-1);
+}
+
+.train-line__controls .board__button {
+  background: var(--cc-surface-2);
+}
+
+.train-line__controls .board__button:hover {
+  background: var(--cc-surface-3);
+}
+
+.train-line__controls .board__button[aria-disabled="true"] {
+  background: var(--cc-surface-2);
+  color: var(--cc-text-faint);
+}
+
+.train-line__close {
+  margin-left: auto;
+}
+
+/* The game's own explanation of the played move: closed under the idea, the settings fold's brass chevron and
+   muted summary; opened, the text reads at the game page card's size, a step below the idea */
+.train-fold {
+  align-self: stretch;
+  margin: 0;
+}
+
+.train-fold__summary {
+  display: flex;
+  align-items: center;
+  gap: var(--cc-space-2);
+  min-height: var(--cc-hit);
+  padding: var(--cc-space-2) 0;
+  list-style: none;
+  cursor: pointer;
+  color: var(--cc-text-muted);
+  font-size: var(--cc-fs-sm);
+  font-weight: var(--cc-fw-medium);
+  overflow-wrap: anywhere;
+}
+
+.train-fold__summary::-webkit-details-marker {
+  display: none;
+}
+
+.train-fold__summary::before {
+  content: "";
+  flex: none;
+  width: var(--cc-fold-mark);
+  height: var(--cc-fold-mark);
+  margin-inline: var(--cc-space-1);
+  border-right: var(--cc-line-w) solid var(--cc-accent);
+  border-bottom: var(--cc-line-w) solid var(--cc-accent);
+  transform: rotate(var(--cc-fold-turn-closed));
+  transition: transform var(--cc-duration) ease;
+}
+
+.train-fold[open] > .train-fold__summary::before {
+  transform: rotate(var(--cc-fold-turn-open));
+}
+
+.train-fold__summary:hover,
+.train-fold[open] > .train-fold__summary {
+  color: var(--cc-text);
+}
+
+.train-fold__summary:focus-visible {
+  outline-offset: calc(var(--cc-focus-offset) * -1);
+}
+
+.train-fold__text {
+  margin: 0;
+  padding-left: calc(var(--cc-fold-mark) + var(--cc-space-1) * 2 + var(--cc-space-2));
+  max-width: var(--cc-read-measure);
+  color: var(--cc-text);
+  font-size: var(--cc-fs-md);
+  line-height: var(--cc-lh-read);
+  white-space: pre-line;
+  overflow-wrap: break-word;
+}
+
 .train-hints {
   padding: var(--cc-space-4);
   border-radius: var(--cc-radius-md);
@@ -8053,7 +8541,9 @@ a.wr__arrow:hover {
     transition: none;
   }
 
-  .toggle::before {
+  .toggle::before,
+  .settings-group__advanced-toggle::before,
+  .train-fold__summary::before {
     transition: none;
   }
 

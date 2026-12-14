@@ -1,7 +1,7 @@
-{#- The Data group: its own card after the App group (mockup order). Every download is a plain form
+{#- The Data group: its own card under the Data heading. Every download is a plain form
     without hx-* attributes, so the browser saves the file. -#}
 <section class="settings-group" id="{{ section.id }}" aria-labelledby="{{ section.id }}-title">
-  <h2 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h2>
+  <h3 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h3>
   <form class="data-row" method="post" action="/data/backup">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="data-row__text">
@@ -25,7 +25,7 @@
     <a class="button button--danger data-row__button" href="/settings/reset" aria-describedby="{{ section.id }}-reset-help">{{ t('settings.data.reset.button') }}</a>
   </div>
   <div class="data-block" aria-labelledby="{{ section.id }}-exports-title" role="group" data-exports>
-    <h3 class="data-block__title" id="{{ section.id }}-exports-title">{{ t('settings.data.exports.title') }}</h3>
+    <h4 class="data-block__title" id="{{ section.id }}-exports-title">{{ t('settings.data.exports.title') }}</h4>
     {% if section.data.account %}
     <p class="data-block__help">{{ t('settings.data.exports.help', account=section.data.account.username, source=section.data.account.source_label) }}</p>
     {% for kind in section.data.exports %}

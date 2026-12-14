@@ -3,19 +3,48 @@
 {% block content %}
 {#- loaded before the groups, so the file rows are drawn once, in their scripted form -#}
 <script src="/static/js/repertoire_upload.js"></script>
-<div class="settings">
+<div class="settings" data-settings{% if refused %} data-refused="{{ refused }}"{% endif %}>
   <h1 class="settings__title">{{ t('nav.settings') }}</h1>
   <div class="settings__layout">
+    {#- The narrow-screen picker: shown by settings_nav.js below 48rem, which then hides the list.
+        Without scripts it stays hidden and the list below does its job. -#}
+    <div class="settings__picker" data-settings-picker hidden>
+      <label class="settings__picker-label" for="settings-picker">{{ t('settings.nav.choose') }}</label>
+      <select class="input input--select settings__picker-select" id="settings-picker">
+        {% for heading in headings %}
+        <optgroup label="{{ heading.title }}">
+          {% for section in heading.sections %}
+          <option value="{{ section.id }}">{{ section.title }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+    </div>
     <nav class="settings__nav" aria-label="{{ t('settings.sections') }}">
-      {% for section in sections %}
-      <a class="settings__nav-item" href="#{{ section.id }}">{{ section.title }}</a>
-      {% endfor %}
+      <ul class="settings-nav">
+        {% for heading in headings %}
+        <li class="settings-nav__heading">
+          <a class="settings-nav__heading-link" href="#{{ heading.sections[0].id }}" data-nav-heading="{{ heading.id }}">{{ heading.title }}</a>
+          <ul class="settings-nav__sections">
+            {% for section in heading.sections %}
+            <li><a class="settings-nav__item" href="#{{ section.id }}" data-nav-section>{{ section.title }}</a></li>
+            {% endfor %}
+          </ul>
+        </li>
+        {% endfor %}
+      </ul>
     </nav>
     <div class="settings__groups">
-      {% for section in sections %}
-      {% if section.kind == "accounts" %}{% include "settings_accounts.html" %}{% elif section.kind == "data" %}{% include "settings_data.html" %}{% else %}{% include "settings_group.html" %}{% endif %}
+      {% for heading in headings %}
+      <div class="settings__heading" id="{{ heading.id }}" data-heading>
+        <h2 class="settings__heading-title" id="{{ heading.id }}-title">{{ heading.title }}</h2>
+        {% for section in heading.sections %}
+        {% if section.kind == "accounts" %}{% include "settings_accounts.html" %}{% elif section.kind == "data" %}{% include "settings_data.html" %}{% else %}{% include "settings_group.html" %}{% endif %}
+        {% endfor %}
+      </div>
       {% endfor %}
     </div>
   </div>
 </div>
+<script src="/static/js/settings_nav.js"></script>
 {% endblock %}

@@ -12,7 +12,7 @@ import math
 import os
 import re
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -40,6 +40,8 @@ class Field:
     choices: tuple = ()
     # A `str` field's value must match this regular expression as a whole.
     pattern: str | None = None
+    # A rarely changed technical field: the settings page shows it in its section's "Advanced" fold (B-09).
+    advanced: bool = False
 
     def validate(self, value: Any) -> Any:
         """Return the value in the field's type, or raise `SettingsError`."""
@@ -352,19 +354,21 @@ FIELDS: list[Field] = [
     # The model list with prices ships in `ai_models.json`; its first model is the default.
     Field(key="ai.model", type="choice", default=ai_models.ids()[0], group="ai", label="settings.ai.model",
           choices=ai_models.ids()),
+    # The budget, its action and (on the page) the month's spend follow the key and the model (B-03).
+    Field(key="ai.monthly_budget_usd", type="float", default=5.0, group="ai", label="settings.ai.monthly_budget_usd",
+          minimum=0.0, maximum=1000.0),
+    # What happens when this month's spend reaches the budget (D-14): nothing, a bar on every page,
+    # or the bar and paused explanations.
+    Field(key="ai.budget_action", type="choice", default="stop", group="ai", label="settings.ai.budget_action",
+          choices=("nothing", "info", "stop")),
+    Field(key="ai.explanation_language", type="choice", default="ui", group="ai",
+          label="settings.ai.explanation_language", choices=("ui", "en", "pl")),
     # Longest answer of one Claude call, in tokens (thinking included).
     Field(key="ai.max_tokens", type="int", default=16000, group="ai", label="settings.ai.max_tokens",
           minimum=1000, maximum=64000),
     # How often an explanation that fails the fact check is asked for again.
     Field(key="ai.reask_count", type="int", default=1, group="ai", label="settings.ai.reask_count",
           minimum=0, maximum=5),
-    # The most mistakes one `explain` run sends to Claude; the rest wait for the next run.
-    Field(key="ai.explain_per_run", type="int", default=20, group="ai", label="settings.ai.explain_per_run",
-          minimum=1, maximum=500),
-    Field(key="ai.monthly_budget_usd", type="float", default=5.0, group="ai", label="settings.ai.monthly_budget_usd",
-          minimum=0.0, maximum=1000.0),
-    Field(key="ai.explanation_language", type="choice", default="ui", group="ai",
-          label="settings.ai.explanation_language", choices=("ui", "en", "pl")),
     # Largest repertoire PGN file accepted, in KB.
     Field(key="repertoire.max_file_kb", type="int", default=1024, group="repertoire",
           label="settings.repertoire.max_file_kb", minimum=1, maximum=102400),
@@ -476,6 +480,28 @@ FIELDS: list[Field] = [
     Field(key="app.restore_max_mb", type="int", default=500, group="app",
           label="settings.app.restore_max_mb", minimum=1, maximum=4096),
 ]
+
+# Rarely changed technical fields (B-09): each section shows them in a closed "Advanced" fold.
+# `engine.path` stays visible: the engine messages send the player to it.
+ADVANCED_KEYS = (
+    "ui.port", "ui.poll_seconds",
+    "import.request_gap_seconds", "import.retry_wait_seconds", "import.max_retry_after_seconds",
+    "import.check_wait_seconds", "import.request_timeout_seconds", "import.max_retries",
+    "engine.threads", "engine.hash_mb", "engine.multipv",
+    "tablebase.max_pieces",
+    "lenses.report_games",
+    "jobs.stale_seconds", "jobs.history_size", "jobs.poll_seconds",
+    "ai.max_tokens", "ai.reask_count",
+    "repertoire.max_file_kb",
+    "notes.max_chars", "notes.max_marks",
+    "training.drill_multipv",
+    "app.first_run_done", "app.update_repo", "app.update_check_hours", "app.doctor_engine_seconds",
+    "app.instance_timeout_seconds", "app.start_lock_seconds", "app.data_lock_seconds", "app.restore_max_mb",
+)
+_unknown_advanced = set(ADVANCED_KEYS) - {f.key for f in FIELDS}
+if _unknown_advanced:
+    raise RuntimeError(f"advanced keys without a field: {sorted(_unknown_advanced)}")
+FIELDS = [replace(f, advanced=True) if f.key in ADVANCED_KEYS else f for f in FIELDS]
 
 
 class Settings:

@@ -6,10 +6,13 @@
 {% set update = section.get('update') %}
 {% set lock = ' hx-disabled-elt="#' ~ section.id ~ ' button, #' ~ section.id ~ ' input, #' ~ section.id ~ ' select"' if section.repertoire or update else '' %}
 <section class="settings-group" id="{{ section.id }}" aria-labelledby="{{ section.id }}-title">
-  <h2 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h2>
+  <h3 class="settings-group__title" id="{{ section.id }}-title">{{ section.title }}</h3>
   <form class="settings-group__form" method="post" action="/settings/{{ section.name }}" hx-post="/settings/{{ section.name }}" hx-target="closest section" hx-swap="outerHTML"{{ lock|safe }} novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {% set update_after = 'app.check_updates' if update and 'app.check_updates' in section.fields|map(attribute='key')|list else none %}
+    {% if section.fields or section.win_formula %}
+    {#- The field list: one grid, so short fields can pair up on a wide card (app.css). -#}
+    <div class="settings-group__fields">
     {% for f in section.fields %}
     {{ settings_field(f) }}
     {% if update and (f.key == update_after or (loop.last and not update_after)) %}
@@ -48,6 +51,17 @@
       {% if update.error %}<span class="field__error" role="alert">{{ update.error }}</span>{% endif %}
     </div>
     {% endif %}
+    {% if section.month_spend and f.key == 'ai.budget_action' %}
+    {#- The month's spend right after the budget and its action (B-03), as the Version row follows
+        "Check for updates". -#}
+    <div class="field field--readonly" data-month-spend>
+      <div class="field__text">
+        <span class="field__label">{{ t('settings.ai.month_spend_label') }}</span>
+        <span class="field__help">{{ t('settings.ai.month_spend_help') }}</span>
+      </div>
+      <div class="field__control"><span class="field__value">{{ section.month_spend }}</span></div>
+    </div>
+    {% endif %}
     {% endfor %}
     {% if section.win_formula %}
     <div class="field field--readonly">
@@ -59,14 +73,19 @@
       <div class="field__control"><code class="formula"><span class="formula__line">{% if formula_parts|length == 2 %}<span class="formula__part">{{ formula_parts[0] }} =</span> <span class="formula__part">{{ formula_parts[1] }}</span>{% else %}<span class="formula__part">{{ section.win_formula.formula }}</span>{% endif %}</span><span class="formula__line"><span class="formula__part">{{ section.win_formula.constant }}</span></span></code></div>
     </div>
     {% endif %}
-    {% if section.month_spend %}
-    <div class="field field--readonly" data-month-spend>
-      <div class="field__text">
-        <span class="field__label">{{ t('settings.ai.month_spend_label') }}</span>
-        <span class="field__help">{{ t('settings.ai.month_spend_help') }}</span>
-      </div>
-      <div class="field__control"><span class="field__value">{{ section.month_spend }}</span></div>
     </div>
+    {% endif %}
+    {% if section.advanced_fields %}
+    {#- The technical fields, folded away (B-08, B-09). Still inside the group form, so one Save keeps
+        them; open after a save that refused one of them, so its error is in view. -#}
+    <details class="settings-group__advanced"{% if section.advanced_open %} open{% endif %}>
+      <summary class="settings-group__advanced-toggle">{{ t('settings.advanced') }}</summary>
+      <div class="settings-group__fields">
+      {% for f in section.advanced_fields %}
+      {{ settings_field(f) }}
+      {% endfor %}
+      </div>
+    </details>
     {% endif %}
     <div class="settings-group__actions">
       {% if section.saved %}<span class="settings-group__status settings-group__status--ok" role="status"><svg class="settings-group__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12l5 5 9-10"/></svg>{{ t('settings.saved') }}</span>{% endif %}
@@ -93,7 +112,7 @@
   {% endif %}
   {% if section.repertoire %}
   <div class="repertoire-files">
-    <h3 class="repertoire-files__title">{{ t('settings.repertoire.files') }}</h3>
+    <h4 class="repertoire-files__title">{{ t('settings.repertoire.files') }}</h4>
     <p class="repertoire-files__help">{{ t('settings.repertoire.files_help') }}</p>
     {% for row in section.repertoire %}
     <div class="repertoire-file" id="{{ row.id }}">
@@ -123,3 +142,4 @@
   </div>
   {% endif %}
 </section>
+{% if bar_oob %}{% include "budget_bar.html" %}{% endif %}

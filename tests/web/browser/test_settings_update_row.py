@@ -98,6 +98,8 @@ def test_poll_keeps_unsaved_edit_and_install_button_posts(page, site, tmp_path, 
     page.goto(f"{base}/settings")
     page.wait_for_selector("#group-app-version .update-row__progress", timeout=WAIT_MS)
 
+    # The update source is a technical field: it sits in the App section's closed Advanced fold (B-09).
+    page.locator("#group-app .settings-group__advanced > summary").click()
     field = page.locator('[name="app.update_repo"]')
     field.fill(UNSAVED_REPO)
     answer["status"] = ended
