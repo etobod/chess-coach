@@ -57,7 +57,7 @@ def test_version():
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
     assert result.stdout.strip() == chess_coach.__version__
-    assert result.stdout.strip() == "0.1.0"
+    assert result.stdout.strip() == "0.1.1"
 
 
 # ------------------------------------------- plan 050 M4: start at login (AC-10, AC-11)

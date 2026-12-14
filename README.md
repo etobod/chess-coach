@@ -1,8 +1,44 @@
-<p align="center"><img src="src/chess_coach/web/static/img/logo-256.png" alt="Chess Coach logo" width="128"></p>
+<div align="center">
+
+<img src="src/chess_coach/web/static/img/logo-256.png" alt="Chess Coach logo" width="112">
 
 # Chess Coach
 
-**Find out which kinds of mistakes cost you the most rating points, and fix those first.**
+**Find out which kinds of mistakes cost you the most rating points, and fix those first.**<br>
+Your chess.com and Lichess games, checked move by move by Stockfish and explained in plain words.
+
+[![release](https://img.shields.io/github/v/release/etobod/chess-coach?label=release&color=blue)](https://github.com/etobod/chess-coach/releases/latest)
+[![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![platform](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-555)](#install-on-windows)
+[![python](https://img.shields.io/badge/python-3.11%2B-3776ab)](#install-with-an-ai-agent)
+[![languages](https://img.shields.io/badge/UI-English%20%C2%B7%20Polski-c8963e)](#what-it-shows-you)
+
+[Screenshots](#screenshots) · [Install](#install-on-windows) · [Install with an AI agent](#install-with-an-ai-agent) · [Updating](#updating) · [Changelog](CHANGELOG.md)
+
+</div>
+
+---
+
+## Screenshots
+
+Click any picture to see it full size. The pictures show the app with demo games.
+
+<table>
+  <tr>
+    <td align="center" width="25%"><a href="docs/screenshots/dashboard.png"><img src="docs/screenshots/dashboard.png" alt="Dashboard: what costs you rating"></a><br><b>Dashboard</b><br><sub>what costs you rating</sub></td>
+    <td align="center" width="25%"><a href="docs/screenshots/game.png"><img src="docs/screenshots/game.png" alt="Game view: board, eval graph and the coach's explanation"></a><br><b>Game view</b><br><sub>board, eval graph and the coach's explanation</sub></td>
+    <td align="center" width="25%"><a href="docs/screenshots/mistakes.png"><img src="docs/screenshots/mistakes.png" alt="Mistakes: every mistake, grouped by what went wrong"></a><br><b>Mistakes</b><br><sub>every mistake, grouped by what went wrong</sub></td>
+    <td align="center" width="25%"><a href="docs/screenshots/openings.png"><img src="docs/screenshots/openings.png" alt="Openings: your opening tree against your repertoire"></a><br><b>Openings</b><br><sub>your opening tree against your repertoire</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><a href="docs/screenshots/train.png"><img src="docs/screenshots/train.png" alt="Train: drills from your own games"></a><br><b>Train</b><br><sub>drills from your own games</sub></td>
+    <td align="center" width="25%"><a href="docs/screenshots/report.png"><img src="docs/screenshots/report.png" alt="Weekly report: what got better and what to train next"></a><br><b>Weekly report</b><br><sub>what got better and what to train next</sub></td>
+    <td align="center" width="25%"><a href="docs/screenshots/games.png"><img src="docs/screenshots/games.png" alt="Games: all your games with filters"></a><br><b>Games</b><br><sub>all your games with filters</sub></td>
+    <td align="center" width="25%"><a href="docs/screenshots/endgames.png"><img src="docs/screenshots/endgames.png" alt="Endgames: conversion and thrown wins"></a><br><b>Endgames</b><br><sub>conversion and thrown wins</sub></td>
+  </tr>
+</table>
+
+## About
 
 Chess Coach reads your games from chess.com and Lichess, has Stockfish check every move, and shows you
 where your points really go: not "you blundered 14 times", but "missed forks cost you about 40 rating
@@ -29,7 +65,6 @@ browser, and keeps your games and notes private.
 
 ## Roadmap
 
-- A finer tension measure in the plans lens (static exchange evaluation).
 - One-click installers for macOS and Linux (today they install as below, with `uv`).
 
 ## Install on Windows

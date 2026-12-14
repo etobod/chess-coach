@@ -1,3 +1,11 @@
+## What's new in 0.1.1
+
+- **Restore from a backup** in **Settings › Data** (or `coach restore <zip>`); your API key and this computer's own settings are kept, and it asks which update source to keep.
+- **Exchange-checked tension**: "Rushed move" no longer counts captures that lose material; a switch in **Settings › Thresholds** brings back the old rule.
+- The **Hanging piece** tag only when taking the piece really wins material.
+
+All changes: [CHANGELOG](https://github.com/etobod/chess-coach/blob/master/CHANGELOG.md).
+
 ## Install on Windows
 
 1. Download `ChessCoach-Setup-<version>.exe` below.
