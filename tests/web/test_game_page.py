@@ -1330,6 +1330,41 @@ def test_note_review_shown(data_dir):
     assert len(set(seen.values())) == 6, seen
 
 
+def test_note_review_kept_across_settings(data_dir, monkeypatch):
+    """Plan 093 AC-09, AC-11: a stored review stays shown after a model, language or `notes` setting change;
+    after a raised review prompt version it is not shown as current."""
+    from chess_coach.ai import models as ai_models
+    from chess_coach.ai import review as review_module
+
+    _seed(data_dir)
+    _set(ai__api_key="sk-test", ai__monthly_budget_usd=100.0)
+    review = _seeded_review()
+    url = f"/games/{review['game_id']}?ply={review['ply']}"
+
+    def shown():
+        response = _client(data_dir).get(url)
+        assert response.status_code == 200, response.status_code
+        return _texts(_within(_review_block(response.text, review["ply"]), "data-review-text"))
+
+    assert shown() == [_norm([review["text"]])]
+
+    settings = Settings.load()
+    other_model = next(m for m in ai_models.ids() if m != settings.get("ai.model"))
+    language = settings.get("ui.language")
+    _set(ai__model=other_model, ai__explanation_language="pl" if language != "pl" else "en")
+    assert shown() == [_norm([review["text"]])]
+
+    settings = Settings.load()
+    _set(notes__trend_plies=int(settings.get("notes.trend_plies")) + 2,
+         notes__max_chars=int(settings.get("notes.max_chars")) + 100)
+    assert review["ply"] in _key_moment_plies(review["game_id"]), "the ply is no longer a key moment"
+    assert shown() == [_norm([review["text"]])]
+
+    monkeypatch.setattr(review_module, "PROMPT_VERSION", review_module.PROMPT_VERSION + 1)
+    statuses, _text = _review_status(_client(data_dir).get(url).text, review["ply"])
+    assert statuses == ["pending"], statuses
+
+
 # ------------------------------------------------- plan 060: motif chips on the move card (AC-06, AC-13)
 #
 # API assumptions kept in one place: the chips are elements carrying `data-motif="<set>:<key>"`, their

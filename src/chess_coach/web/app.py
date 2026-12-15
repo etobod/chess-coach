@@ -32,7 +32,6 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from chess_coach import (annotations, backup, db, drills, exports, games, i18n, jobs, notes, paths, profiles,
                           repertoire, resources, updates)
-from chess_coach.ai import client as ai_client
 from chess_coach.ai import idea
 from chess_coach.engine.evaluate import EngineFailed, EngineMissing, Evaluator
 from chess_coach.engine.setup import find_engine
@@ -327,11 +326,8 @@ def create_app(
         response.headers["Vary"] = "HX-Request, HX-History-Restore-Request"
         return response
 
-    def games_update_sync(request: Request, form: Mapping[str, str]) -> Response:
-        settings = Settings.load()
-        profile = _current_profile(settings, _known_profiles())
-        if profile is None:
-            return PlainTextResponse("No account", status_code=400)
+    def queue_update(settings: Settings, profile: profiles.Profile) -> None:
+        """The Update of an account, shared by the Games and Jobs pages: a sync, then a full analysis after it."""
         # Without the engine only the games are fetched; the button's note says why.
         kinds = accounts.FIRST_JOBS if accounts.engine_found(settings) else ("sync",)
         params = {"profile_id": profile.id}
@@ -343,6 +339,13 @@ def create_app(
             # with other params (`--last 5`), chose its games before the sync ran (AC-12). One queued
             # after the sync is not doubled (AC-20).
             jobs.queue_new("analyze", params, after_id=sync_id)
+
+    def games_update_sync(request: Request, form: Mapping[str, str]) -> Response:
+        settings = Settings.load()
+        profile = _current_profile(settings, _known_profiles())
+        if profile is None:
+            return PlainTextResponse("No account", status_code=400)
+        queue_update(settings, profile)
         query = form.get("query", "")
         if not (query.startswith("?") and "/" not in query and ":" not in query and "\\" not in query):
             query = ""
@@ -583,6 +586,8 @@ def create_app(
         if result == "ok" and best:
             # The local date, as the drills job uses for `due_on`.
             drills.add_drill(conn, game_id, ply, "manual", best, date.today())
+            # Its idea is written ahead by the next AI pass, queued now (D-17); a running one takes it in.
+            jobs.queue_explain()
         return result
 
     @app.post("/train/{drill_id}/answer")
@@ -638,13 +643,20 @@ def create_app(
 
     @app.post("/train/{drill_id}/idea")
     async def train_idea(request: Request, drill_id: int) -> Response:
-        # A Claude call takes seconds: off the event loop, as the answer check is.
-        return await run_in_threadpool(train_idea_sync, drill_id)
+        form = await request.form()
+        # Reading the stored idea builds the game's facts: off the event loop, as the answer check is.
+        return await run_in_threadpool(train_idea_sync, drill_id, form.get("poll") == "1")
 
-    def train_idea_sync(drill_id: int) -> Response:
-        """The idea of the drill's best move (B-12) as JSON `{"status", "text"}`: `no_key`, `budget` or
-        `no_line` with no call; `ok` with the text; `failed` for a stored failed check or refusal;
-        `error` when the call fails."""
+    def train_idea_sync(drill_id: int, poll: bool = False) -> Response:
+        """The idea of the drill's best move (B-12) as JSON `{"status", "text"}`, from storage only: the
+        background AI pass writes it ahead (D-17), so this never calls Claude.
+
+        `ok` with a stored text; `failed` for a stored failed check or refusal, or when its call failed under
+        this prompt version and model (`idea.failed_drills`); with nothing stored, `no_key`, `budget` or
+        `no_line`, else `pending`. A first ask queues an AI pass (a running or queued one is reused), so a drill
+        a stopped pass left behind gets another. A `poll` (the page asking again while pending) queues nothing:
+        with no pass queued or running it answers `failed`, since the pass ended without writing it (a network,
+        rate-limit or key error), and the page stops asking."""
         settings = Settings.load()
         profile = _current_profile(settings, _known_profiles())
         if profile is None:
@@ -654,23 +666,34 @@ def create_app(
             drill = drills.get_drill(conn, drill_id, profile.id)
             if drill is None:
                 return PlainTextResponse("Not Found", status_code=404)
-            # A stored text costs nothing: it shows even without a key or with Stop reached (B-13).
-            kept = idea.stored(conn, idea.input_key(conn, settings, drill)[0])
-            if kept is not None and kept["status"] == "ok" and kept["text"]:
-                return JSONResponse({"status": "ok", "text": kept["text"]})
+            # A stored text costs nothing: it shows even without a key or with Stop reached, whatever model or
+            # language wrote it (D-16).
+            kept = idea.stored_idea(conn, settings, drill)
+            if kept is not None:
+                if kept["status"] == "ok" and kept["text"]:
+                    return JSONResponse({"status": "ok", "text": kept["text"]})
+                return JSONResponse({"status": "failed", "text": None})
             status = idea.idea_status(conn, settings, drill)
-            if status is not None:
-                return JSONResponse({"status": status, "text": None})
-            try:
-                found = idea.idea_one(conn, ai_client.ClaudeClient(settings), settings, drill)
-            except ai_client.AiError:
-                logger.exception("training idea: drill %s could not be explained", drill_id)
-                return JSONResponse({"status": "error", "text": None})
+            # Its call failed: not "being prepared", and no new pass from a click.
+            if status is None and drill_id in idea.failed_drills(conn, settings):
+                status = "failed"
         finally:
             conn.close()
-        if found["status"] == "ok" and found["text"]:
-            return JSONResponse({"status": "ok", "text": found["text"]})
-        return JSONResponse({"status": "failed", "text": None})
+        if status is not None:
+            return JSONResponse({"status": status, "text": None})
+        if jobs.active("explain") is None:
+            if poll:
+                # The pass may have stored the idea and ended between the first look and this one.
+                conn = db.connect()
+                try:
+                    kept = idea.stored_idea(conn, settings, drill)
+                finally:
+                    conn.close()
+                if kept is not None and kept["status"] == "ok" and kept["text"]:
+                    return JSONResponse({"status": "ok", "text": kept["text"]})
+                return JSONResponse({"status": "failed", "text": None})
+            jobs.queue_explain()
+        return JSONResponse({"status": "pending", "text": None})
 
     def train_response(request: Request, settings: Settings, profile_id: int,
                        answer: dict[str, Any] | None = None, drill_id: int | None = None) -> HTMLResponse:
@@ -681,7 +704,8 @@ def create_app(
                                    i18n.translator(settings.get("ui.language")), answer=answer, drill_id=drill_id)
         finally:
             conn.close()
-        return page(request, "train.html", "train", view=view, board=board_look(settings))
+        return page(request, "train.html", "train", view=view, board=board_look(settings),
+                    idea_poll_seconds=settings.get("ui.poll_seconds"))
 
     @app.get("/endgames", response_class=HTMLResponse)
     def endgames_page(request: Request) -> HTMLResponse:
@@ -1020,7 +1044,7 @@ def create_app(
         settings.save()
         # Changed thresholds or lenses settings recompute the mistake categories (no engine).
         jobs.queue_lenses_if_changed(lenses_before, settings)
-        # A new key, budget, model or language explains the analysed games' mistakes again.
+        # A new key, a raised budget or a changed budget action starts an AI pass for what is still unwritten.
         jobs.queue_explain_if_changed(explain_before, settings)
         # A changed training setting checks the candidate moves again, when an engine is found.
         jobs.queue_drills_if_changed(training_before, settings)
@@ -1426,21 +1450,15 @@ def create_app(
         return templates.TemplateResponse(request, "jobline.html", {
             **_look(settings), "jobline": jobs_view.view(settings, i18n.translator(settings.get("ui.language")))})
 
-    def queue_for_profile(kind: str) -> Response:
+    @app.post("/jobs/update")
+    def jobs_update(request: Request) -> Response:
+        # The same Update as on the Games page: one button, no separate sync and analysis.
         settings = Settings.load()
         profile = _current_profile(settings, _known_profiles())
         if profile is None:
             return PlainTextResponse("No account", status_code=400)
-        jobs.queue(kind, {"profile_id": profile.id})
+        queue_update(settings, profile)
         return RedirectResponse("/jobs", status_code=303)
-
-    @app.post("/jobs/sync")
-    def sync_now(request: Request) -> Response:
-        return queue_for_profile("sync")
-
-    @app.post("/jobs/analyze")
-    def analyze_now(request: Request) -> Response:
-        return queue_for_profile("analyze")
 
     @app.post("/jobs/lenses")
     def recompute_lenses(request: Request) -> Response:

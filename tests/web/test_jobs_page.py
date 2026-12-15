@@ -367,12 +367,15 @@ def test_sync_now(data_dir, monkeypatch):
     page = client.get("/jobs")
     assert page.status_code == 200, page.status_code
 
-    _press(client, page.text, "sync")
+    # Plan 093 AC-01 (rewritten as the plan's Risks say): the one Update button syncs the current account
+    # and may follow with its analysis; it touches no other account.
+    _press(client, page.text, "update")
 
     syncs = [row for row in _jobs_rows() if row[1] == "sync"]
     assert len(syncs) == 1, syncs
     assert syncs[0][2].get("profile_id") == current
-    assert [row for row in _jobs_rows() if row[1] != "sync"] == []
+    others = [row for row in _jobs_rows() if row[1] != "sync"]
+    assert all(row[1] == "analyze" and row[2].get("profile_id") == current for row in others), others
 
 
 def test_cancel_button(data_dir, tmp_path, fixtures_dir, monkeypatch):
@@ -532,17 +535,33 @@ def test_explain_result_line(data_dir, monkeypatch):
     html = _unescaped(page.text)
     t = i18n.translator(Settings.load().get("ui.language"))
 
-    written = t("jobs.result.explain", written=3, cost="0.07")
+    written = t("jobs.result.explain", written=3, ideas=0, cost="0.07")
     assert written in html
     assert "3" in written and "0.07" in written
-    stopped = t("jobs.result.explain_budget", written=2, cost="0.07")
-    assert stopped in html and stopped != t("jobs.result.explain", written=2, cost="0.07")
+    stopped = t("jobs.result.explain_budget", written=2, ideas=0, cost="0.07")
+    assert stopped in html and stopped != t("jobs.result.explain", written=2, ideas=0, cost="0.07")
     assert t("jobs.kind.explain") in html
     assert t("jobs.account_gone") not in html
 
     advice = t("jobs.next.ai_auth", settings=t("nav.settings"), ai_group=t("settings.group.ai"))
     assert advice in html
     assert t("jobs.engine.download") not in advice and t("settings.group.ai") in advice
+
+
+def test_explain_result_line_counts_ideas(data_dir, monkeypatch):
+    """Plan 093 M5: an explain job's result line names the ideas it wrote beside the explanations."""
+    _no_network(monkeypatch)
+    _add_profile("lichess", "alice")
+    _settings(app__auto_sync_on_start=False, profiles__current="lichess:alice")
+    stats = {"written": 3, "reviewed": 0, "ideas": 7, "failed_check": 0, "refused": 0, "errors": 0,
+             "cost_usd": 0.0712, "stopped": None}
+    _set_stats(_insert_job("explain", {}, "done", finished=True), stats)
+
+    html = _unescaped(_client(data_dir).get("/jobs").text)
+    t = i18n.translator(Settings.load().get("ui.language"))
+    line = t("jobs.result.explain", written=3, ideas=7, cost="0.07")
+    assert line in html
+    assert line != t("jobs.result.explain", written=3, ideas=0, cost="0.07")
 
 
 # ------------------------------------------- plan 029 M6 (K5): notes reviewed
@@ -581,7 +600,7 @@ def test_explain_reviewed_line(data_dir, monkeypatch):
         conn.close()
     client = _client(data_dir)
     t = i18n.translator(Settings.load().get("ui.language"))
-    result_line = t("jobs.result.explain", written=3, cost="0.03")
+    result_line = t("jobs.result.explain", written=3, ideas=0, cost="0.03")
 
     _set_stats(job_id, stats)
     none_page = client.get("/jobs")

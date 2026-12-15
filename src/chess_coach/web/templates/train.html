@@ -134,7 +134,7 @@
   </section>
 
   <div class="train__side">
-    <section class="train-state train-state--{{ state }}" data-train-state="{{ state }}" data-drill="{{ d.id }}" data-idea-url="{{ d.idea_url }}" aria-label="{{ t('train.state.label') }}" aria-live="polite">
+    <section class="train-state train-state--{{ state }}" data-train-state="{{ state }}" data-drill="{{ d.id }}" data-idea-url="{{ d.idea_url }}" data-idea-poll="{{ idea_poll_seconds }}" aria-label="{{ t('train.state.label') }}" aria-live="polite">
       <div class="train-state__part" data-state-part="idle"{% if state != 'idle' %} hidden{% endif %}>
         <h3 class="train-state__title">{{ t('train.idle.title') }}</h3>
         {% if d.date %}<p class="train-state__text" data-game-date="{{ d.date }}"{% if d.opponent %} data-opponent{% endif %}>{% if d.opponent %}{{ t('train.idle.game', date=day(d.date), opponent=d.opponent) }}{% else %}{{ t('train.idle.game_no_opponent', date=day(d.date)) }}{% endif %}</p>
@@ -201,6 +201,7 @@
     'ideaWriting': t('train.idea.writing'),
     'ideaNoKey': t('train.idea.no_key'),
     'ideaBudget': t('train.idea.budget'),
+    'ideaPending': t('train.idea.pending'),
     'ideaFailed': t('train.idea.failed')
   } %}
   <script type="application/json" data-train-texts>{{ texts | tojson }}</script>

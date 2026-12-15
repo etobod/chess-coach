@@ -4,7 +4,8 @@ The dossier holds engine facts and nothing else: the position, the best move, th
 from it (the line its answer comes from), the opponent's reply, the win% figures, the phase and the missed
 motifs. The text is checked like a mistake explanation (`explain.problems`): a move, square or
 "<piece> on <square>" claim outside the position and that line fails the check. One text per input is
-stored in `drill_ideas` and reused (B-13).
+stored in `drill_ideas`, written ahead by the background AI pass (the `explain` job), so Training reads it
+from storage only (D-17).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import chess
 from chess_coach import drills, notes
 from chess_coach.ai import explain, spend
 from chess_coach.lenses import motifs
-from chess_coach.lenses.facts import build_facts
+from chess_coach.lenses.facts import GameFacts, build_facts
 from chess_coach.settings import Settings
 
 # Raise when the prompt, the schema or the dossier's shape changes: stored texts then count as stale.
@@ -58,15 +59,22 @@ def _mistake_motifs(conn: sqlite3.Connection, game_id: int, ply: int) -> list[st
     return list(motifs.from_details(row[0] if row else None)["missed"])
 
 
-def dossier(conn: sqlite3.Connection, settings: Settings, drill: Mapping[str, Any]) -> dict[str, Any]:
-    """The engine facts of the drill's position; no names, ratings, URLs or the player's note."""
+def dossier(conn: sqlite3.Connection, settings: Settings, drill: Mapping[str, Any],
+            facts: GameFacts | None = None) -> dict[str, Any]:
+    """The engine facts of the drill's position; no names, ratings, URLs or the player's note.
+
+    `facts`: the drill's game facts when the caller has them built (the AI pass); else built here.
+    """
     board = chess.Board(drill["fen"])
     line = explain._san_line(board, drill_line(conn, drill))
     game_id, ply = int(drill["game_id"]), int(drill["ply"])
     move = None
-    engine_key = notes.engine_key(conn, game_id)
-    if engine_key is not None:
-        move = build_facts(conn, game_id, settings, engine_key).by_ply().get(ply)
+    if facts is None:
+        engine_key = notes.engine_key(conn, game_id)
+        if engine_key is not None:
+            facts = build_facts(conn, game_id, settings, engine_key)
+    if facts is not None:
+        move = facts.by_ply().get(ply)
     return {
         "player_color": "white" if board.turn == chess.WHITE else "black",
         "move_number": board.fullmove_number,
@@ -131,11 +139,26 @@ def stored(conn: sqlite3.Connection, key: str) -> dict[str, Any] | None:
     return None if row is None else dict(zip(_COLUMNS, row))
 
 
-def input_key(conn: sqlite3.Connection, settings: Settings, drill: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+def input_key(conn: sqlite3.Connection, settings: Settings, drill: Mapping[str, Any],
+              facts: GameFacts | None = None) -> tuple[str, dict[str, Any]]:
     """The cache key of the drill's idea under the current model and language, with its dossier."""
-    facts = dossier(conn, settings, drill)
-    key = explain.input_hash(facts, PROMPT_VERSION, settings.get("ai.model"), explain.language(settings))
-    return key, facts
+    facts_of_drill = dossier(conn, settings, drill, facts)
+    key = explain.input_hash(facts_of_drill, PROMPT_VERSION, settings.get("ai.model"), explain.language(settings))
+    return key, facts_of_drill
+
+
+def _stored_any(conn: sqlite3.Connection, settings: Settings, drill: Mapping[str, Any],
+                facts_of_drill: Mapping[str, Any]) -> dict[str, Any] | None:
+    return explain.stored_any(conn, "drill_ideas", {"drill_id": int(drill["id"])}, facts_of_drill, PROMPT_VERSION,
+                              settings.get("ai.model"), explain.language(settings))
+
+
+def stored_idea(conn: sqlite3.Connection, settings: Settings, drill: Mapping[str, Any],
+                facts: GameFacts | None = None) -> dict[str, Any] | None:
+    """The stored idea row of the drill under any model and language (D-16), or None; never calls Claude.
+
+    `facts`: the drill's game facts when the caller has them built (the AI pass)."""
+    return _stored_any(conn, settings, drill, dossier(conn, settings, drill, facts))
 
 
 def idea_status(conn: sqlite3.Connection, settings: Settings, drill: Mapping[str, Any]) -> str | None:
@@ -150,14 +173,35 @@ def idea_status(conn: sqlite3.Connection, settings: Settings, drill: Mapping[str
     return None
 
 
-def idea_one(conn: sqlite3.Connection, client: Any, settings: Settings, drill: Mapping[str, Any]) -> dict[str, Any]:
+def record_failure(conn: sqlite3.Connection, settings: Settings, drill_id: int) -> None:
+    """Note that the drill's idea call failed (`bad_request`, `other`) under the current prompt version and model."""
+    conn.execute(
+        "INSERT INTO drill_idea_failures (drill_id, prompt_version, model) VALUES (?, ?, ?)"
+        " ON CONFLICT (drill_id) DO UPDATE SET prompt_version = excluded.prompt_version, model = excluded.model,"
+        " failed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+        (int(drill_id), PROMPT_VERSION, settings.get("ai.model")))
+    conn.commit()
+
+
+def failed_drills(conn: sqlite3.Connection, settings: Settings) -> set[int]:
+    """The drills whose idea call failed under the current prompt version and model: not asked again until
+    either changes (AC-16)."""
+    return {row[0] for row in conn.execute(
+        "SELECT drill_id FROM drill_idea_failures WHERE prompt_version = ? AND model = ?",
+        (PROMPT_VERSION, settings.get("ai.model")))}
+
+
+def idea_one(conn: sqlite3.Connection, client: Any, settings: Settings, drill: Mapping[str, Any],
+             game_facts: GameFacts | None = None) -> dict[str, Any]:
     """`{"status", "text"}` of the drill's idea: the stored row with no call, else asked for and stored.
 
-    A stored `failed_check` or `refused` row is returned as such, never asked again. Every call's spend is
-    recorded (`explain.ask_checked`). An `AiError` stores nothing and propagates.
+    The lookup ignores the model and the language (`explain.stored_any`, D-16); a new text is stored under the
+    current ones. A stored `failed_check` or `refused` row is returned as such, never asked again. Every call's
+    spend is recorded (`explain.ask_checked`). An `AiError` stores nothing and propagates. `game_facts`: the
+    drill's game facts when the caller has them built (the AI pass).
     """
-    key, facts = input_key(conn, settings, drill)
-    cached = stored(conn, key)
+    key, facts = input_key(conn, settings, drill, game_facts)
+    cached = _stored_any(conn, settings, drill, facts)
     if cached is not None:
         return {"status": cached["status"], "text": cached["text"]}
     language = explain.language(settings)
@@ -171,6 +215,7 @@ def idea_one(conn: sqlite3.Connection, client: Any, settings: Settings, drill: M
         " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
         (int(drill["id"]), key, language, settings.get("ai.model"), PROMPT_VERSION, status, text),
     )
+    conn.execute("DELETE FROM drill_idea_failures WHERE drill_id = ?", (int(drill["id"]),))
     conn.commit()
     row = stored(conn, key) or {"status": status, "text": text}
     return {"status": row["status"], "text": row["text"]}

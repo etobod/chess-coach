@@ -309,14 +309,15 @@ def test_failed_job_shows_its_reason(data_dir, monkeypatch):
 
 
 # The advice as the player reads it (en), written out so a wrong button or settings name fails.
+# Plan 093 M7: sync and analysis run again with the one Update button, so the advice names it.
 ADVICE = {
-    "contact": "chess.com asks for a contact: enter it in Settings › Import, then use “Sync now” again.",
+    "contact": "chess.com asks for a contact: enter it in Settings › Import, then use “Update” again.",
     "not_found": "The source has no such account any more: check its name in Settings › Accounts.",
-    "engine": "The engine is missing or did not work: use “Download engine”, then “Analyse now” again.",
+    "engine": "The engine is missing or did not work: use “Download engine”, then “Update” again.",
     "engine_build": "There is no ready Stockfish for this computer: install it yourself, enter its path "
-                    "in Settings › Engine › “Stockfish path”, then use “Analyse now”.",
-    "network": "The site did not answer as expected: use “Sync now” again later.",
-    "other": "Use “Sync now” again; if it fails the same way, the error text says why.",
+                    "in Settings › Engine › “Stockfish path”, then use “Update”.",
+    "network": "The site did not answer as expected: use “Update” again later.",
+    "other": "Use “Update” again; if it fails the same way, the error text says why.",
 }
 
 

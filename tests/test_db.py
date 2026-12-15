@@ -102,6 +102,14 @@ def _migrations_until(tmp_path, last):
     return folder
 
 
+def _job_rows(conn, columns=None):
+    """The jobs rows in id order, as tuples of `columns` (every column when None); a later migration that
+    adds a column (0020 `recheck`) keeps the old columns comparable."""
+    columns = columns or [row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()]
+    names = ", ".join(columns)
+    return columns, [tuple(row) for row in conn.execute(f"SELECT {names} FROM jobs ORDER BY id").fetchall()]
+
+
 def _lenses_jobs(conn):
     return conn.execute("SELECT state, params_json FROM jobs WHERE kind = 'lenses'").fetchall()
 
@@ -199,7 +207,7 @@ def test_explanations_migration(tmp_path, data_dir):
         old.execute("INSERT INTO jobs (kind) VALUES ('lenses')")
         assert not _accepts_kind(old, "explain")
         old.commit()
-        before = old.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+        columns, before = _job_rows(old)
     finally:
         old.close()
 
@@ -207,7 +215,7 @@ def test_explanations_migration(tmp_path, data_dir):
     try:
         assert upgraded.execute("PRAGMA user_version").fetchone()[0] >= 9
         assert {"explanations", "ai_usage"} <= _tables(upgraded)
-        assert upgraded.execute("SELECT * FROM jobs ORDER BY id").fetchall() == before
+        assert _job_rows(upgraded, columns)[1] == before
         accepted = {kind: _accepts_kind(upgraded, kind)
                     for kind in ("explain", "sync", "analyze", "setup_engine", "lenses", "unknown_kind")}
         assert accepted == {"explain": True, "sync": True, "analyze": True, "setup_engine": True, "lenses": True,
@@ -319,7 +327,7 @@ def test_0013_drills_job_kind(tmp_path, data_dir):
         assert not _accepts_kind(old, "drills")
         kinds_before = {kind for kind in _KNOWN_KINDS if _accepts_kind(old, kind)}
         old.commit()
-        before = [tuple(row) for row in old.execute("SELECT * FROM jobs ORDER BY id").fetchall()]
+        columns, before = _job_rows(old)
     finally:
         old.close()
     assert len(before) == 3
@@ -328,7 +336,7 @@ def test_0013_drills_job_kind(tmp_path, data_dir):
     try:
         assert upgraded.execute("PRAGMA user_version").fetchone()[0] >= 13
         # The rows from before the migration are kept, every column as it was.
-        assert [tuple(row) for row in upgraded.execute("SELECT * FROM jobs ORDER BY id").fetchall()] == before
+        assert _job_rows(upgraded, columns)[1] == before
         # `drills` is now accepted, every kind accepted before still is, an unknown kind is not.
         kinds_after = {kind for kind in _KNOWN_KINDS if _accepts_kind(upgraded, kind)}
         assert kinds_after == kinds_before
@@ -519,3 +527,168 @@ def test_0019_drill_ideas(tmp_path, data_dir):
         assert upgraded.execute("SELECT drill_id, input_hash FROM drill_ideas").fetchall() == [(2, "h3")]
     finally:
         upgraded.close()
+
+
+def test_0020_job_recheck(tmp_path, data_dir):
+    """Plan 093 M1: a database at 0019 gets the jobs' `recheck` flag, 0 on every job from before; the old
+    columns of each row are kept."""
+    path = tmp_path / "at_0019.sqlite3"
+    old = db.connect(path, migrations_dir=_migrations_until(tmp_path, 19))
+    try:
+        assert old.execute("PRAGMA user_version").fetchone()[0] == 19
+        assert "recheck" not in {row[1] for row in old.execute("PRAGMA table_info(jobs)").fetchall()}
+        old.execute("INSERT INTO jobs (kind, params_json, state) VALUES ('explain', '{}', 'running')")
+        old.execute("INSERT INTO jobs (kind, params_json, state) VALUES ('drills', '{}', 'queued')")
+        old.execute("INSERT INTO jobs (kind, params_json, state) VALUES ('sync', '{\"profile_id\": 1}', 'done')")
+        old.commit()
+        columns, before = _job_rows(old)
+    finally:
+        old.close()
+
+    upgraded = db.connect(path)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == db.migrations()[-1][0]
+        assert _job_rows(upgraded, columns)[1] == before
+        assert [row[0] for row in upgraded.execute("SELECT recheck FROM jobs ORDER BY id")] == [0, 0, 0]
+        cursor = upgraded.execute("INSERT INTO jobs (kind, params_json) VALUES ('explain', '{}')")
+        assert upgraded.execute("SELECT recheck FROM jobs WHERE id = ?", (cursor.lastrowid,)).fetchone()[0] == 0
+        upgraded.execute("UPDATE jobs SET recheck = 1 WHERE id = ?", (cursor.lastrowid,))
+        assert upgraded.execute("SELECT recheck FROM jobs WHERE id = ?", (cursor.lastrowid,)).fetchone()[0] == 1
+    finally:
+        upgraded.close()
+
+
+def test_0021_note_review_hash(tmp_path, data_dir):
+    """Plan 093 M3 deviation: a database at 0020 gets `note_reviews.note_hash`, NULL on every review from before;
+    the old columns of each review are kept, and a database with no review upgrades too."""
+    columns = ("id", "input_hash", "game_id", "ply", "category", "agrees", "language", "model", "prompt_version",
+               "status", "text", "created_at")
+    for with_rows in (True, False):
+        folder = tmp_path / f"case_{with_rows}"
+        folder.mkdir()
+        path = tmp_path / f"at_0020_{with_rows}.sqlite3"
+        old = db.connect(path, migrations_dir=_migrations_until(folder, 20))
+        try:
+            assert old.execute("PRAGMA user_version").fetchone()[0] == 20
+            assert "note_hash" not in {row[1] for row in old.execute("PRAGMA table_info(note_reviews)").fetchall()}
+            if with_rows:
+                old.execute("INSERT INTO profiles (id, source, username) VALUES (1, 'lichess', 'alice')")
+                old.execute("INSERT INTO games (id, profile_id, source_game_id, color, result, pgn)"
+                            " VALUES (1, 1, 'g1', 'white', 'win', '')")
+                old.execute("INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model,"
+                            " prompt_version, status, text, created_at) VALUES ('h1', 1, 41, 'none', 1, 'en',"
+                            " 'claude-haiku-5-5', 1, 'ok', 'A sound plan.', '2026-12-14T10:00:00Z')")
+                old.commit()
+            before = old.execute(f"SELECT {', '.join(columns)} FROM note_reviews ORDER BY id").fetchall()
+        finally:
+            old.close()
+
+        upgraded = db.connect(path)
+        try:
+            assert upgraded.execute("PRAGMA user_version").fetchone()[0] == db.migrations()[-1][0]
+            assert upgraded.execute(f"SELECT {', '.join(columns)} FROM note_reviews ORDER BY id").fetchall() == before
+            assert [row[0] for row in upgraded.execute("SELECT note_hash FROM note_reviews")] == (
+                [None] if with_rows else [])
+        finally:
+            upgraded.close()
+
+
+def test_0022_drill_idea_failures(tmp_path, data_dir):
+    """Plan 093 M6 deviation: a database at 0021 gets `drill_idea_failures`, one row per drill, gone with its
+    drill; a database with no drill upgrades too."""
+    for with_rows in (True, False):
+        folder = tmp_path / f"case_{with_rows}"
+        folder.mkdir()
+        path = tmp_path / f"at_0021_{with_rows}.sqlite3"
+        old = db.connect(path, migrations_dir=_migrations_until(folder, 21))
+        try:
+            assert old.execute("PRAGMA user_version").fetchone()[0] == 21
+            assert old.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'drill_idea_failures'").fetchone()[0] == 0
+            if with_rows:
+                old.execute("INSERT INTO profiles (id, source, username) VALUES (1, 'lichess', 'alice')")
+                old.execute("INSERT INTO games (id, profile_id, source_game_id, color, result, pgn)"
+                            " VALUES (1, 1, 'g1', 'white', 'win', '')")
+                for drill, ply in ((1, 5), (2, 7)):
+                    old.execute("INSERT INTO drills (id, game_id, ply, fen, best_move_uci, box, due_on, source)"
+                                " VALUES (?, 1, ?, '8/8/8/8/8/8/8/8 w - - 0 1', 'e2e4', 1, '2026-12-01', 'auto')",
+                                (drill, ply))
+                old.commit()
+        finally:
+            old.close()
+
+        upgraded = db.connect(path)
+        try:
+            assert upgraded.execute("PRAGMA user_version").fetchone()[0] == db.migrations()[-1][0]
+            assert upgraded.execute("SELECT COUNT(*) FROM drill_idea_failures").fetchone()[0] == 0
+            if not with_rows:
+                continue
+            for drill in (1, 2):
+                upgraded.execute("INSERT INTO drill_idea_failures (drill_id, prompt_version, model)"
+                                 " VALUES (?, 1, 'claude-haiku-5-5')", (drill,))
+            upgraded.commit()
+            assert all(row[0] for row in upgraded.execute("SELECT failed_at FROM drill_idea_failures"))
+            with pytest.raises(sqlite3.IntegrityError):
+                upgraded.execute("INSERT INTO drill_idea_failures (drill_id, prompt_version, model)"
+                                 " VALUES (1, 1, 'claude-haiku-5-5')")
+            upgraded.rollback()
+
+            upgraded.execute("DELETE FROM drills WHERE id = 1")
+            upgraded.commit()
+            assert [row[0] for row in upgraded.execute("SELECT drill_id FROM drill_idea_failures")] == [2]
+        finally:
+            upgraded.close()
+
+
+def test_0023_mistake_shared_texts(tmp_path, data_dir):
+    """Plan 093 M2 deviation (AC-19): a database at 0022 gets `mistake_shared_texts`, one row per mistake, gone
+    with its mistake and with the explanation it points at; a database with no mistakes upgrades too."""
+    for with_rows in (True, False):
+        folder = tmp_path / f"case_{with_rows}"
+        folder.mkdir()
+        path = tmp_path / f"at_0022_{with_rows}.sqlite3"
+        old = db.connect(path, migrations_dir=_migrations_until(folder, 22))
+        try:
+            assert old.execute("PRAGMA user_version").fetchone()[0] == 22
+            assert old.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'mistake_shared_texts'").fetchone()[0] == 0
+            if with_rows:
+                old.execute("INSERT INTO profiles (id, source, username) VALUES (1, 'lichess', 'alice')")
+                for game in (1, 2):
+                    old.execute("INSERT INTO games (id, profile_id, source_game_id, color, result, pgn)"
+                                " VALUES (?, 1, ?, 'white', 'win', '')", (game, f"g{game}"))
+                for mistake, game, ply in ((1, 1, 5), (2, 2, 5), (3, 2, 7)):
+                    old.execute("INSERT INTO mistakes (id, game_id, ply, lens, category, severity)"
+                                " VALUES (?, ?, ?, 'tactics', 'hasty_move', 'blunder')", (mistake, game, ply))
+                for explanation, ply in ((1, 5), (2, 7)):
+                    old.execute("INSERT INTO explanations (id, input_hash, game_id, ply, category, language, model,"
+                                " prompt_version, status, text) VALUES (?, ?, 1, ?, 'hasty_move', 'en',"
+                                " 'claude-haiku-5-5', 1, 'ok', 'text')", (explanation, f"h{explanation}", ply))
+                old.commit()
+        finally:
+            old.close()
+
+        upgraded = db.connect(path)
+        try:
+            assert upgraded.execute("PRAGMA user_version").fetchone()[0] == db.migrations()[-1][0]
+            assert upgraded.execute("SELECT COUNT(*) FROM mistake_shared_texts").fetchone()[0] == 0
+            if not with_rows:
+                continue
+            upgraded.executemany("INSERT INTO mistake_shared_texts (mistake_id, explanation_id) VALUES (?, ?)",
+                                 ((1, 1), (2, 1), (3, 2)))
+            upgraded.commit()
+            with pytest.raises(sqlite3.IntegrityError):
+                upgraded.execute("INSERT INTO mistake_shared_texts (mistake_id, explanation_id) VALUES (1, 2)")
+            upgraded.rollback()
+
+            upgraded.execute("DELETE FROM mistakes WHERE id = 1")
+            upgraded.commit()
+            assert sorted(tuple(row) for row in upgraded.execute(
+                "SELECT mistake_id, explanation_id FROM mistake_shared_texts")) == [(2, 1), (3, 2)]
+
+            upgraded.execute("DELETE FROM explanations WHERE id = 2")
+            upgraded.commit()
+            assert [tuple(row) for row in upgraded.execute(
+                "SELECT mistake_id, explanation_id FROM mistake_shared_texts")] == [(2, 1)]
+        finally:
+            upgraded.close()

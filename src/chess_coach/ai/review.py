@@ -8,6 +8,7 @@ explanation (`explain.check`); the note's own squares and moves also count as kn
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from typing import Any, Mapping
 
@@ -143,16 +144,59 @@ def stored(conn: sqlite3.Connection, key: str) -> dict[str, Any] | None:
     return None if row is None else dict(zip(_COLUMNS, row))
 
 
+def note_hash(note: str) -> str:
+    """The SHA-256 of a note text, stored with its review (`note_reviews.note_hash`)."""
+    return hashlib.sha256(note.encode("utf-8")).hexdigest()
+
+
+def reviews_text(review_hash: str | None, created_at: str, note: str, note_updated_at: str) -> bool:
+    """Whether a review row is of the note text `note`: by its note hash, or, for a row written before the
+    hash was stored, by being written at or after the note's last edit."""
+    if review_hash is not None:
+        return review_hash == note_hash(note)
+    return created_at >= note_updated_at
+
+
+def stored_review(conn: sqlite3.Connection, settings: Settings, facts: GameFacts, ply: int,
+                  note: str) -> dict[str, Any] | None:
+    """The stored review of the note `note` on ply `ply`, under any model and language (D-16), or None.
+
+    First by its input (`explain.stored_any`); else the newest review of that ply at the current prompt
+    version that is of the text `note` (`reviews_text`), while the note still reads `note`: a `notes.*`
+    change alters the dossier but not the note, so it hides no review.
+    """
+    found = explain.stored_any(conn, "note_reviews", {"game_id": facts.game_id, "ply": ply},
+                               dossier(facts, ply, note, settings), PROMPT_VERSION, settings.get("ai.model"),
+                               explain.language(settings))
+    if found is not None:
+        return found
+    columns = ", ".join(f"r.{column}" for column in _COLUMNS)
+    rows = conn.execute(
+        f"SELECT {columns}, r.note_hash, n.updated_at FROM note_reviews r"
+        " JOIN notes n ON n.game_id = r.game_id AND n.ply = r.ply"
+        " WHERE r.game_id = ? AND r.ply = ? AND r.prompt_version = ? AND n.text = ?"
+        " ORDER BY r.created_at DESC, r.id DESC",
+        (facts.game_id, ply, PROMPT_VERSION, note)).fetchall()
+    for row in rows:
+        found = dict(zip(_COLUMNS, row))
+        if reviews_text(row[-2], found["created_at"], note, row[-1]):
+            return found
+    return None
+
+
 def review_one(conn: sqlite3.Connection, client: Any, settings: Settings, facts: GameFacts, ply: int, note: str,
                language: str) -> dict[str, Any]:
     """The stored review of the note on ply `ply`: from the cache, or asked for and stored.
 
-    Every call's spend is recorded, re-asks included. An `AiError` stores nothing and propagates.
+    The cache lookup ignores the model and the language (`explain.stored_any`, D-16); a new review is stored
+    under the current ones. Every call's spend is recorded, re-asks included. An `AiError` stores nothing and
+    propagates.
     """
     facts_of_note = dossier(facts, ply, note, settings)
     model = settings.get("ai.model")
     key = explain.input_hash(facts_of_note, PROMPT_VERSION, model, language)
-    cached = stored(conn, key)
+    cached = explain.stored_any(conn, "note_reviews", {"game_id": facts.game_id, "ply": ply}, facts_of_note,
+                                PROMPT_VERSION, model, language)
     if cached is not None:
         return cached
 
@@ -165,8 +209,9 @@ def review_one(conn: sqlite3.Connection, client: Any, settings: Settings, facts:
         text = data["explanation"]
     conn.execute(
         "INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model, prompt_version,"
-        " status, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (key, facts.game_id, ply, category, agrees, language, model, PROMPT_VERSION, status, text),
+        " status, text, note_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (key, facts.game_id, ply, category, agrees, language, model, PROMPT_VERSION, status, text,
+         note_hash(note)),
     )
     conn.commit()
     return stored(conn, key) or {}

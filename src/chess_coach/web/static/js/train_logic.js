@@ -46,7 +46,7 @@ var TrainLogic = (function () {
     },
 
     // What the idea route's JSON shows: the text, or the key of its one-line note (no key, budget reached,
-    // or could not be written: failed, error, no line and anything unknown).
+    // being prepared by the background pass, or could not be written: failed, no line and anything unknown).
     ideaResult: function (json) {
       var data = json || {};
       if (data.status === "ok" && typeof data.text === "string" && data.text.trim()) {
@@ -54,6 +54,7 @@ var TrainLogic = (function () {
       }
       if (data.status === "no_key") return { text: null, note: "ideaNoKey" };
       if (data.status === "budget") return { text: null, note: "ideaBudget" };
+      if (data.status === "pending") return { text: null, note: "ideaPending" };
       return { text: null, note: "ideaFailed" };
     },
 

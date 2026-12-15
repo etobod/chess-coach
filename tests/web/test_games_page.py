@@ -512,7 +512,11 @@ def test_update_button_replaces_sync_now(data_dir, engine):
         assert any(el["tag"] == "svg" for i, el in enumerate(elements)
                    if _inside(elements, i, elements.index(button)))
         assert "/jobs/sync" not in html
-        assert i18n.translator(language)("jobs.sync_now") not in _visible_text(html)
+        # Plan 093 removed the `jobs.sync_now` key, so its old labels are named here: a lookup of the
+        # missing key would answer the key itself and prove nothing.
+        assert "jobs.sync_now" not in i18n.catalogue(language)
+        old_label = {"en": "Sync now", "pl": "Synchronizuj teraz"}[language]
+        assert old_label not in _visible_text(html)
 
 
 def test_update_queues_sync_and_analyze(data_dir, engine):
@@ -679,24 +683,76 @@ def test_update_engine_note_absent_with_engine(data_dir, engine):
     assert [el for i, el in enumerate(elements) if el["tag"] == "a" and _inside(elements, i, box)] == []
 
 
-def test_jobs_page_buttons_unchanged(data_dir, engine):
-    """AC-21: the Jobs page keeps its separate sync and analyze buttons, each answering with the Jobs page."""
+JOBS_UPDATE_URL = "/jobs/update"
+
+
+def _jobs_update_forms(html):
+    elements = _tree(html)
+    forms = [i for i, el in enumerate(elements) if el["tag"] == "form"
+             and urlsplit(el["attrs"].get("action") or el["attrs"].get("hx-post") or "").path == JOBS_UPDATE_URL]
+    return elements, forms
+
+
+def test_jobs_page_one_update_button(data_dir, engine):
+    """Plan 093 AC-01 (rewrites plan 083's AC-21 test, as plan 093's Risks say): the Jobs page has one
+    "Update" / "Aktualizuj" button and no sync or analyze form; a click queues what Update on Games queues
+    and answers with the Jobs page; without the CSRF token it is refused."""
+    _profile_with_games(THREE_GAMES)
+    profile_id = _profile_id()
+    for language, label in (("en", "Update"), ("pl", "Aktualizuj")):
+        _settings(profiles__current="lichess:alice", ui__language=language)
+        html = _client(data_dir).get("/jobs").text
+        elements, forms = _jobs_update_forms(html)
+        assert len(forms) == 1, forms
+        buttons = [el for i, el in enumerate(elements) if el["tag"] == "button" and _inside(elements, i, forms[0])
+                   and el["attrs"].get("type", "submit") == "submit"]
+        assert [_text_of(button) for button in buttons] == [label]
+        actions = {urlsplit(el["attrs"].get("action") or el["attrs"].get("hx-post") or "").path
+                   for el in elements if el["tag"] == "form"}
+        assert "/jobs/sync" not in actions and "/jobs/analyze" not in actions
+
+    _settings(profiles__current="lichess:alice", ui__language="en")
+    client = _client(data_dir)
+    html = client.get("/jobs").text
+    elements, forms = _jobs_update_forms(html)
+    token = [el["attrs"]["value"] for i, el in enumerate(elements)
+             if el["attrs"].get("name") == "csrf_token" and _inside(elements, i, forms[0])][0]
+
+    refused = client.post(JOBS_UPDATE_URL, data={}, follow_redirects=False)
+    assert refused.status_code == 403, refused.status_code
+    assert _jobs() == []
+
+    answer = client.post(JOBS_UPDATE_URL, data={"csrf_token": token}, headers={"X-CSRF-Token": token},
+                         follow_redirects=False)
+    assert answer.status_code == 303, answer.status_code
+    assert urlsplit(answer.headers["location"]).path == "/jobs"
+    from_jobs = _jobs()
+    plain = {"profile_id": profile_id}
+    assert from_jobs == [("sync", plain, "queued"), ("analyze", plain, "queued")]
+
+    # The same click on Games, from no jobs, queues the same jobs.
+    _clear_jobs()
+    _click(client, client.get("/games").text)
+    assert _jobs() == from_jobs
+
+    # A second click on Jobs while they wait queues nothing more, as on Games.
+    client.post(JOBS_UPDATE_URL, data={"csrf_token": token}, headers={"X-CSRF-Token": token},
+                follow_redirects=False)
+    assert _jobs() == from_jobs
+
+
+def test_jobs_old_routes_gone(data_dir, engine):
+    """Plan 093 AC-01: the old sync and analyze routes of the Jobs page queue nothing."""
     _profile_with_games(THREE_GAMES)
     client = _client(data_dir)
     html = client.get("/jobs").text
     elements = _tree(html)
-    actions = [el["attrs"].get("action") for el in elements if el["tag"] == "form"]
-    assert "/jobs/sync" in actions and "/jobs/analyze" in actions
     token = [el["attrs"]["value"] for el in elements if el["attrs"].get("name") == "csrf_token"][0]
-    profile_id = _profile_id()
-
-    for url, kind in (("/jobs/sync", "sync"), ("/jobs/analyze", "analyze")):
-        _set_job_states("done")
+    for url in ("/jobs/sync", "/jobs/analyze"):
         answer = client.post(url, data={"csrf_token": token}, headers={"X-CSRF-Token": token},
                              follow_redirects=False)
-        assert answer.status_code == 303, answer.status_code
-        assert urlsplit(answer.headers["location"]).path == "/jobs"
-        assert [(k, p.get("profile_id")) for k, p, s in _jobs() if s == "queued"] == [(kind, profile_id)]
+        assert answer.status_code in (404, 405), (url, answer.status_code)
+    assert _jobs() == []
 
 
 def test_list_polls_only_while_busy(data_dir, engine):

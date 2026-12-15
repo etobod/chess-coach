@@ -23,7 +23,7 @@ import chess
 
 from chess_coach import db as db_module
 from chess_coach import drills, notes
-from chess_coach.ai import explain, review, spend
+from chess_coach.ai import explain, idea, review, spend
 from chess_coach.ai.client import AiError, ClaudeClient
 from chess_coach.analysis import analyze_pending
 import httpx
@@ -49,6 +49,9 @@ COLUMNS = (
 )
 
 Progress = Callable[..., None]
+
+# Kinds whose running job takes in new triggers (`queue_new`) and checks for new work before it ends.
+RECHECK_KINDS = ("explain", "drills")
 
 # Heartbeats per `jobs.stale_seconds`: a ratio of two settings, so a missed beat or two
 # never makes a live job look stale.
@@ -212,18 +215,24 @@ def queue_new(
     conn = conn if conn is not None else db_module.connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        # A running `lenses`, `explain` or `drills` job read the settings (or its candidates) when it was
-        # claimed: a change during the run needs a second run, so only a queued one is the same work.
-        states = "('queued')" if kind in ("lenses", "explain", "drills") else "('queued', 'running')"
-        for job_id, params_json in conn.execute(
-            f"SELECT id, params_json FROM jobs WHERE kind = ? AND state IN {states}"
+        # A running `lenses` job read the settings when it was claimed: a change during the run needs a
+        # second run, so only a queued one is the same work. A running `explain` or `drills` job takes the
+        # trigger in: its `recheck` flag makes it look for new work again before it ends (and queue one more
+        # job when the flag is still set as it finishes), so it is the same work too.
+        states = "('queued')" if kind == "lenses" else "('queued', 'running')"
+        for job_id, params_json, state in conn.execute(
+            f"SELECT id, params_json, state FROM jobs WHERE kind = ? AND state IN {states}"
             " AND cancel_requested = 0 AND id > ? ORDER BY id",
             (kind, after_id or 0),
         ).fetchall():
             existing = json.loads(params_json or "{}")
             # Only the same work is a duplicate: `analyze --last 1` is not a queued full analysis.
             if existing == params:
-                conn.rollback()
+                if state == "running" and kind in RECHECK_KINDS:
+                    conn.execute("UPDATE jobs SET recheck = 1 WHERE id = ?", (job_id,))
+                    conn.commit()
+                else:
+                    conn.rollback()
                 return job_id, False
         cursor = conn.execute(
             "INSERT INTO jobs (kind, params_json) VALUES (?, ?)", (kind, json.dumps(params))
@@ -256,15 +265,10 @@ def queue_lenses_if_changed(before: dict[str, Any], settings: Settings,
     return queue("lenses", {}, conn)
 
 
-# Settings outside the `ai` group that change an explanation's or a note review's input hash: the
-# language, and every `notes.*` setting (each can change a review's key moment kind or trend).
-EXPLAIN_KEYS = ("ui.language", "notes.key_moments", "notes.min_swing_pct", "notes.max_chars", "notes.trend_plies")
-
-
 def explain_values(settings: Settings) -> dict[str, Any]:
-    """The values of the settings an explanation depends on: a change of any of them queues an `explain` job."""
-    return {key: settings.get(key) for key, field in settings.fields.items()
-            if field.group == "ai" or key in EXPLAIN_KEYS}
+    """The values of the settings whose change can start an AI pass (`queue_explain_if_changed`): the key, the
+    monthly budget and the budget action. The model and the language buy nothing again (D-16)."""
+    return {key: settings.get(key) for key in ("ai.api_key", "ai.monthly_budget_usd", "ai.budget_action")}
 
 
 def queue_explain(conn: sqlite3.Connection | None = None) -> int | None:
@@ -280,12 +284,20 @@ def queue_explain(conn: sqlite3.Connection | None = None) -> int | None:
 
 def queue_explain_if_changed(before: dict[str, Any], settings: Settings,
                              conn: sqlite3.Connection | None = None) -> int | None:
-    """Queue an `explain` job when a setting the explanations read differs from `before`; the job id, or None.
+    """Queue an `explain` job when the key changed to a non-empty one, the monthly budget went up or the budget
+    action changed since `before` (`explain_values`); the job id, or None.
 
-    A new key, a raised budget, another model or language leaves the analysed games' mistakes
-    without a stored explanation for the current hash: this explains them without a new analysis.
+    Each can let a pass write what an earlier one could not. Nothing else queues one: a lower budget, the
+    model, the language, `notes.*`, `max_tokens` or `reask_count` (stored texts stay valid, D-16).
     """
-    if explain_values(settings) == before:
+    now = explain_values(settings)
+    new_key = bool(now["ai.api_key"]) and now["ai.api_key"] != before.get("ai.api_key")
+    try:
+        raised = float(now["ai.monthly_budget_usd"]) > float(before.get("ai.monthly_budget_usd"))
+    except (TypeError, ValueError):
+        raised = False
+    action = now["ai.budget_action"] != before.get("ai.budget_action")
+    if not (new_key or raised or action):
         return None
     return queue_explain(conn)
 
@@ -570,31 +582,71 @@ def _explain_rows(conn: sqlite3.Connection) -> list[tuple]:
 
 
 def _waiting_notes(conn: sqlite3.Connection, settings: Settings) -> list[tuple[int, int]]:
-    """The (game, ply) of the stored notes of analysed games with no review for the current prompt version,
-    model and language written at or after the note's last edit; key moments are not checked here."""
-    return [tuple(row) for row in conn.execute(
-        "SELECT n.game_id, n.ply FROM notes n JOIN games g ON g.id = n.game_id"
+    """The (game, ply) of the stored notes of analysed games with no review of their current text for the
+    current prompt version (`review.reviews_text`), under any model and language (D-16); key moments are not
+    checked here."""
+    reviews: dict[tuple[int, int], list[tuple[str | None, str]]] = {}
+    for game_id, ply, review_hash, created_at in conn.execute(
+            "SELECT game_id, ply, note_hash, created_at FROM note_reviews WHERE prompt_version = ?",
+            (review.PROMPT_VERSION,)):
+        reviews.setdefault((game_id, ply), []).append((review_hash, created_at))
+    return [(game_id, ply) for game_id, ply, text, updated_at in conn.execute(
+        "SELECT n.game_id, n.ply, n.text, n.updated_at FROM notes n JOIN games g ON g.id = n.game_id"
         " WHERE g.analyzed_at IS NOT NULL AND g.analysis_engine_key IS NOT NULL"
-        " AND NOT EXISTS (SELECT 1 FROM note_reviews r WHERE r.game_id = n.game_id AND r.ply = n.ply"
-        " AND r.prompt_version = ? AND r.model = ? AND r.language = ? AND r.created_at >= n.updated_at)"
-        " ORDER BY g.played_at DESC, g.id DESC, n.ply",
-        (review.PROMPT_VERSION, settings.get("ai.model"), explain.language(settings)),
-    ).fetchall()]
+        " ORDER BY g.played_at DESC, g.id DESC, n.ply")
+        if not any(review.reviews_text(review_hash, created_at, text, updated_at)
+                   for review_hash, created_at in reviews.get((game_id, ply), []))]
+
+
+def _shared_or_own(conn: sqlite3.Connection, mistake_id: int, game_id: int, ply: int,
+                   stored: dict[str, Any] | None) -> bool:
+    """Whether the mistake has a stored text; one of another owner's (a shared dossier) is recorded in
+    `mistake_shared_texts`, so the check at app start skips the mistake without building its facts (AC-19)."""
+    if stored is None:
+        return False
+    if (stored["game_id"], stored["ply"]) != (game_id, ply):
+        conn.execute("INSERT OR REPLACE INTO mistake_shared_texts (mistake_id, explanation_id) VALUES (?, ?)",
+                     (mistake_id, stored["id"]))
+        conn.commit()
+    return True
 
 
 def explain_waiting(conn: sqlite3.Connection, settings: Settings) -> bool:
-    """Whether a badged mistake has no stored explanation for the current prompt version, model and language,
-    or a note on a key moment has no current review."""
+    """Whether a badged mistake has no stored explanation for the current prompt version, a drill whose line has
+    2 or more moves has no idea, or a note on a key moment has no current review; any model and language
+    counts (D-16)."""
     badges = ", ".join("?" for _ in dictionary.QUALITY_ORDER)
-    row = conn.execute(
-        "SELECT 1 FROM mistakes m JOIN games g ON g.id = m.game_id"
+    rows = conn.execute(
+        "SELECT m.id, m.game_id, m.ply, m.lens, m.category, m.severity, m.details_json, g.analysis_engine_key"
+        " FROM mistakes m JOIN games g ON g.id = m.game_id"
         " JOIN moves mv ON mv.game_id = m.game_id AND mv.ply = m.ply"
         f" WHERE g.analyzed_at IS NOT NULL AND m.category IS NOT NULL AND mv.quality IN ({badges})"
         " AND NOT EXISTS (SELECT 1 FROM explanations e WHERE e.game_id = m.game_id AND e.ply = m.ply"
-        " AND e.prompt_version = ? AND e.model = ? AND e.language = ?) LIMIT 1",
-        (*dictionary.QUALITY_ORDER, explain.PROMPT_VERSION, settings.get("ai.model"), explain.language(settings)),
-    ).fetchone()
-    if row is not None:
+        " AND e.prompt_version = ?)"
+        " AND NOT EXISTS (SELECT 1 FROM mistake_shared_texts s JOIN explanations e ON e.id = s.explanation_id"
+        " WHERE s.mistake_id = m.id AND e.prompt_version = ?)"
+        " ORDER BY g.played_at DESC, g.id DESC, m.ply, m.id",
+        (*dictionary.QUALITY_ORDER, explain.PROMPT_VERSION, explain.PROMPT_VERSION),
+    ).fetchall()
+    # Only mistakes with no explanation row of their own and no recorded shared text get their dossier built: one
+    # sharing another's dossier shares its text (`explain.stored_any`) and is recorded, so the next start skips
+    # it (AC-19); the first one with nothing stored settles it.
+    language, model = explain.language(settings), settings.get("ai.model")
+    facts_of: dict[int, Any] = {}
+    for row in rows:
+        if row[1] not in facts_of:
+            facts_of[row[1]] = build_facts(conn, row[1], settings, row[7])
+        game_facts, mistake = facts_of[row[1]], explain.mistake(row[:7])
+        if not _shared_or_own(conn, row[0], row[1], mistake["ply"], explain.stored_any(
+                conn, "explanations", {"game_id": row[1], "ply": mistake["ply"]},
+                explain.dossier(game_facts, mistake["ply"], mistake), explain.PROMPT_VERSION, model, language)):
+            return True
+    # A drill with a reply in its line and no idea yet (D-17): only the few drills with no idea row of their own
+    # get their dossier built, since a drill sharing another's dossier shares its text; one whose call failed
+    # waits for a new prompt version or model.
+    failed = idea.failed_drills(conn, settings)
+    if any(drill["id"] not in failed and len(idea.drill_line(conn, drill)) >= 2
+           and idea.stored_idea(conn, settings, drill) is None for drill in _idea_drills(conn, missing_only=True)):
         return True
     # Only the few games with a waiting note get their facts read, for their key moments.
     plies_of: dict[int, set[int]] = {}
@@ -628,6 +680,17 @@ def queue_explain_on_start(conn: sqlite3.Connection | None = None) -> int | None
     return queue_explain()
 
 
+def _idea_drills(conn: sqlite3.Connection, missing_only: bool = False) -> list[dict[str, Any]]:
+    """The drills of every profile, oldest first, as the dicts `ai.idea` reads; with `missing_only`, only
+    those with no idea row at the current prompt version under any model and language (D-16)."""
+    missing = (" WHERE NOT EXISTS (SELECT 1 FROM drill_ideas i WHERE i.drill_id = d.id AND i.prompt_version = ?)"
+               if missing_only else "")
+    rows = conn.execute(
+        f"SELECT d.id, d.game_id, d.ply, d.fen, d.best_move_uci FROM drills d{missing} ORDER BY d.id",
+        (idea.PROMPT_VERSION,) if missing_only else ()).fetchall()
+    return [dict(zip(("id", "game_id", "ply", "fen", "best_move_uci"), row)) for row in rows]
+
+
 def _review_rows(conn: sqlite3.Connection) -> list[tuple]:
     """The stored notes of analysed games, `(game_id, ply, text, engine_key)`, newest game first, then by ply."""
     return conn.execute(
@@ -637,85 +700,134 @@ def _review_rows(conn: sqlite3.Connection) -> list[tuple]:
     ).fetchall()
 
 
-def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
-    """Review the notes, then explain the badged mistakes, that have nothing stored for their current input yet,
-    all of them in one run unless the budget action stops it (`spend.budget_blocks`).
+# One unit of work of the AI pass: (its key in the run, game, ply, whether its text is stored, the call that
+# asks and stores, its outcome key in the stats).
+_Task = tuple[tuple, int, int, Callable[[], bool], Callable[[], dict], str]
 
-    A note is reviewed only on a current key moment (D-10); the notes come first, since a note just saved is
-    what queued the job.
-    """
-    stats: dict[str, Any] = {"written": 0, "reviewed": 0, "failed_check": 0, "refused": 0, "errors": 0,
-                             "cost_usd": 0.0, "stopped": None}
-    # The caller loaded `settings` before claiming the job, while it was still queued and so
-    # still absorbing new saves (`queue_new`): read them again now that it runs.
-    settings = Settings.load()
-    if not settings.get("ai.api_key"):
-        stats["stopped"] = "no_key"
-        return stats
+
+def _explain_tasks(conn: sqlite3.Connection, client: Any, settings: Settings,
+                   facts: Callable[[int, str], Any]) -> list[_Task]:
+    """Every text the AI pass may write, in its order: the note reviews, the drill ideas, then the mistake
+    explanations."""
     language = explain.language(settings)
     model = settings.get("ai.model")
-    client = ClaudeClient(settings)
-    first_usage = conn.execute("SELECT COALESCE(MAX(id), 0) FROM ai_usage").fetchone()[0]
-    facts_of: dict[int, Any] = {}
-
-    def facts(game_id: int, engine_key: str) -> Any:
-        if game_id not in facts_of:
-            facts_of[game_id] = build_facts(conn, game_id, settings, engine_key)
-        return facts_of[game_id]
-
-    # Each task: (game, ply, whether its current input is stored, the call that asks and stores, its outcome).
-    tasks: list[tuple[int, int, Callable[[], bool], Callable[[], dict], str]] = []
+    tasks: list[_Task] = []
+    # "Stored" ignores the model and the language (D-16): a text written under another one is not bought again.
     for game_id, ply, text, engine_key in _review_rows(conn):
         game_facts = facts(game_id, engine_key)
         if ply not in {moment["ply"] for moment in key_moments(game_facts, settings)}:
             continue
-        key = explain.input_hash(review.dossier(game_facts, ply, text, settings), review.PROMPT_VERSION, model,
-                                 language)
-        tasks.append((game_id, ply,
-                      lambda key=key: review.stored(conn, key) is not None,
+        tasks.append((("review", game_id, ply, text), game_id, ply,
+                      lambda game_facts=game_facts, ply=ply, text=text: review.stored_review(
+                          conn, settings, game_facts, ply, text) is not None,
                       lambda game_facts=game_facts, ply=ply, text=text: review.review_one(
                           conn, client, settings, game_facts, ply, text, language),
                       "reviewed"))
+    # The idea of every drill's best move, written ahead so Training shows it from storage (D-17); a drill
+    # whose line has no reply has nothing to explain (`idea.idea_status` `no_line`).
+    failed = idea.failed_drills(conn, settings)
+    for drill in _idea_drills(conn):
+        if drill["id"] in failed or len(idea.drill_line(conn, drill)) < 2:
+            continue
+        engine_key = notes.engine_key(conn, drill["game_id"])
+        game_facts = facts(drill["game_id"], engine_key) if engine_key is not None else None
+        tasks.append((("idea", drill["id"]), drill["game_id"], drill["ply"],
+                      lambda drill=drill, game_facts=game_facts: idea.stored_idea(
+                          conn, settings, drill, game_facts) is not None,
+                      lambda drill=drill, game_facts=game_facts: idea.idea_one(
+                          conn, client, settings, drill, game_facts),
+                      "ideas"))
     for row in _explain_rows(conn):
         game_facts, mistake = facts(row[1], row[7]), explain.mistake(row[:7])
-        key = explain.input_hash(explain.dossier(game_facts, mistake["ply"], mistake), explain.PROMPT_VERSION,
-                                 model, language)
-        tasks.append((row[1], mistake["ply"],
-                      lambda key=key: conn.execute(
-                          "SELECT 1 FROM explanations WHERE input_hash = ?", (key,)).fetchone() is not None,
+        tasks.append((("mistake", row[1], mistake["ply"]), row[1], mistake["ply"],
+                      lambda row=row, game_facts=game_facts, mistake=mistake: _shared_or_own(
+                          conn, row[0], game_facts.game_id, mistake["ply"], explain.stored_any(
+                              conn, "explanations", {"game_id": game_facts.game_id, "ply": mistake["ply"]},
+                              explain.dossier(game_facts, mistake["ply"], mistake), explain.PROMPT_VERSION, model,
+                              language)),
                       lambda game_facts=game_facts, mistake=mistake: explain.explain_one(
                           conn, client, settings, game_facts, mistake, language),
                       "written"))
+    return tasks
 
-    # Only what still waits counts, once: 3 new mistakes read "of 3", not "of" every stored one too.
-    waiting_tasks = [task for task in tasks if not task[2]()]
-    total = len(waiting_tasks)
-    progress(0, total, None)
-    asked = 0
-    for game_id, ply, done, ask, written in waiting_tasks:
-        if done():
-            continue
-        if spend.budget_blocks(conn, settings, dt.datetime.now(dt.timezone.utc)):
-            stats["stopped"] = "budget"
-            break
-        asked += 1
-        try:
-            stored = ask()
-        except AiError as error:
-            if error.cause in ("rate_limit", "network"):
-                # The rest waits for the next run.
-                stats["stopped"] = "network"
+
+def _run_explain(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
+    """Review the notes, write the drill ideas, then explain the badged mistakes, that have nothing stored for
+    their input yet, all of them in one run unless the budget action stops it (`spend.budget_blocks`).
+
+    A note is reviewed only on a current key moment (D-10); the notes come first, since a note just saved is
+    what queued the job, then the ideas, which Training plays next. The run works in passes: a trigger during the run (`queue_new` sets the job's
+    `recheck` flag) brings new work, which the next pass picks up; a pass with nothing waiting ends the run.
+    """
+    stats: dict[str, Any] = {"written": 0, "reviewed": 0, "ideas": 0, "failed_check": 0, "refused": 0,
+                             "errors": 0, "cost_usd": 0.0, "stopped": None}
+    job_id = getattr(progress, "job_id", None)
+    # The caller loaded `settings` before claiming the job, while it was still queued and so
+    # still absorbing new saves (`queue_new`): read them again now that it runs.
+    _take_recheck(conn, job_id)
+    settings = Settings.load()
+    if not settings.get("ai.api_key"):
+        stats["stopped"] = "no_key"
+        return stats
+    first_usage = conn.execute("SELECT COALESCE(MAX(id), 0) FROM ai_usage").fetchone()[0]
+    # The keys of the tasks asked in this run: one that failed (`bad_request`, `other`) is not asked again.
+    asked_keys: set[tuple] = set()
+    total = asked = 0
+    first_pass = True
+    while True:
+        if not first_pass:
+            _take_recheck(conn, job_id)
+            settings = Settings.load()
+            if not settings.get("ai.api_key"):
                 break
-            if error.cause in ("bad_request", "other"):
-                logger.warning("explain: game %s ply %s: %s", game_id, ply, error)
-                stats["errors"] += 1
-            else:
-                raise
-        else:
-            # `ok`, `failed_check` or `refused`.
-            outcome = written if stored.get("status") == "ok" else str(stored.get("status"))
-            stats[outcome] = stats.get(outcome, 0) + 1
+        first_pass = False
+        client = ClaudeClient(settings)
+        # A lenses run between passes changes the facts: each pass reads them again.
+        facts_of: dict[int, Any] = {}
+
+        def facts(game_id: int, engine_key: str, facts_of: dict[int, Any] = facts_of,
+                  settings: Settings = settings) -> Any:
+            if game_id not in facts_of:
+                facts_of[game_id] = build_facts(conn, game_id, settings, engine_key)
+            return facts_of[game_id]
+
+        # Only what still waits counts, once: 3 new mistakes read "of 3", not "of" every stored one too.
+        waiting_tasks = [task for task in _explain_tasks(conn, client, settings, facts)
+                         if task[0] not in asked_keys and not task[3]()]
+        if not waiting_tasks:
+            break
+        total += len(waiting_tasks)
         progress(asked, total, None)
+        for task_key, game_id, ply, done, ask, written in waiting_tasks:
+            if done():
+                continue
+            if spend.budget_blocks(conn, settings, dt.datetime.now(dt.timezone.utc)):
+                stats["stopped"] = "budget"
+                break
+            asked_keys.add(task_key)
+            asked += 1
+            try:
+                stored = ask()
+            except AiError as error:
+                if error.cause in ("rate_limit", "network"):
+                    # The rest waits for the next run.
+                    stats["stopped"] = "network"
+                    break
+                if error.cause in ("bad_request", "other"):
+                    logger.warning("explain: game %s ply %s: %s", game_id, ply, error)
+                    stats["errors"] += 1
+                    if task_key[0] == "idea":
+                        # Training shows it as not written, and no pass asks again under this prompt and model.
+                        idea.record_failure(conn, settings, task_key[1])
+                else:
+                    raise
+            else:
+                # `ok`, `failed_check` or `refused`.
+                outcome = written if stored.get("status") == "ok" else str(stored.get("status"))
+                stats[outcome] = stats.get(outcome, 0) + 1
+            progress(asked, total, None)
+        if stats["stopped"]:
+            break
     spent = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM ai_usage WHERE id > ?", (first_usage,)).fetchone()
     stats["cost_usd"] = round(float(spent[0]), 6)
     return stats
@@ -739,58 +851,76 @@ def _drill_candidates(conn: sqlite3.Connection, settings: Settings, key: str) ->
 
 
 def _run_drills(params: dict, conn: sqlite3.Connection, settings: Settings, progress: Progress) -> dict:
-    """Turn the player's qualifying mistakes with one clear solution into drills (plan 043)."""
-    # Read again now that it runs, as `_run_lenses` does: a queued job absorbs later saves.
-    settings = Settings.load()
-    engine_path = find_engine(settings)
-    if engine_path is None:
-        raise EngineMissing()
-    key = drills.check_key(settings, engine_path)
-    candidates = _drill_candidates(conn, settings, key)
-    margin = float(settings.get("training.unique_margin"))
+    """Turn the player's qualifying mistakes with one clear solution into drills (plan 043).
+
+    The run works in passes, as `_run_explain` does: a trigger during the run sets the job's `recheck` flag,
+    the next pass reads the settings and the candidates again, and a pass with no candidate ends the run.
+    """
+    job_id = getattr(progress, "job_id", None)
     today = dt.date.today()
     added = not_unique = 0
+    seen = 0
     failed: list[list[int]] = []
+    failed_keys: set[tuple[int, int]] = set()
     last_error: Exception | None = None
-    progress(0, len(candidates), None)
-    with Evaluator(settings, conn, engine_path=engine_path,
-                   multipv=int(settings.get("training.drill_multipv"))) as evaluator:
-        for index, (game_id, ply, fen) in enumerate(candidates, start=1):
-            try:
-                board = chess.Board(fen)
-                result = evaluator.evaluate_lines(board)
-            except sqlite3.Error:
-                raise
-            except Exception as error:
-                # One position the engine cannot answer (or a bad stored FEN) must not keep every later
-                # candidate from its drill: it gets no check row, so a later run tries it again.
-                logger.exception("drills: game %s ply %s could not be evaluated", game_id, ply)
-                failed.append([game_id, ply])
-                last_error = error
-                evaluator.close()  # a crashed engine is started again for the next candidate
-                progress(index, len(candidates), None)
-                continue
-            if result.line_scores is None:
-                # A partial engine answer proves nothing about a unique solution: no check row, tried again later.
-                logger.warning("drills: game %s ply %s got no line scores", game_id, ply)
-                failed.append([game_id, ply])
-                progress(index, len(candidates), None)
-                continue
-            scores = result.line_scores
-            best = result.lines[0][0] if result.lines and result.lines[0] else None
-            if best is not None and drills.unique_solution(scores, board.turn, board.legal_moves.count(), margin):
-                drills.add_drill(conn, game_id, ply, "auto", best, today)
-                added += 1
-            else:
-                not_unique += 1
-            conn.execute("INSERT OR IGNORE INTO drill_checks (game_id, ply, check_key) VALUES (?, ?, ?)",
-                         (game_id, ply, key))
-            conn.commit()
-            progress(index, len(candidates), None)
-    if candidates and len(failed) == len(candidates) and last_error is not None:
-        # Every candidate failing is the engine's fault (it cannot start, say), not the positions'.
+    index = 0
+    while True:
+        # Read again now that it runs, as `_run_lenses` does: a queued job absorbs later saves.
+        _take_recheck(conn, job_id)
+        settings = Settings.load()
+        engine_path = find_engine(settings)
+        if engine_path is None:
+            raise EngineMissing()
+        key = drills.check_key(settings, engine_path)
+        # A candidate that failed in this run is not tried again in a loop; the next run tries it.
+        candidates = [row for row in _drill_candidates(conn, settings, key) if (row[0], row[1]) not in failed_keys]
+        if not candidates:
+            break
+        seen += len(candidates)
+        margin = float(settings.get("training.unique_margin"))
+        progress(index, seen, None)
+        with Evaluator(settings, conn, engine_path=engine_path,
+                       multipv=int(settings.get("training.drill_multipv"))) as evaluator:
+            for game_id, ply, fen in candidates:
+                index += 1
+                try:
+                    board = chess.Board(fen)
+                    result = evaluator.evaluate_lines(board)
+                except sqlite3.Error:
+                    raise
+                except Exception as error:
+                    # One position the engine cannot answer (or a bad stored FEN) must not keep every later
+                    # candidate from its drill: it gets no check row, so a later run tries it again.
+                    logger.exception("drills: game %s ply %s could not be evaluated", game_id, ply)
+                    failed.append([game_id, ply])
+                    failed_keys.add((game_id, ply))
+                    last_error = error
+                    evaluator.close()  # a crashed engine is started again for the next candidate
+                    progress(index, seen, None)
+                    continue
+                if result.line_scores is None:
+                    # A partial engine answer proves nothing about a unique solution: no check row, tried again later.
+                    logger.warning("drills: game %s ply %s got no line scores", game_id, ply)
+                    failed.append([game_id, ply])
+                    failed_keys.add((game_id, ply))
+                    progress(index, seen, None)
+                    continue
+                scores = result.line_scores
+                best = result.lines[0][0] if result.lines and result.lines[0] else None
+                if best is not None and drills.unique_solution(scores, board.turn, board.legal_moves.count(),
+                                                               margin):
+                    drills.add_drill(conn, game_id, ply, "auto", best, today)
+                    added += 1
+                else:
+                    not_unique += 1
+                conn.execute("INSERT OR IGNORE INTO drill_checks (game_id, ply, check_key) VALUES (?, ?, ?)",
+                             (game_id, ply, key))
+                conn.commit()
+                progress(index, seen, None)
+    if seen and len(failed) == seen and last_error is not None:
+        # Every candidate of the run failing is the engine's fault (it cannot start, say), not the positions'.
         raise last_error
-    return {"candidates": len(candidates), "added": added, "not_unique": not_unique, "failed": failed}
+    return {"candidates": seen, "added": added, "not_unique": not_unique, "failed": failed}
 
 
 def queue_drills(conn: sqlite3.Connection | None = None) -> int | None:
@@ -881,6 +1011,42 @@ def _finish(conn: sqlite3.Connection, job_id: int, state: str, message: str | No
     conn.commit()
 
 
+def _take_recheck(conn: sqlite3.Connection, job_id: int | None) -> None:
+    """Clear the job's `recheck` flag before it looks for work: a trigger after this sets it again."""
+    if job_id is None:
+        return
+    conn.execute("UPDATE jobs SET recheck = 0 WHERE id = ?", (job_id,))
+    conn.commit()
+
+
+def _finish_rechecked(conn: sqlite3.Connection, job_id: int, state: str, message: str | None,
+                      stats: dict | None) -> bool:
+    """`_finish` and the read of the job's `recheck` flag in one write transaction; whether it was set.
+
+    `queue_new` takes the write lock too, so a trigger either finds the job running (and sets the flag,
+    which this read sees) or finds it finished (and queues a new job): none is lost.
+    """
+    if conn.in_transaction:
+        # What the runner left open is kept, as `_finish` alone would keep it.
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT recheck FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        _finish(conn, job_id, state, message, stats)
+    except BaseException:
+        conn.rollback()
+        raise
+    return bool(row and row[0])
+
+
+def _requeue_after(conn: sqlite3.Connection, kind: str) -> None:
+    """Queue one job of `kind` for the triggers a finished job took in after its last check for work."""
+    if kind == "explain":
+        queue_explain(conn)
+    elif kind == "drills":
+        queue_drills(conn)
+
+
 def _execute(
     job_id: int,
     conn: sqlite3.Connection,
@@ -907,6 +1073,10 @@ def _execute(
         if on_progress is not None:
             on_progress(done, total, message)
 
+    # The runners keep their four parameters; the ones that check for new work (`RECHECK_KINDS`) read the
+    # job id from their progress callback, for `_take_recheck`.
+    progress.job_id = job_id  # type: ignore[attr-defined]
+
     # Some work (an import between its requests, a long 429 wait) calls progress rarely, so
     # the heartbeat is also kept fresh from a side thread with its own connection.
     beating = threading.Event()
@@ -915,28 +1085,44 @@ def _execute(
         name=f"coach-job-{job_id}-heartbeat", daemon=True,
     )
     beat.start()
+    kind = job["kind"]
     try:
-        stats = RUNNERS[job["kind"]](job["params"], conn, settings, progress)
+        stats = RUNNERS[kind](job["params"], conn, settings, progress)
     except Cancelled:
+        # A cancelled job drops its `recheck` flag: the player stopped it, and the next trigger queues the work.
         _finish(conn, job_id, "cancelled", "cancelled", None)
     except _Stopping:
         conn.execute("UPDATE jobs SET state = 'queued', owner_pid = NULL WHERE id = ?", (job_id,))
         conn.commit()
     except Exception as error:
         # The cause goes in the stats, so the Jobs page can say what to do about it.
-        _finish(conn, job_id, "failed", str(error) or type(error).__name__, {"cause": failure_cause(error)})
+        message, failed_stats = str(error) or type(error).__name__, {"cause": failure_cause(error)}
+        if kind in RECHECK_KINDS:
+            # A trigger the failed job took in is not lost: one job of its kind follows.
+            if _finish_rechecked(conn, job_id, "failed", message, failed_stats):
+                _requeue_after(conn, kind)
+        else:
+            _finish(conn, job_id, "failed", message, failed_stats)
     except BaseException:
         # Interrupted (Ctrl+C): back to the queue, so the next start resumes it.
         conn.execute("UPDATE jobs SET state = 'queued', owner_pid = NULL WHERE id = ?", (job_id,))
         conn.commit()
         raise
     else:
-        _finish(conn, job_id, "done", None, stats)
-        if job["kind"] in ("analyze", "lenses"):
+        if kind in RECHECK_KINDS:
+            # A trigger after the run's last check for work queues one more job of its kind.
+            if _finish_rechecked(conn, job_id, "done", None, stats):
+                _requeue_after(conn, kind)
+        else:
+            _finish(conn, job_id, "done", None, stats)
+        if kind in ("analyze", "lenses"):
             queue_explain(conn)
-        if job["kind"] == "analyze":
+        if kind == "analyze":
             # Newly analysed moves may make drills.
             queue_drills(conn)
+        if kind == "drills" and (stats or {}).get("added", 0) > 0:
+            # New drills get their ideas written ahead (D-17); a running AI job takes the trigger in.
+            queue_explain(conn)
     finally:
         beating.set()
         beat.join()

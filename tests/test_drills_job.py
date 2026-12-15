@@ -334,8 +334,9 @@ def test_drills_job_min_quality(data_dir, tmp_path, fixtures_dir):
 
 
 def test_analyze_queues_drills(data_dir, tmp_path, fixtures_dir, monkeypatch):
-    """Plan 043 M3 K4: a finished analyze job queues one drills job, not a second while it is queued,
-    and a second one while it runs."""
+    """Plan 043 M3 K4: a finished analyze job queues one drills job, not a second while it is queued.
+    Plan 093 AC-07 (rewrites "a second one while it runs"): a running drills job takes the trigger in, so
+    no second job is queued and the running one is flagged to look for new work again."""
     data_dir.mkdir(parents=True, exist_ok=True)
     wrapper, _ = _install_fake_engine(tmp_path, fixtures_dir, SCORES)
     _save_settings(engine_path=wrapper)
@@ -358,8 +359,77 @@ def test_analyze_queues_drills(data_dir, tmp_path, fixtures_dir, monkeypatch):
     _set_job_state(queued[0][0], "running")
     finish_analyze()
     after = _drills_jobs()
-    assert [state for _, state in after] == ["running", "queued"]
-    assert after[0][0] == queued[0][0]
+    assert after == [(queued[0][0], "running")]
+    conn = db.connect()
+    try:
+        assert conn.execute("SELECT recheck FROM jobs WHERE id = ?", (queued[0][0],)).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+# ------------------------------------------- plan 093: a running drills job takes triggers in
+
+
+def test_drills_run_checks_candidate_that_came_in(data_dir, tmp_path, fixtures_dir):
+    """Plan 093 AC-07: a finished analysis and a training change during a drills run add no queued drills
+    job; a candidate that appeared during the run is checked by that same job before it ends."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    wrapper, _ = _install_fake_engine(tmp_path, fixtures_dir, SCORES)
+    settings = _save_settings(engine_path=wrapper)
+    settings.set("training.min_quality", "mistake")
+    settings.save()
+    _, game_id = _insert_game()
+    # Only the blunder qualifies when the run starts; the mistake arrives during it.
+    _execute("UPDATE moves SET quality = NULL WHERE game_id = ? AND ply = ?", (game_id, MISTAKE_PLY))
+    job_id = jobs.queue("drills", {})
+    triggered = []
+
+    def on_progress(done, total, message):
+        if triggered:
+            return
+        triggered.append(True)
+        _execute("UPDATE moves SET quality = 'mistake' WHERE game_id = ? AND ply = ?", (game_id, MISTAKE_PLY))
+        jobs.queue_drills()  # what a finished analysis does
+        jobs.queue_drills_if_changed({}, Settings.load())  # what a saved training change does
+        assert _drills_jobs() == [(job_id, "running")]
+
+    jobs.run_job(job_id, on_progress=on_progress)
+
+    assert triggered
+    assert _drills_jobs() == [(job_id, "done")]
+    assert {(game_id, BLUNDER_PLY), (game_id, MISTAKE_PLY)} <= _drill_checks()
+    assert (game_id, BLUNDER_PLY, BLUNDER_BEST) in _drills()
+
+
+def test_drills_trigger_after_last_check_is_kept(data_dir, monkeypatch):
+    """Plan 093 AC-08, AC-12: a trigger a running drills job takes in after its last check for work queues one
+    drills job when it ends, whether it ends done or failed; with no trigger nothing follows."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _save_settings()
+
+    def quiet(params, conn, settings, progress):
+        return {"candidates": 0, "added": 0, "not_unique": 0, "failed": []}
+
+    def late_trigger(params, conn, settings, progress):
+        jobs.queue_drills()
+        return {"candidates": 0, "added": 0, "not_unique": 0, "failed": []}
+
+    def trigger_then_fail(params, conn, settings, progress):
+        jobs.queue_drills()
+        raise RuntimeError("the engine stopped")
+
+    expected = (("done",), ("done", "queued"), ("failed", "queued"))
+    for runner, states in zip((quiet, late_trigger, trigger_then_fail), expected):
+        _execute("DELETE FROM jobs")
+        monkeypatch.setitem(jobs.RUNNERS, "drills", runner)
+        job_id = jobs.queue("drills", {})
+        try:
+            jobs.run_job(job_id)
+        except Exception:  # noqa: BLE001 - a failed job is checked through its stored row
+            pass
+        found = _drills_jobs()
+        assert tuple(state for _, state in found) == states, (runner.__name__, found)
+        assert found[0][0] == job_id
 
 
 def test_drills_queued_for_old_games_and_settings(data_dir, tmp_path, fixtures_dir, monkeypatch):
@@ -455,3 +525,29 @@ def test_drills_job_skips_a_failing_candidate(data_dir, tmp_path, fixtures_dir):
     assert job["state"] == "done", job
     assert job["stats"]["failed"] == [[game_id, BLUNDER_PLY]]
     assert _drill_checks() == {(game_id, MISTAKE_PLY)}
+
+
+def test_drills_added_queue_ai_pass(data_dir, tmp_path, fixtures_dir):
+    """Plan 093 AC-06 (M5): a drills job that adds drills queues an AI pass for their ideas, with a key;
+    one that adds none queues no pass."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    wrapper, _ = _install_fake_engine(tmp_path, fixtures_dir, SCORES)
+    _save_settings(engine_path=wrapper, **{"ai.api_key": "sk-test"})
+    _insert_game()
+
+    def explain_states():
+        conn = db.connect()
+        try:
+            return [row[0] for row in conn.execute("SELECT state FROM jobs WHERE kind = 'explain' ORDER BY id")]
+        finally:
+            conn.close()
+
+    job = _run_drills()
+    assert job["state"] == "done", job
+    assert job["stats"]["added"] >= 1, job["stats"]
+    assert explain_states() == ["queued"]
+
+    _execute("UPDATE jobs SET state = 'done' WHERE kind = 'explain'")
+    again = _run_drills()
+    assert again["stats"]["added"] == 0, again["stats"]
+    assert explain_states() == ["done"]

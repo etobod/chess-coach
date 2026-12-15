@@ -334,13 +334,11 @@ def _note_review(conn: sqlite3.Connection, settings: Settings, facts: GameFacts,
     """The coach review of a note: the stored `ok` review's category, agreement and text, or a status.
 
     The status is `not_key_moment` (never reviewed, D-10), the stored row's (`failed_check`, `refused`),
-    or, with none stored for the current hash, `waiting`.
+    or, with none stored, `waiting`. The lookup ignores the model and the language (`review.stored_review`, D-16).
     """
     if not on_key_moment:
         return {"status": "not_key_moment"}
-    key = explain.input_hash(review.dossier(facts, ply, text, settings), review.PROMPT_VERSION,
-                             settings.get("ai.model"), explain.language(settings))
-    row = review.stored(conn, key)
+    row = review.stored_review(conn, settings, facts, ply, text)
     if row is None:
         return {"status": waiting}
     if row["status"] != "ok":
@@ -388,18 +386,19 @@ def _explanations(conn: sqlite3.Connection, game_id: int, settings: Settings, en
 def explanation(conn: sqlite3.Connection, settings: Settings, facts: GameFacts, ply: int, row: tuple,
                 why: str) -> dict[str, Any]:
     """`{category, status, text}` of one ply's mistakes row (`SELECT * FROM mistakes` order), from the game's
-    facts built once: the stored row's status and text under the current hash, or `why` (`waiting`) without one."""
+    facts built once: the stored row's status and text, or `why` (`waiting`) without one. The lookup ignores the
+    model and the language (`explain.stored_any`, D-16)."""
     mistake = explain.mistake(row)
-    key = explain.input_hash(explain.dossier(facts, ply, mistake), explain.PROMPT_VERSION, settings.get("ai.model"),
-                             explain.language(settings))
-    stored = conn.execute("SELECT status, text FROM explanations WHERE input_hash = ?", (key,)).fetchone()
-    status, text = (stored[0], stored[1]) if stored is not None else (why, None)
+    stored = explain.stored_any(conn, "explanations", {"game_id": facts.game_id, "ply": ply},
+                                explain.dossier(facts, ply, mistake), explain.PROMPT_VERSION,
+                                settings.get("ai.model"), explain.language(settings))
+    status, text = (stored["status"], stored["text"]) if stored is not None else (why, None)
     return {"category": mistake["category"], "status": status, "text": text if status == "ok" else None}
 
 
 def stored_explanation(conn: sqlite3.Connection, settings: Settings, game_id: int, ply: int) -> str | None:
-    """The stored `ok` explanation text of the game's mistake at `ply` under the current hash, else None;
-    never calls Claude (Training shows it in a fold, B-16)."""
+    """The stored `ok` explanation text of the game's mistake at `ply` under any model and language (D-16), else
+    None; never calls Claude (Training shows it in a fold, B-16)."""
     row = conn.execute(
         "SELECT id, game_id, ply, lens, category, severity, details_json FROM mistakes"
         " WHERE game_id = ? AND ply = ? AND category IS NOT NULL ORDER BY id LIMIT 1", (game_id, ply)

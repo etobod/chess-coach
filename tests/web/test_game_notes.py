@@ -392,13 +392,11 @@ def test_note_queues_explain(data_dir):
     assert len(_explain_jobs()) == 1, _explain_jobs()
     assert _review_statuses(saved) == ["pending"], saved.text
 
-    # With a key, changing any notes.* setting queues explain.
+    # Plan 093 AC-11 (rewrites "any notes.* setting queues explain"): with a key, a notes.* change queues none.
     for key, value in (("notes.key_moments", "4"), ("notes.min_swing_pct", "15"),
                        ("notes.max_chars", "600"), ("notes.trend_plies", "8")):
         _finish_explain_jobs()
-        before = len(_explain_jobs())
+        before = _explain_jobs()
         result = CliRunner().invoke(cli_app, ["settings", "set", key, value])
         assert result.exit_code == 0, (key, result.output)
-        after = _explain_jobs()
-        assert len(after) == before + 1, (key, after)
-        assert after[-1][1] == "queued", (key, after)
+        assert _explain_jobs() == before, (key, _explain_jobs())

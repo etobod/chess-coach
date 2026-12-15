@@ -3,6 +3,19 @@
 All notable changes to Chess Coach. Versions follow [semantic versioning](https://semver.org/).
 The Windows installer of every version is on the [releases page](https://github.com/etobod/chess-coach/releases).
 
+## Unreleased
+
+### Changed
+
+- **One Update on the Jobs page**: the Sync and Analyse buttons are replaced by the same **Update** as on the
+  Games page, which downloads the account's new games and analyses them.
+- **Explanations are kept**: changing the AI model or the language keeps every explanation already written;
+  only the ones still missing are written, in the new setting.
+- **Training ideas are ready**: the idea of the right move is written in the background, before you play the
+  drill, so "Why this move?" shows it at once instead of waiting.
+- **The AI job picks up new work itself**: games analysed or drills added while explanations are being written
+  join the same job, with no new start needed.
+
 ## 0.1.2 — 2026-12-14
 
 ### New

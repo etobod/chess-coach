@@ -261,6 +261,52 @@ def problems(text: str, language: str, squares: set[str], moves: set[str],
     return list(dict.fromkeys(found))
 
 
+# The tables of stored texts, with their columns and the columns that name a text's owner.
+_TABLES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "explanations": (("id", "input_hash", "game_id", "ply", "category", "language", "model", "prompt_version",
+                      "status", "text", "created_at"), ("game_id", "ply")),
+    "note_reviews": (("id", "input_hash", "game_id", "ply", "category", "agrees", "language", "model",
+                      "prompt_version", "status", "text", "created_at"), ("game_id", "ply")),
+    "drill_ideas": (("id", "drill_id", "input_hash", "language", "model", "prompt_version", "status", "text",
+                     "created_at"), ("drill_id",)),
+}
+
+
+def stored_any(conn: sqlite3.Connection, table: str, owner: Mapping[str, Any], dossier: Mapping[str, Any],
+               prompt_version: int, model: str, language: str) -> dict[str, Any] | None:
+    """The stored text of this input under any model and language (D-16), as a dict, or None.
+
+    The lookup ignores the model and the language: a text written under another one still counts, so a
+    change of either buys nothing again. It still matches the dossier and the prompt version. The lookup is by
+    input whoever owns the row: `input_hash` is unique across owners, and two owners with the same dossier (a
+    repeated opening mistake, games without clocks) share one text. The pairs are tried in order: the current
+    pair, then the pairs the owner (`{"game_id": .., "ply": ..}` or `{"drill_id": ..}`) has rows under, then
+    every other pair of the table; within each, the current language first, then newest first. The row keeps
+    the model and language it was written under.
+    """
+    columns, owner_columns = _TABLES[table]
+    if set(owner) != set(owner_columns):
+        raise ValueError(f"{table} is owned by {owner_columns}, not {tuple(owner)}")
+    select = f"SELECT {', '.join(columns)} FROM {table} WHERE input_hash = ?"
+    row = conn.execute(select, (input_hash(dossier, prompt_version, model, language),)).fetchone()
+    if row is not None:
+        return dict(zip(columns, row))
+    where = " AND ".join(f"{column} = ?" for column in owner_columns)
+    values = tuple(owner[column] for column in owner_columns)
+    pairs = conn.execute(
+        f"SELECT model, language, MAX(created_at), MAX(CASE WHEN {where} THEN 1 ELSE 0 END) FROM {table}"
+        " WHERE prompt_version = ? GROUP BY model, language", (*values, prompt_version)).fetchall()
+    pairs.sort(key=lambda pair: pair[2] or "", reverse=True)
+    pairs.sort(key=lambda pair: (0 if pair[3] else 1, 0 if pair[1] == language else 1))
+    for pair_model, pair_language, _, _ in pairs:
+        if (pair_model, pair_language) == (model, language):
+            continue
+        row = conn.execute(select, (input_hash(dossier, prompt_version, pair_model, pair_language),)).fetchone()
+        if row is not None:
+            return dict(zip(columns, row))
+    return None
+
+
 def _stored(conn: sqlite3.Connection, key: str) -> dict[str, Any] | None:
     row = conn.execute(
         "SELECT id, input_hash, game_id, ply, category, language, model, prompt_version, status, text, created_at"
@@ -313,14 +359,16 @@ def explain_one(conn: sqlite3.Connection, client: Any, settings: Settings, facts
                 row: Mapping[str, Any] | tuple, language: str) -> dict[str, Any]:
     """The stored explanation of a mistakes row: from the cache, or asked for and stored.
 
-    Every call's spend is recorded, re-asks included. An `AiError` stores nothing and propagates.
+    The cache lookup ignores the model and the language (`stored_any`, D-16); a new text is stored under the
+    current ones. Every call's spend is recorded, re-asks included. An `AiError` stores nothing and propagates.
     """
     row = mistake(row)
     ply = int(row["ply"])
     facts_of_move = dossier(facts, ply, row)
     model = settings.get("ai.model")
     key = input_hash(facts_of_move, PROMPT_VERSION, model, language)
-    cached = _stored(conn, key)
+    cached = stored_any(conn, "explanations", {"game_id": facts.game_id, "ply": ply}, facts_of_move, PROMPT_VERSION,
+                        model, language)
     if cached is not None:
         return cached
 

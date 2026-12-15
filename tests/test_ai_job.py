@@ -370,13 +370,48 @@ def test_explain_queued_on_start(data_dir, fake_sdk):
         pass
     assert _explain_job_states() == ["done"]
 
-    # Another model leaves the mistakes without an explanation for it: the next start queues one.
+    # Plan 093 AC-03 (rewrites "another model queues one", as plan 093's Risks say): a text stored under
+    # one model stays valid under another, so the next start queues none.
     settings = Settings.load()
     settings.set("ai.model", next(m for m in ai_models.ids() if m != MODEL))
+    settings.set("ai.explanation_language", "pl")
     settings.save()
     with TestClient(create_app(data_dir)):
         pass
-    assert _explain_job_states() == ["done", "queued"]
+    assert _explain_job_states() == ["done"]
+
+
+def test_no_explain_on_start_when_text_shared(data_dir, fake_sdk):
+    """Plan 093 AC-18: at the app's start no explain job is queued when every mistake has a stored text, its
+    own or one found through a shared dossier (the same position and move in another game)."""
+    from fastapi.testclient import TestClient
+
+    from chess_coach.web.app import create_app
+
+    newest, _middle, _oldest = _three_games()
+    _settings()
+    job, _ = _run_explain()
+    assert job["state"] == "done", job
+    assert len(_explanations()) == 3
+
+    # A later game with the newest game's position and blunder: the same dossier, so its text is shared.
+    shared = _add_game("expl0006", "2026-12-13T10:00:00Z", 21)
+    assert all(game != shared for game, _ply, _status in _explanations())
+    conn = db.connect()
+    try:
+        conn.execute("DELETE FROM jobs WHERE kind = 'explain'")
+        conn.commit()
+    finally:
+        conn.close()
+    with TestClient(create_app(data_dir)):
+        pass
+    assert _explain_job_states() == []
+
+    # A mistake in a new position has no text at all: the start queues one job.
+    _add_game("expl0007", "2026-12-14T10:00:00Z", 26)
+    with TestClient(create_app(data_dir)):
+        pass
+    assert _explain_job_states() == ["queued"]
 
 
 def test_explain_reads_settings_when_it_runs(data_dir, fake_sdk):
@@ -538,14 +573,16 @@ def test_note_waiting_on_start(data_dir):
         conn.commit()
         assert jobs.explain_waiting(conn, settings) is True
 
-        # A review in another language does not count; one for the current prompt, model and language does.
+        # Plan 093 AC-09 (rewrites "a review in another language does not count"): a review at an older prompt
+        # version does not count; one at the current version counts under any language and model.
         insert = ("INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model,"
                   " prompt_version, status, text, created_at) VALUES (?, ?, ?, 'none', 1, ?, ?, ?, 'ok', 't', ?)")
-        conn.execute(insert, ("pl-row", newest, _BADGED_PLY, "pl", MODEL, review.PROMPT_VERSION,
+        conn.execute(insert, ("old-row", newest, _BADGED_PLY, "en", MODEL, review.PROMPT_VERSION - 1,
                               "2026-12-01T11:00:00Z"))
         conn.commit()
         assert jobs.explain_waiting(conn, settings) is True
-        conn.execute(insert, ("en-row", newest, _BADGED_PLY, "en", MODEL, review.PROMPT_VERSION,
+        other_model = next(m for m in ai_models.ids() if m != MODEL)
+        conn.execute(insert, ("pl-row", newest, _BADGED_PLY, "pl", other_model, review.PROMPT_VERSION,
                               "2026-12-01T11:00:00Z"))
         conn.commit()
         assert jobs.explain_waiting(conn, settings) is False
@@ -787,3 +824,305 @@ def test_update_button_chain_explains_new_mistakes(data_dir, fake_sdk, monkeypat
     assert all(job["state"] == "done" for job in ran), ran
     assert len(_explanations()) == 3
     assert len(fake_sdk.sdk.calls) == 3
+
+
+# ------------------------------------------- plan 093: one AI job takes triggers in; texts kept across models
+
+
+def _profile_id():
+    conn = db.connect()
+    try:
+        return conn.execute("SELECT id FROM profiles ORDER BY id LIMIT 1").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _add_game(source_game_id, played_at, move_number):
+    """One more analysed game of the player with a blunder at ply 41; its id."""
+    conn = db.connect()
+    try:
+        game_id = _insert_game(conn, _profile_id(), source_game_id, played_at, _middle(move_number))
+        conn.commit()
+        return game_id
+    finally:
+        conn.close()
+
+
+def _explanation_rows():
+    conn = db.connect()
+    try:
+        return [tuple(row) for row in conn.execute(
+            "SELECT game_id, ply, model, language FROM explanations ORDER BY id").fetchall()]
+    finally:
+        conn.close()
+
+
+class TriggerSdk(ReviewAwareSdk):
+    """As ReviewAwareSdk; before answering its first call it runs `on_first` once."""
+
+    def __init__(self, on_first):
+        super().__init__()
+        self._on_first = on_first
+
+    def _respond(self, kwargs):
+        if self._on_first is not None:
+            hook, self._on_first = self._on_first, None
+            hook()
+        return super()._respond(kwargs)
+
+
+def test_running_explain_takes_in_new_mistake(data_dir, fake_sdk):
+    """Plan 093 AC-02: during an explain run a finished analysis, a saved note and a settings change add no
+    queued explain job; the mistake that came in during the run is explained by that same job."""
+    newest, middle, oldest = _three_games()
+    _settings()
+    added = []
+
+    def mid_run():
+        added.append(_add_game("expl0004", "2026-12-10T10:00:00Z", 24))
+        jobs.queue_explain()  # what a finished analysis and a saved note do
+        before = jobs.explain_values(Settings.load())
+        before["ai.api_key"] = "sk-old"
+        jobs.queue_explain_if_changed(before, Settings.load())  # a key change
+        assert _explain_job_states() == ["running"]
+
+    fake_sdk.sdk = TriggerSdk(mid_run)
+    job, _ = _run_explain()
+
+    assert added
+    assert job["state"] == "done", job
+    assert _explain_job_states() == ["done"]
+    assert job["stats"]["written"] == 4, job["stats"]
+    assert sorted(game for game, _ply, _status in _explanations()) == sorted([newest, middle, oldest, added[0]])
+    assert len(fake_sdk.sdk.calls) == 4
+
+
+@pytest.mark.parametrize("change", ["model", "language"])
+def test_model_or_language_change_buys_nothing(data_dir, fake_sdk, change):
+    """Plan 093 AC-03, AC-04: texts stored under one model and language make no call after a change of either;
+    a new mistake is explained with the new model or in the new language."""
+    _three_games()
+    _settings()
+    job, _ = _run_explain()
+    assert job["state"] == "done", job
+    assert len(fake_sdk.sdk.calls) == 3
+
+    other_model = next(m for m in ai_models.ids() if m != MODEL)
+    settings = Settings.load()
+    if change == "model":
+        settings.set("ai.model", other_model)
+    else:
+        settings.set("ai.explanation_language", "pl")
+    settings.save()
+    fake_sdk.sdk = FakeSdk()
+
+    job, _ = _run_explain()
+    assert job["state"] == "done", job
+    assert fake_sdk.sdk.calls == []
+    assert job["stats"]["written"] == 0, job["stats"]
+    assert len(_explanation_rows()) == 3
+
+    new_game = _add_game("expl0005", "2026-12-12T10:00:00Z", 25)
+    job, _ = _run_explain()
+    assert job["state"] == "done", job
+    assert len(fake_sdk.sdk.calls) == 1
+    rows = _explanation_rows()
+    assert len(rows) == 4
+    game_id, _ply, model, language = rows[-1]
+    assert game_id == new_game
+    if change == "model":
+        assert (model, language) == (other_model, "en")
+    else:
+        assert (model, language) == (MODEL, "pl")
+
+
+@pytest.mark.parametrize("change", ["model", "language"])
+def test_shared_text_reused_after_model_or_language_change(data_dir, fake_sdk, change):
+    """Plan 093 AC-03, AC-04, AC-18 (QA round 4): a game whose mistake has another game's dossier reuses that
+    game's text written under the old model or language, with no call, and nothing waits for it at start."""
+    newest, _middle, _oldest = _three_games()
+    _settings()
+    job, _ = _run_explain()
+    assert job["state"] == "done", job
+    assert len(_explanation_rows()) == 3
+
+    settings = Settings.load()
+    if change == "model":
+        settings.set("ai.model", next(m for m in ai_models.ids() if m != MODEL))
+    else:
+        settings.set("ai.explanation_language", "pl")
+    settings.save()
+    fake_sdk.sdk = FakeSdk()
+    shared = _add_game("expl0006", "2026-12-13T10:00:00Z", 21)
+
+    job, _ = _run_explain()
+    assert job["state"] == "done", job
+    assert fake_sdk.sdk.calls == []
+    assert job["stats"]["written"] == 0, job["stats"]
+    assert all(game != shared for game, _ply, _model, _language in _explanation_rows())
+    assert len(_explanation_rows()) == 3
+    conn = db.connect()
+    try:
+        assert jobs.explain_waiting(conn, Settings.load()) is False
+    finally:
+        conn.close()
+
+
+def test_start_check_skips_mistakes_with_a_shared_text(data_dir, fake_sdk, monkeypatch):
+    """Plan 093 AC-19: a mistake whose text the AI pass found through a shared dossier gets no facts built at the
+    next starts; one that came in after the pass is checked once, then skipped; a new analysis of that game
+    checks it again."""
+    _three_games()
+    _settings()
+    settled = _add_game("expl0005", "2026-01-01T10:00:00Z", 21)
+    job, _ = _run_explain()
+    assert job["state"] == "done", job
+    assert all(game != settled for game, _ply, _model, _language in _explanation_rows())
+
+    built = []
+    real_build = jobs.build_facts
+
+    def counting(conn, game_id, settings, engine_key):
+        built.append(game_id)
+        return real_build(conn, game_id, settings, engine_key)
+
+    monkeypatch.setattr(jobs, "build_facts", counting)
+    conn = db.connect()
+    try:
+        assert jobs.explain_waiting(conn, Settings.load()) is False
+    finally:
+        conn.close()
+    assert built == []
+
+    shared = _add_game("expl0006", "2026-12-13T10:00:00Z", 21)
+    for expected in ([shared], [], []):
+        built.clear()
+        conn = db.connect()
+        try:
+            assert jobs.explain_waiting(conn, Settings.load()) is False
+        finally:
+            conn.close()
+        assert built == expected
+
+    # New mistake rows (a new analysis) drop the record, so the mistake is checked again.
+    conn = db.connect()
+    try:
+        rows = conn.execute("SELECT game_id, ply, lens, category, severity, details_json FROM mistakes"
+                            " WHERE game_id = ?", (shared,)).fetchall()
+        conn.execute("DELETE FROM mistakes WHERE game_id = ?", (shared,))
+        conn.executemany("INSERT INTO mistakes (game_id, ply, lens, category, severity, details_json)"
+                         " VALUES (?, ?, ?, ?, ?, ?)", rows)
+        conn.commit()
+        built.clear()
+        assert jobs.explain_waiting(conn, Settings.load()) is False
+    finally:
+        conn.close()
+    assert built == [shared]
+
+
+@pytest.mark.parametrize("ending", ["done", "failed"])
+def test_explain_trigger_after_last_check_is_kept(data_dir, monkeypatch, ending):
+    """Plan 093 AC-08, AC-12: a trigger a running explain job takes in after its last check for work queues one
+    explain job when it ends, done or failed; with no trigger nothing follows."""
+    _settings()
+
+    def runner(trigger):
+        def run(params, conn, settings, progress):
+            if trigger:
+                jobs.queue_explain()
+            if ending == "failed":
+                raise RuntimeError("the network went away")
+            return {"written": 0, "reviewed": 0, "ideas": 0, "failed_check": 0, "refused": 0, "errors": 0,
+                    "cost_usd": 0.0, "stopped": None}
+        return run
+
+    for trigger, states in ((False, [ending]), (True, [ending, "queued"])):
+        conn = db.connect()
+        try:
+            conn.execute("DELETE FROM jobs")
+            conn.commit()
+        finally:
+            conn.close()
+        monkeypatch.setitem(jobs.RUNNERS, "explain", runner(trigger))
+        job_id = jobs.queue("explain", {})
+        try:
+            jobs.run_job(job_id)
+        except Exception:  # noqa: BLE001 - a failed job is checked through its stored row
+            pass
+        assert _explain_job_states() == states, (trigger, _explain_job_states())
+
+
+def test_reviews_kept_across_model_language_and_notes_settings(data_dir, fake_sdk, monkeypatch):
+    """Plan 093 AC-09, AC-11: a stored note review makes no call after a model, language or `notes` setting
+    change; an edited note and a raised review prompt version get a new review."""
+    newest, _middle, _oldest = _three_games()
+    _settings()
+    _store_note(newest, _BADGED_PLY, NOTE_TEXT)
+    fake_sdk.sdk = ReviewAwareSdk()
+    job, _ = _run_explain()
+    assert job["stats"]["reviewed"] == 1, job["stats"]
+    assert len(_note_reviews()) == 1
+
+    settings = Settings.load()
+    settings.set("ai.model", next(m for m in ai_models.ids() if m != MODEL))
+    settings.set("ai.explanation_language", "pl")
+    settings.set("notes.trend_plies", int(settings.get("notes.trend_plies")) + 2)
+    settings.set("notes.max_chars", int(settings.get("notes.max_chars")) + 100)
+    settings.save()
+    fake_sdk.sdk = ReviewAwareSdk()
+    job, _ = _run_explain()
+    assert job["state"] == "done", job
+    assert fake_sdk.sdk.calls == []
+    conn = db.connect()
+    try:
+        assert jobs.explain_waiting(conn, Settings.load()) is False
+    finally:
+        conn.close()
+
+    # The note edited later (the stored times have whole seconds, so the review is moved an hour back):
+    # reviewed again.
+    _age_reviews()
+    _store_note(newest, _BADGED_PLY, NOTE_TEXT + " Then castle.")
+    job, _ = _run_explain()
+    assert job["stats"]["reviewed"] == 1, job["stats"]
+    assert len(fake_sdk.sdk.calls) == 1 and _is_review(fake_sdk.sdk.calls[0])
+
+    # A raised review prompt version: reviewed again.
+    monkeypatch.setattr(review, "PROMPT_VERSION", review.PROMPT_VERSION + 1)
+    fake_sdk.sdk = ReviewAwareSdk()
+    job, _ = _run_explain()
+    assert job["stats"]["reviewed"] == 1, job["stats"]
+    assert [_is_review(call) for call in fake_sdk.sdk.calls] == [True]
+
+
+def _age_reviews():
+    """Every stored review written an hour earlier than it was."""
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE note_reviews SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', created_at, '-1 hour')")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_note_edited_during_its_review_is_reviewed_again(data_dir, fake_sdk):
+    """Plan 093 AC-09: a note edited while the AI pass asks for the review of its old text still gets a review
+    of the new text; the old text's review is not taken for it."""
+    newest, _middle, _oldest = _three_games()
+    _settings()
+    _store_note(newest, _BADGED_PLY, NOTE_TEXT)
+
+    def edit_note():
+        _store_note(newest, _BADGED_PLY, NOTE_TEXT + " Then castle.")
+
+    fake_sdk.sdk = TriggerSdk(edit_note)
+    job, _ = _run_explain()
+    assert job["state"] == "done", job
+    review_calls = [call for call in fake_sdk.sdk.calls if _is_review(call)]
+    assert review_calls and NOTE_TEXT + " Then castle." not in json.dumps(review_calls[0], default=str)
+
+    # The old text's review must not stand for the new text: the edited note is reviewed with its own text.
+    fake_sdk.sdk = ReviewAwareSdk()
+    _run_explain()
+    review_calls += [call for call in fake_sdk.sdk.calls if _is_review(call)]
+    assert any(NOTE_TEXT + " Then castle." in json.dumps(call, default=str) for call in review_calls)

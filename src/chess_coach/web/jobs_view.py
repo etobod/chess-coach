@@ -87,7 +87,8 @@ def _result(job: dict[str, Any], t: Translate) -> str:
         if stats.get("stopped") == "no_key":
             return t("jobs.result.explain_no_key")
         key = "jobs.result.explain_budget" if stats.get("stopped") == "budget" else "jobs.result.explain"
-        line = t(key, written=stats.get("written", 0), cost=f"{float(stats.get('cost_usd') or 0):.2f}")
+        # Jobs from before the ideas were written ahead have no `ideas` count.
+        line = t(key, written=stats.get("written", 0), ideas=stats.get("ideas", 0), cost=f"{float(stats.get('cost_usd') or 0):.2f}")
         reviewed = int(stats.get("reviewed") or 0)
         return f"{line} · {t('jobs.result.reviewed', reviewed=reviewed)}" if reviewed > 0 else line
     if job["kind"] == "update_app":
@@ -107,10 +108,11 @@ def next_step(job: dict[str, Any], t: Translate) -> str:
     if job["kind"] == "explain" and cause != "ai_auth":
         # No button runs it again: the next analysis queues it, and its settings are the AI group.
         cause = "explain"
-    retry = {"sync": "jobs.sync_now", "analyze": "jobs.analyze_now",
+    # Sync and analysis run again with the one Update button of the Games and Jobs pages.
+    retry = {"sync": "games.update", "analyze": "games.update",
              "lenses": "jobs.lenses_now"}.get(job["kind"], "jobs.engine.download")
     return t(f"jobs.next.{cause}", retry=t(retry), engine=t("jobs.engine.download"),
-             analyze=t("jobs.analyze_now"), settings=t("nav.settings"),
+             analyze=t("games.update"), settings=t("nav.settings"),
              import_group=t("settings.group.import"), accounts=t("settings.group.accounts"),
              engine_group=t("settings.group.engine"), engine_path=t("settings.engine.path"),
              ai_group=t("settings.group.ai"))

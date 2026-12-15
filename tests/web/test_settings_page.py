@@ -656,25 +656,48 @@ def test_explain_queued_on_settings_save(data_dir):
     first = _explain_jobs()
     assert [state for _, state in first] == ["queued"]
 
-    # Another language while that one runs queues a second one: the running job keeps the old settings.
+    # Plan 093 AC-02, AC-05 (rewrites "another language or model queues one", as plan 093's Risks say).
+    # While it runs, a new key adds no queued job: the running one takes the trigger in.
     _set_job_state(first[0][0], "running")
+    page = client.get(SETTINGS_URL)
+    saved = _save_group(client, page.text, "ai.api_key", "sk-newer")
+    assert saved.status_code in (200, 303), saved.status_code
+    assert [state for _, state in _explain_jobs()] == ["running"]
+    _set_job_state(first[0][0], "done")
+
+    # With no job active: the language (web) and the model (web and CLI) queue none.
     language = Settings.load().get("ui.language")
     page = client.get(SETTINGS_URL)
     saved = _save_group(client, page.text, "ui.language", "pl" if language != "pl" else "en")
     assert saved.status_code in (200, 303), saved.status_code
-    assert [state for _, state in _explain_jobs()] == ["running", "queued"]
-
-    # Another model through `coach settings set` while that one is queued adds none.
+    explanation_language = Settings.load().get("ai.explanation_language")
+    page = client.get(SETTINGS_URL)
+    saved = _save_group(client, page.text, "ai.explanation_language", "pl" if explanation_language != "pl" else "en")
+    assert saved.status_code in (200, 303), saved.status_code
     model = next(entry["id"] for entry in _shipped_models() if entry["id"] != Settings.load().get("ai.model"))
-    result = CliRunner().invoke(cli_app, ["settings", "set", "ai.model", model])
-    assert result.exit_code == 0, result.output
-    assert [state for _, state in _explain_jobs()] == ["running", "queued"]
-
-    # Once both are done, `coach settings set` with an ai setting queues a new one.
-    for job_id, _state in _explain_jobs():
-        _set_job_state(job_id, "done")
+    page = client.get(SETTINGS_URL)
+    saved = _save_group(client, page.text, "ai.model", model)
+    assert saved.status_code in (200, 303), saved.status_code
+    assert Settings.load().get("ai.model") == model
     other = next(entry["id"] for entry in _shipped_models() if entry["id"] != model)
     result = CliRunner().invoke(cli_app, ["settings", "set", "ai.model", other])
+    assert result.exit_code == 0, result.output
+    assert [state for _, state in _explain_jobs()] == ["done"]
+
+    # A lower budget queues none; a raised budget queues one (web), a changed action one (CLI).
+    budget = float(Settings.load().get("ai.monthly_budget_usd"))
+    page = client.get(SETTINGS_URL)
+    saved = _save_group(client, page.text, "ai.monthly_budget_usd", str(max(budget - 1.0, 0.0)))
+    assert saved.status_code in (200, 303), saved.status_code
+    assert [state for _, state in _explain_jobs()] == ["done"]
+    page = client.get(SETTINGS_URL)
+    saved = _save_group(client, page.text, "ai.monthly_budget_usd", str(budget + 20.0))
+    assert saved.status_code in (200, 303), saved.status_code
+    assert [state for _, state in _explain_jobs()] == ["done", "queued"]
+    _set_job_state(_explain_jobs()[-1][0], "done")
+    action = Settings.load().get("ai.budget_action")
+    other_action = next(a for a in ("nothing", "info", "stop") if a != action)
+    result = CliRunner().invoke(cli_app, ["settings", "set", "ai.budget_action", other_action])
     assert result.exit_code == 0, result.output
     assert [state for _, state in _explain_jobs()] == ["done", "done", "queued"]
 

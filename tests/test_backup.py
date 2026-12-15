@@ -1588,3 +1588,69 @@ def test_drill_ideas_backup_restore_reset(data, tmp_path):
 
     backup.reset_all()
     assert _drill_ideas() == []
+
+
+# ------------------------------------------------------------ plan 093: failed drill ideas
+
+
+def _set_idea_failure(model):
+    with contextlib.closing(db.connect()) as conn:
+        drill_id = conn.execute("SELECT id FROM drills ORDER BY id LIMIT 1").fetchone()[0]
+        conn.execute("INSERT OR REPLACE INTO drill_idea_failures (drill_id, prompt_version, model) VALUES (?, 1, ?)",
+                     (drill_id, model))
+        conn.commit()
+
+
+def _idea_failures():
+    with contextlib.closing(db.connect()) as conn:
+        return [row[0] for row in conn.execute("SELECT model FROM drill_idea_failures ORDER BY drill_id")]
+
+
+def test_drill_idea_failures_backup_restore_reset(data, tmp_path):
+    """Plan 093 (TEST-PLAN b, new table): a drill's failed idea call is in the backup, comes back with a restore
+    and goes with a reset."""
+    _set_idea_failure("claude-haiku-5-5")
+    zipped = _backup(tmp_path)
+    assert _db_rows(_entries(zipped)["coach.sqlite3"], tmp_path)["drill_idea_failures"]
+
+    _set_idea_failure("written-after-the-backup")
+    backup.restore(zipped)
+    assert _idea_failures() == ["claude-haiku-5-5"]
+
+    backup.reset_all()
+    assert _idea_failures() == []
+
+
+def _set_shared_text(text):
+    """Record the first mistake as sharing a new explanation with `text`, replacing any earlier record."""
+    with contextlib.closing(db.connect()) as conn:
+        mistake_id, game_id, ply = conn.execute("SELECT id, game_id, ply FROM mistakes ORDER BY id LIMIT 1").fetchone()
+        explanation_id = conn.execute(
+            "INSERT INTO explanations (input_hash, game_id, ply, category, language, model, prompt_version, status,"
+            " text) VALUES (?, ?, ?, 'hasty_move', 'en', 'claude-haiku-5-5', 1, 'ok', ?)",
+            (f"shared-{text}", game_id, ply, text)).lastrowid
+        conn.execute("INSERT OR REPLACE INTO mistake_shared_texts (mistake_id, explanation_id) VALUES (?, ?)",
+                     (mistake_id, explanation_id))
+        conn.commit()
+
+
+def _shared_texts():
+    with contextlib.closing(db.connect()) as conn:
+        return [row[0] for row in conn.execute(
+            "SELECT e.text FROM mistake_shared_texts s JOIN explanations e ON e.id = s.explanation_id"
+            " ORDER BY s.mistake_id")]
+
+
+def test_mistake_shared_texts_backup_restore_reset(data, tmp_path):
+    """Plan 093 (TEST-PLAN b, new table): a mistake's record of a shared explanation is in the backup, comes back
+    with a restore and goes with a reset."""
+    _set_shared_text("in the backup")
+    zipped = _backup(tmp_path)
+    assert _db_rows(_entries(zipped)["coach.sqlite3"], tmp_path)["mistake_shared_texts"]
+
+    _set_shared_text("written after the backup")
+    backup.restore(zipped)
+    assert _shared_texts() == ["in the backup"]
+
+    backup.reset_all()
+    assert _shared_texts() == []

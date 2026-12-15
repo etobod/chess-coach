@@ -9,13 +9,9 @@
     </div>
     <div class="jobs__actions" role="group" aria-label="{{ t('jobs.actions') }}">
       {% if jobs.profile %}
-      <form method="post" action="/jobs/sync">
+      <form method="post" action="/jobs/update">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="button button--primary">{{ t('jobs.sync_now') }}</button>
-      </form>
-      <form method="post" action="/jobs/analyze">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="button button--outline">{{ t('jobs.analyze_now') }}</button>
+        <button type="submit" class="button button--primary">{{ t('games.update') }}</button>
       </form>
       <form method="post" action="/jobs/lenses">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

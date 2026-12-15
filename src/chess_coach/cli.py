@@ -183,7 +183,7 @@ def settings_set(key: str, value: str) -> None:
         _fail(error)
     # A changed threshold or lenses setting recomputes the mistake categories (no engine).
     jobs.queue_lenses_if_changed(before, settings)
-    # A new key, budget, model or language explains the analysed games' mistakes again.
+    # A new key, a raised budget or a changed budget action starts an AI pass for what is still unwritten.
     jobs.queue_explain_if_changed(explain_before, settings)
 
 

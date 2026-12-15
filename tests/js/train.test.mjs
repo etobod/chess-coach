@@ -82,6 +82,17 @@ test("idea answer: the text, or one note per cause", () => {
   }
 });
 
+// Plan 093 AC-10: an idea not stored yet answers `pending`, which has its own "being prepared" note.
+test("idea answer: pending has its own note", () => {
+  const logic = loadLogic();
+
+  const pending = plain(logic.ideaResult({ status: "pending", text: null }));
+  assert.deepEqual(pending, { text: null, note: "ideaPending" });
+  for (const status of ["no_key", "budget", "failed"]) {
+    assert.notEqual(plain(logic.ideaResult({ status, text: null })).note, pending.note, status);
+  }
+});
+
 test("answer: game explanation and continuation", () => {
   const logic = loadLogic();
   const line = {

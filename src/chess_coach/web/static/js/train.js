@@ -164,6 +164,8 @@ function start(root) {
     // ---- the idea of the best move (a coach's note under the verdict)
 
     let ideaUrl = panel.dataset.ideaUrl || ""
+    // While the background pass prepares the idea, the page asks again at the app's polling interval.
+    const ideaPollMs = Math.max(1, Number(panel.dataset.ideaPoll) || 0) * 1000
     let ideaTicket = 0 // a newer ask or a clear makes an answer still on its way stale
 
     function ideaParts(name) {
@@ -212,9 +214,16 @@ function start(root) {
         idea.title.hidden = false
         idea.status.textContent = texts.ideaWriting
         if (hadFocus) idea.block.focus()
+        await fetchIdea(idea, ticket, false)
+    }
+
+    // One ask of the idea route; a `pending` answer asks again later (`poll`, which queues no pass), until the
+    // text comes, another note replaces it, or a newer ask or a clear makes this one stale.
+    async function fetchIdea(idea, ticket, poll) {
         const token = document.querySelector('meta[name="csrf-token"]')
         const data = new FormData()
         data.set("csrf_token", form.querySelector("[name=csrf_token]").value)
+        if (poll) data.set("poll", "1")
         let json = null
         try {
             const response = await fetch(ideaUrl, {
@@ -235,6 +244,11 @@ function start(root) {
             idea.status.textContent = ""
         } else {
             idea.status.textContent = texts[result.note]
+            if (result.note === "ideaPending") {
+                setTimeout(() => {
+                    if (ticket === ideaTicket) fetchIdea(idea, ticket, true)
+                }, ideaPollMs)
+            }
         }
     }
 

@@ -773,7 +773,8 @@ def test_explain_queued_after_lenses(data_dir, monkeypatch):
 
 
 def test_explain_queued_on_setting_change(data_dir):
-    """Plan 025 final review: entering the key or changing the model or language queues one explain job."""
+    """Plan 025 final review: entering the key queues one explain job. Plan 093 AC-05, AC-11: so do a raised
+    budget and a changed budget action; the model, the language, a lower budget and `notes.*` do not."""
     settings = _Settings.load()
     before = jobs.explain_values(settings)
     # No change: nothing is queued.
@@ -793,29 +794,62 @@ def test_explain_queued_on_setting_change(data_dir):
     assert job_id is not None
     assert _explain_jobs() == [(job_id, "queued")]
 
-    # Another model while that one is queued adds none: the queued job reads the new model.
+    # Plan 093 AC-05, AC-11 (rewrites "another model or language queues one", as plan 093's Risks say).
     from chess_coach.ai import models as ai_models
 
-    before = jobs.explain_values(settings)
-    settings.set("ai.model", next(m for m in ai_models.ids() if m != settings.get("ai.model")))
-    settings.save()
-    assert jobs.queue_explain_if_changed(before, settings) == job_id
-    assert _explain_jobs() == [(job_id, "queued")]
-
-    # Once it has run, an unrelated setting queues none, another model queues a new one.
     conn = db_module.connect()
     try:
         conn.execute("UPDATE jobs SET state = 'done' WHERE id = ?", (job_id,))
         conn.commit()
     finally:
         conn.close()
-    before = jobs.explain_values(settings)
-    settings.set("engine.depth", int(settings.get("engine.depth")) + 1)
-    settings.save()
-    assert jobs.queue_explain_if_changed(before, settings) is None
-    assert _explain_jobs() == [(job_id, "done")]
-    settings.set("ai.model", next(m for m in ai_models.ids() if m != settings.get("ai.model")))
-    settings.save()
-    second = jobs.queue_explain_if_changed(before, settings)
-    assert second is not None and second != job_id
-    assert _explain_jobs() == [(job_id, "done"), (second, "queued")]
+
+    def change(key, value):
+        before = jobs.explain_values(settings)
+        settings.set(key, value)
+        settings.save()
+        return jobs.queue_explain_if_changed(before, settings)
+
+    # With the key set, none of these queues a job: model, language, a lower budget, notes.*, other groups.
+    budget = float(settings.get("ai.monthly_budget_usd"))
+    for key, value in (("ai.model", next(m for m in ai_models.ids() if m != settings.get("ai.model"))),
+                       ("ai.explanation_language", "pl" if settings.get("ai.explanation_language") != "pl"
+                        else "en"),
+                       ("ai.monthly_budget_usd", budget + 10.0),
+                       ("ai.monthly_budget_usd", budget + 5.0),
+                       ("notes.trend_plies", int(settings.get("notes.trend_plies")) + 1),
+                       ("notes.max_chars", int(settings.get("notes.max_chars")) + 50),
+                       ("engine.depth", int(settings.get("engine.depth")) + 1)):
+        result = change(key, value)
+        if (key, value) == ("ai.monthly_budget_usd", budget + 10.0):
+            # The raise queues one; it is finished before the next change.
+            assert result is not None
+            conn = db_module.connect()
+            try:
+                conn.execute("UPDATE jobs SET state = 'done' WHERE kind = 'explain'")
+                conn.commit()
+            finally:
+                conn.close()
+            continue
+        assert result is None, key
+        assert all(state == "done" for _, state in _explain_jobs()), (key, _explain_jobs())
+
+    # A changed budget action queues one; so does a new non-empty key; removing the key does not.
+    other_action = next(a for a in settings.field("ai.budget_action").choices
+                        if a != settings.get("ai.budget_action"))
+    assert change("ai.budget_action", other_action) is not None
+    conn = db_module.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'done' WHERE kind = 'explain'")
+        conn.commit()
+    finally:
+        conn.close()
+    assert change("ai.api_key", "sk-other") is not None
+    conn = db_module.connect()
+    try:
+        conn.execute("UPDATE jobs SET state = 'done' WHERE kind = 'explain'")
+        conn.commit()
+    finally:
+        conn.close()
+    assert change("ai.api_key", "") is None
+    assert all(state == "done" for _, state in _explain_jobs())

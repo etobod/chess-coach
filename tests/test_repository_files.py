@@ -202,12 +202,20 @@ def test_readme_quick_install():
 
 
 def test_release_texts_match_version():
-    """The newest CHANGELOG section and the release notes are those of the package version."""
+    """The newest CHANGELOG section and the release notes are those of the package version.
+
+    Plan 093 AC-14 (M7 deviation): one leading `## Unreleased` section, the changes not released yet, is
+    skipped; the newest released section after it must still be the package version's."""
     version = chess_coach.__version__
     changelog = _read("CHANGELOG.md")
     versions = re.findall(r"^## (\d+\.\d+\.\d+)\b", changelog, flags=re.MULTILINE)
     assert versions and versions[0] == version, versions[:3]
-    newest = re.split(r"^## ", changelog, flags=re.MULTILINE)[1]
+    sections = re.split(r"^## ", changelog, flags=re.MULTILINE)[1:]
+    if sections and sections[0].startswith("Unreleased"):
+        sections = sections[1:]
+    assert sections and not any(section.startswith("Unreleased") for section in sections), \
+        [section.splitlines()[0] for section in sections[:3]]
+    newest = sections[0]
     assert newest.startswith(version)
     assert "### New" in newest and "### Fixed" in newest
     notes = _read("packaging/RELEASE-NOTES.md")

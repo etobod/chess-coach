@@ -696,21 +696,102 @@ def test_answer_json_without_line_or_explanation(data_dir, idea_sdk):
     assert idea_sdk.sdk.calls == []
 
 
+def _explain_job_states():
+    conn = db.connect()
+    try:
+        return [row[0] for row in conn.execute("SELECT state FROM jobs WHERE kind = 'explain' ORDER BY id")]
+    finally:
+        conn.close()
+
+
 def test_idea_route_writes_once_and_reuses(data_dir, idea_sdk):
-    """AC-14, AC-15, AC-18: the first ask writes the text and records its spend; the second makes no call."""
+    """Plan 093 AC-10, AC-13 (rewrites plan 087's test, as the plan's Risks say): the route never calls Claude;
+    an idea not stored yet answers `pending` and queues one AI job, the job writes it once, then the route
+    shows it with no call."""
     drill_id = _idea_setup(data_dir, explained=False)
     client = TestClient(create_app(data_dir), base_url=BASE_URL)
+    jobs_before = _explain_job_states()
 
     first = _idea_post(client, f"/train/{drill_id}/idea")
     assert first.status_code == 200, first.status_code
-    assert first.json() == {"status": "ok", "text": IDEA_TEXT}
-    assert len(idea_sdk.sdk.calls) == 1
-    assert _usage_count() == 1
+    assert first.json() == {"status": "pending", "text": None}
+    assert idea_sdk.sdk.calls == []
+    assert _usage_count() == 0
+    queued = _explain_job_states()
+    assert queued == jobs_before + ["queued"], queued
 
-    again = _idea_post(client, f"/train/{drill_id}/idea")
-    assert again.json() == {"status": "ok", "text": IDEA_TEXT}
-    assert len(idea_sdk.sdk.calls) == 1
-    assert _usage_count() == 1
+    # A second ask while it waits reuses the queued job.
+    assert _idea_post(client, f"/train/{drill_id}/idea").json() == {"status": "pending", "text": None}
+    assert _explain_job_states() == queued
+
+    from chess_coach import jobs
+
+    job_id = jobs.queued_ids("explain")[-1]
+    jobs.run_job(job_id)
+    idea_calls = [call for call in idea_sdk.sdk.calls
+                  if "category" not in call["output_config"]["format"]["schema"]["properties"]]
+    assert len(idea_calls) == 1
+    calls, usage_rows = len(idea_sdk.sdk.calls), _usage_count()
+
+    for _ in range(2):
+        again = _idea_post(client, f"/train/{drill_id}/idea")
+        assert again.json() == {"status": "ok", "text": IDEA_TEXT}
+    assert len(idea_sdk.sdk.calls) == calls
+    assert _usage_count() == usage_rows
+
+
+def test_ideas_written_ahead_by_the_ai_pass(data_dir, idea_sdk):
+    """Plan 093 AC-06: after an AI pass the drill with a line of 2 moves or more has its idea, so a right
+    answer and the idea route make no call; a drill without such a line gets none."""
+    drill_id = _idea_setup(data_dir, explained=True)
+    idea_calls = [call for call in idea_sdk.sdk.calls
+                  if "category" not in call["output_config"]["format"]["schema"]["properties"]]
+    assert len(idea_calls) == 1
+    conn = db.connect()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM drill_ideas WHERE drill_id = ?", (drill_id,)).fetchone()[0] == 1
+    finally:
+        conn.close()
+    calls = len(idea_sdk.sdk.calls)
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+
+    answer = _idea_post(client, f"/train/{drill_id}/answer", {"move": "d4", "hints": "0"}).json()
+    assert answer["correct"] is True
+    idea = _idea_post(client, f"/train/{drill_id}/idea")
+    assert idea.json() == {"status": "ok", "text": IDEA_TEXT}
+    assert len(idea_sdk.sdk.calls) == calls
+
+
+def test_idea_not_written_without_line(data_dir, idea_sdk):
+    """Plan 093 AC-06: a drill whose line has no reply gets no idea call; the route says `no_line`."""
+    drill_id = _idea_setup(data_dir, explained=True, with_line=False)
+    idea_calls = [call for call in idea_sdk.sdk.calls
+                  if "category" not in call["output_config"]["format"]["schema"]["properties"]]
+    assert idea_calls == []
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+    assert _idea_post(client, f"/train/{drill_id}/idea").json() == {"status": "no_line", "text": None}
+    assert len([call for call in idea_sdk.sdk.calls
+                if "category" not in call["output_config"]["format"]["schema"]["properties"]]) == 0
+
+
+def test_idea_pending_reuses_running_job(data_dir, idea_sdk):
+    """Plan 093 AC-13: `pending` while an AI job runs adds no queued one; the running job takes it in."""
+    from chess_coach import jobs
+
+    drill_id = _idea_setup(data_dir, explained=False)
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+    conn = db.connect()
+    try:
+        conn.execute("DELETE FROM jobs WHERE kind = 'explain'")
+        conn.execute("INSERT INTO jobs (kind, params_json, state) VALUES ('explain', '{}', 'running')")
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert _idea_post(client, f"/train/{drill_id}/idea").json() == {"status": "pending", "text": None}
+    assert _explain_job_states() == ["running"]
+    assert jobs.queued_ids("explain") == []
+    assert idea_sdk.sdk.calls == []
 
 
 def test_idea_route_no_key_and_budget_no_call(data_dir, idea_sdk):
@@ -746,7 +827,8 @@ def test_idea_route_kept_text_without_key_or_over_budget(data_dir, idea_sdk):
 
     from chess_coach.ai import spend
 
-    drill_id = _idea_setup(data_dir, explained=False)
+    # Plan 093 D-17: the idea is written ahead by the AI job (the route no longer writes it).
+    drill_id = _idea_setup(data_dir, explained=True)
     client = TestClient(create_app(data_dir), base_url=BASE_URL)
     assert _idea_post(client, f"/train/{drill_id}/idea").json() == {"status": "ok", "text": IDEA_TEXT}
     calls = len(idea_sdk.sdk.calls)
@@ -787,3 +869,156 @@ def test_idea_route_refuses(data_dir, idea_sdk):
     assert _idea_post(client, f"/train/{drill_id}/idea", with_token=False).status_code == 403
     assert _idea_post(client, f"/train/{drill_id + 1000}/idea").status_code == 404
     assert idea_sdk.sdk.calls == []
+
+
+class _FailingIdeaSdk(_IdeaSdk):
+    """As _IdeaSdk, but every idea request (schema without a category) fails with a bad request."""
+
+    def _respond(self, kwargs):
+        properties = kwargs["output_config"]["format"]["schema"]["properties"]
+        if "category" not in properties:
+            self.calls.append(kwargs)
+            raise test_ai_job.anthropic.BadRequestError(
+                "bad request", response=test_ai_job.httpx.Response(400, request=test_ai_job._request()), body=None)
+        return super()._respond(kwargs)
+
+
+def _idea_calls(sdk):
+    return [call for call in sdk.calls if "category" not in call["output_config"]["format"]["schema"]["properties"]]
+
+
+def test_failed_idea_not_asked_again_on_visits(data_dir, idea_sdk):
+    """Plan 093 AC-16: a drill whose idea call failed in the AI pass is not asked again on each visit or click,
+    and the idea route does not answer `pending` (the "being prepared" note) for it."""
+    from chess_coach import jobs
+
+    idea_sdk.sdk = _FailingIdeaSdk()
+    drill_id = _idea_setup(data_dir, explained=True)
+    assert len(_idea_calls(idea_sdk.sdk)) == 1
+    calls, usage_rows, job_states = len(idea_sdk.sdk.calls), _usage_count(), _explain_job_states()
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+
+    for _ in range(3):
+        assert client.get(f"/train?drill={drill_id}").status_code == 200
+        answer = _idea_post(client, f"/train/{drill_id}/answer", {"move": "d4", "hints": "0"}).json()
+        assert answer["correct"] is True
+        idea = _idea_post(client, f"/train/{drill_id}/idea")
+        assert idea.status_code == 200, idea.status_code
+        assert idea.json() == {"status": "failed", "text": None}
+
+    # No call, no spend and no new AI pass from these visits; a restart of the app queues none for it either.
+    assert len(idea_sdk.sdk.calls) == calls
+    assert _usage_count() == usage_rows
+    assert _explain_job_states() == job_states
+    assert jobs.queue_explain_on_start() is None
+    assert _explain_job_states() == job_states
+
+
+def test_failed_idea_kept_across_later_jobs_until_model_changes(data_dir, idea_sdk):
+    """Plan 093 AC-16 (QA round 4): a later AI pass, with a new mistake to explain, does not ask again for an
+    idea whose call failed, and the route still answers `failed`; after a model change the next pass asks."""
+    from chess_coach import jobs
+    from chess_coach.ai import models as ai_models
+
+    idea_sdk.sdk = _FailingIdeaSdk()
+    drill_id = _idea_setup(data_dir, explained=True)
+    assert len(_idea_calls(idea_sdk.sdk)) == 1
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+
+    conn = db.connect()
+    try:
+        profile_id = conn.execute("SELECT id FROM profiles ORDER BY id LIMIT 1").fetchone()[0]
+        test_ai_job._insert_game(conn, profile_id, "idea0002", "2026-11-02T10:00:00Z", test_ai_job._middle(24))
+        conn.commit()
+    finally:
+        conn.close()
+    calls = len(idea_sdk.sdk.calls)
+    job_id = jobs.queue_explain()
+    jobs.run_job(job_id)
+    assert _explain_job_states()[-1] == "done"
+    assert len(idea_sdk.sdk.calls) == calls + 1  # the new mistake's explanation only
+    assert len(_idea_calls(idea_sdk.sdk)) == 1
+    assert _idea_post(client, f"/train/{drill_id}/idea").json() == {"status": "failed", "text": None}
+
+    settings = Settings.load()
+    settings.set("ai.model", next(m for m in ai_models.ids() if m != test_ai_job.MODEL))
+    settings.save()
+    jobs.run_job(jobs.queue_explain())
+    assert len(_idea_calls(idea_sdk.sdk)) == 2
+
+
+def test_poll_finds_idea_stored_as_the_pass_ends(data_dir, idea_sdk, monkeypatch):
+    """Plan 093 AC-15 (QA round 4): when the AI pass stores the idea and ends between the route's first look and
+    its check for a running pass, a poll answers the stored idea, not `failed`."""
+    from chess_coach import jobs
+
+    drill_id = _idea_setup(data_dir, explained=False)
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+    assert _idea_post(client, f"/train/{drill_id}/idea").json() == {"status": "pending", "text": None}
+    job_id = jobs.queued_ids("explain")[-1]
+    real_active = jobs.active
+    ran = []
+
+    def active_after_the_pass(kind):
+        if kind == "explain" and not ran:
+            ran.append(True)
+            jobs.run_job(job_id)
+        return real_active(kind)
+
+    monkeypatch.setattr(jobs, "active", active_after_the_pass)
+    again = _idea_post(client, f"/train/{drill_id}/idea", {"poll": "1"})
+    assert ran
+    assert again.json() == {"status": "ok", "text": IDEA_TEXT}
+
+
+class _AuthFailingSdk(_IdeaSdk):
+    """As _IdeaSdk, but every request fails with an authentication error (a revoked key)."""
+
+    def _respond(self, kwargs):
+        self.calls.append(kwargs)
+        raise test_ai_job.anthropic.AuthenticationError(
+            "invalid x-api-key", response=test_ai_job.httpx.Response(401, request=test_ai_job._request()), body=None)
+
+
+def test_pending_idea_not_shown_forever_after_pass_ends(data_dir, idea_sdk):
+    """Plan 093 AC-16: when the AI pass ends without writing a drill's idea (here a key error fails it), the
+    page's next ask of the idea route no longer answers `pending`, and that ask queues no new pass."""
+    from chess_coach import jobs
+
+    drill_id = _idea_setup(data_dir, explained=False)
+    client = TestClient(create_app(data_dir), base_url=BASE_URL)
+    assert _idea_post(client, f"/train/{drill_id}/idea").json() == {"status": "pending", "text": None}
+    assert _explain_job_states() == ["queued"]
+
+    idea_sdk.sdk = _AuthFailingSdk()
+    try:
+        jobs.run_job(jobs.queued_ids("explain")[-1])
+    except Exception:  # noqa: BLE001 - the failed job is checked through its stored row
+        pass
+    assert _explain_job_states() == ["failed"]
+
+    again = _idea_post(client, f"/train/{drill_id}/idea", {"poll": "1"})
+    assert again.status_code == 200, again.status_code
+    assert again.json() == {"status": "failed", "text": None}
+    assert _explain_job_states() == ["failed"]
+
+
+IDEA_NOTE_KEYS = ("train.idea.writing", "train.idea.no_key", "train.idea.budget", "train.idea.failed",
+                  "train.idea.pending")
+# The title word of the idea section ("The idea of the move" / "Idea ruchu") and its Polish case forms.
+IDEA_WORD = {"en": re.compile(r"\bideas?\b", re.IGNORECASE),
+             "pl": re.compile(r"\bide(a|i|\u0119|\u0105|e|om|ami|ach)\b", re.IGNORECASE)}
+OTHER_WORD = {"en": re.compile(r"explanation", re.IGNORECASE), "pl": re.compile(r"wyja\u015bn", re.IGNORECASE)}
+
+
+def test_idea_notes_use_the_title_word():
+    """Plan 093 AC-17: every note of the Training idea area names the text with the word of the section title,
+    in English and Polish, and none calls it an explanation."""
+    from chess_coach import i18n
+
+    for language in ("en", "pl"):
+        texts = i18n.catalogue(language)
+        assert IDEA_WORD[language].search(texts["train.idea.title"]), (language, texts["train.idea.title"])
+        for key in IDEA_NOTE_KEYS:
+            assert IDEA_WORD[language].search(texts[key]), (language, key, texts[key])
+            assert not OTHER_WORD[language].search(texts[key]), (language, key, texts[key])

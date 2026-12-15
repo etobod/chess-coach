@@ -326,3 +326,127 @@ def test_empty_answer_message_stays_in_tree(page, site):
         assert message.get_attribute("role") == "status"
         assert message.text_content().strip() == ""
         assert message.evaluate(HIDDEN_ON_THE_WAY_UP) == [], width
+
+
+def _pending_idea(page, asked):
+    def handle(route):
+        asked.append(route.request.url)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "pending", "text": None}))
+
+    page.route(IDEA_ROUTE, handle)
+
+
+def _pending_text(page):
+    from chess_coach import i18n
+
+    return i18n.translator(page.locator("html").get_attribute("lang") or "en")("train.idea.pending")
+
+
+def test_pending_idea_note_after_right_answer_and_why(page, site):
+    """Plan 093 AC-10: an idea not written yet shows its own pending note after a right answer and after
+    "Why this move?"; no idea text, the continuation still works."""
+    drill_id, fen, best = _drills(site)[0]
+    asked = []
+    _pending_idea(page, asked)
+    _add_to_answer(page, {"game_explanation": None, "continuation": _line(fen, best)})
+    _open(page, site, drill_id)
+    _type_answer(page, chess.Board(fen).san(chess.Move.from_uci(best)))
+
+    right = page.locator('[data-state-part="right"]')
+    right.wait_for(state="visible", timeout=WAIT_MS)
+    status = right.locator("[data-idea-status]")
+    expected = _pending_text(page)
+    page.wait_for_function("([node, text]) => node.textContent.trim() === text",
+                           arg=[status.element_handle(), expected], timeout=WAIT_MS)
+    assert len(asked) == 1
+    assert not right.locator("[data-idea-text]").is_visible()
+    assert right.locator("[data-line-show]").is_visible()
+
+    drill_id, fen, best = _drills(site)[1]
+    _add_to_answer(page, {"correct": False, "game_explanation": None, "continuation": _line(fen, best)})
+    _open(page, site, drill_id)
+    _type_answer(page, _wrong_san(site, drill_id))
+    wrong = page.locator('[data-state-part="wrong"]')
+    ask = wrong.locator("[data-idea-ask]")
+    ask.wait_for(state="visible", timeout=WAIT_MS)
+    ask.click()
+    status = wrong.locator("[data-idea-status]")
+    page.wait_for_function("([node, text]) => node.textContent.trim() === text",
+                           arg=[status.element_handle(), expected], timeout=WAIT_MS)
+    assert len(asked) == 2
+    assert not wrong.locator("[data-idea-text]").is_visible()
+
+
+def _idea_after_pending(page, asked, pending_answers):
+    """The idea route answers `pending` for the first `pending_answers` asks, then the text."""
+    def handle(route):
+        asked.append(route.request.url)
+        if len(asked) <= pending_answers:
+            body = {"status": "pending", "text": None}
+        else:
+            body = {"status": "ok", "text": IDEA_TEXT}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    page.route(IDEA_ROUTE, handle)
+
+
+def test_idea_polls_send_the_poll_flag(page, site):
+    """Plan 093 AC-16 (QA round 4): the first ask of the idea route is a plain ask, which may queue an AI pass;
+    every ask the page repeats while the idea is `pending` says it is a poll (`poll=1`), which queues none."""
+    from email.parser import BytesParser
+    from email.policy import HTTP
+
+    drill_id, fen, best = _drills(site)[0]
+    bodies = []
+
+    def fields(request):
+        """The fields of the page's multipart form body, `{name: value}`."""
+        head = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
+        message = BytesParser(policy=HTTP).parsebytes(head + (request.post_data_buffer or b""))
+        return {part.get_param("name", header="content-disposition"): part.get_content().strip()
+                for part in message.iter_parts()}
+
+    def handle(route):
+        bodies.append(fields(route.request))
+        body = {"status": "pending", "text": None} if len(bodies) <= 2 else {"status": "ok", "text": IDEA_TEXT}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    page.route(IDEA_ROUTE, handle)
+    _add_to_answer(page, {"game_explanation": None, "continuation": _line(fen, best)})
+    _open(page, site, drill_id)
+    _type_answer(page, chess.Board(fen).san(chess.Move.from_uci(best)))
+
+    right = page.locator('[data-state-part="right"]')
+    right.locator("[data-idea-text]").wait_for(state="visible", timeout=WAIT_MS)
+    assert len(bodies) == 3
+    assert "poll" not in bodies[0]
+    assert [body.get("poll") for body in bodies[1:]] == ["1", "1"]
+
+
+def test_pending_idea_appears_without_leaving_the_drill(page, site):
+    """Plan 093 AC-15: after the "being prepared" note the idea appears on the same drill once the background
+    pass has written it, with no click and no new page; then the page stops asking."""
+    drill_id, fen, best = _drills(site)[0]
+    asked = []
+    _idea_after_pending(page, asked, pending_answers=1)
+    _add_to_answer(page, {"game_explanation": None, "continuation": _line(fen, best)})
+    _open(page, site, drill_id)
+    url = page.url
+    _type_answer(page, chess.Board(fen).san(chess.Move.from_uci(best)))
+
+    right = page.locator('[data-state-part="right"]')
+    right.wait_for(state="visible", timeout=WAIT_MS)
+    status = right.locator("[data-idea-status]")
+    page.wait_for_function("([node, text]) => node.textContent.trim() === text",
+                           arg=[status.element_handle(), _pending_text(page)], timeout=WAIT_MS)
+
+    text = right.locator("[data-idea-text]")
+    text.wait_for(state="visible", timeout=WAIT_MS)
+    assert text.inner_text().strip() == IDEA_TEXT
+    assert status.inner_text().strip() == ""
+    assert page.url == url
+    assert page.locator(f'[data-train-state][data-drill="{drill_id}"]').count() == 1
+    assert len(asked) == 2
+    # The text is there: no more asks after a few polling intervals (`ui.poll_seconds`, 2 s by default).
+    page.wait_for_timeout(5000)
+    assert len(asked) == 2

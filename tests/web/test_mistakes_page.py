@@ -998,6 +998,24 @@ def test_add_to_training_route(seeded, tmp_path, fixtures_dir, monkeypatch):
     assert _drill_rows(seeded) == sorted([(*ok, "manual"), (*unknown, "manual")])
 
 
+def test_add_to_training_queues_ai_pass(seeded, tmp_path, fixtures_dir):
+    """Plan 093 AC-06: a drill added by Add to training gets its idea from the next AI pass, queued at once
+    (with a key); an item that adds nothing queues none."""
+    items, _wrapper = _training_setup(seeded, tmp_path, fixtures_dir)
+    _settings(ai__api_key="sk-test")
+    _sql(seeded, "DELETE FROM jobs WHERE kind = 'explain'", commit=True)
+    client = _client(seeded)
+
+    skipped = _post_train(client, items["nothing"], _token_for(client, items["nothing"]))
+    assert skipped.status_code in (200, 303), skipped.status_code
+    assert _sql(seeded, "SELECT state FROM jobs WHERE kind = 'explain'") == []
+
+    added = _post_train(client, items["ok"], _token_for(client, items["ok"]))
+    assert added.status_code == 303, added.status_code
+    assert _drill_rows(seeded) == [(*items["ok"], "manual")]
+    assert [row[0] for row in _sql(seeded, "SELECT state FROM jobs WHERE kind = 'explain'")] == ["queued"]
+
+
 def test_add_to_training_button(seeded, tmp_path, fixtures_dir, monkeypatch):
     """Plan 043 M6 K3: the panel's Add to training button, enabled or disabled with its reason."""
     from datetime import date
