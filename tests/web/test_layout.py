@@ -1,5 +1,7 @@
 import re
+import sys
 from html.parser import HTMLParser
+from pathlib import Path
 from unittest import mock
 
 from fastapi.testclient import TestClient
@@ -7,6 +9,9 @@ from fastapi.testclient import TestClient
 from chess_coach import db
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import add_profile  # noqa: E402
 
 # API assumptions kept in one place (plan 007 M2 fixes only `create_app(data_dir)`):
 # - the app answers the host `127.0.0.1:<ui.port>`, default port 8765;
@@ -30,34 +35,6 @@ def _client(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     app = create_app(data_dir)
     return app, TestClient(app, base_url=BASE_URL)
-
-
-def _add_profile(source, username):
-    """Insert one profile row, filling every other required column."""
-    conn = db.connect()
-    try:
-        columns = {"source": source, "username": username}
-        for _cid, name, col_type, notnull, default, pk in conn.execute(
-            "PRAGMA table_info(profiles)"
-        ).fetchall():
-            if name in columns or pk or not notnull or default is not None:
-                continue
-            kind = (col_type or "").upper()
-            if "INT" in kind:
-                columns[name] = 0
-            elif "REAL" in kind or "FLOA" in kind or "DOUB" in kind:
-                columns[name] = 0.0
-            else:
-                columns[name] = "x"
-        names = ", ".join(columns)
-        marks = ", ".join("?" for _ in columns)
-        cursor = conn.execute(
-            f"INSERT INTO profiles ({names}) VALUES ({marks})", list(columns.values())
-        )
-        conn.commit()
-        return cursor.lastrowid
-    finally:
-        conn.close()
 
 
 class _Page(HTMLParser):
@@ -178,7 +155,7 @@ def _theme(html):
 
 
 def test_layout_and_theme(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     _app, client = _client(data_dir)
 
     response = client.get("/")
@@ -200,7 +177,7 @@ def test_layout_and_theme(data_dir):
 
 
 def test_quit_stops_server(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     app, client = _client(data_dir)
     hook = mock.Mock()
     setattr(app.state, SHUTDOWN_ATTR, hook)
@@ -214,8 +191,8 @@ def test_quit_stops_server(data_dir):
 
 
 def test_switch_profile(data_dir):
-    _add_profile("chesscom", "alice")
-    _add_profile("lichess", "bob")
+    add_profile("chesscom", "alice")
+    add_profile("lichess", "bob")
     _app, client = _client(data_dir)
     page = client.get("/")
     assert page.status_code == 200
@@ -234,7 +211,7 @@ def test_switch_profile(data_dir):
 
 
 def test_all_nav_pages_render(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     _app, client = _client(data_dir)
     navs = _parse(client.get("/").text).navs
     hrefs = max(navs, key=lambda hrefs: len(set(hrefs)), default=[])
@@ -248,7 +225,7 @@ def test_all_nav_pages_render(data_dir):
 
 def test_quit_page_names_launcher(data_dir):
     """Plan 050 AC-15: the stopped page names `coach-app`, not `coach serve`, in both languages."""
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     texts = {}
     for language in ("en", "pl"):
         settings = Settings.load()
@@ -337,7 +314,7 @@ def _budget(action, amount):
 def test_budget_bar_on_every_page(data_dir):
     """AC-02: over the budget with Info or Stop, every page shows the bar with both amounts and a link to
     the AI section, and no close button; Info and Stop say different things."""
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     _spend(5.25)
     texts = {}
     for action in ("info", "stop"):
@@ -358,7 +335,7 @@ def test_budget_bar_on_every_page(data_dir):
 
 def test_no_budget_bar_with_nothing_or_under_budget(data_dir):
     """AC-02: with Nothing, or under the budget, no page shows the bar."""
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     _spend(2.0)
     for action, amount in (("nothing", 1.0), ("stop", 5.0), ("info", 5.0)):
         _budget(action, amount)
@@ -372,7 +349,7 @@ def test_no_budget_bar_with_nothing_or_under_budget(data_dir):
 
 def test_budget_bar_gone_after_change_without_restart(data_dir):
     """AC-04: raising the amount, or choosing Nothing, takes the bar away on the next page, same app."""
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     _spend(5.25)
     _budget("stop", 5.0)
     _app, client = _client(data_dir)

@@ -1,6 +1,8 @@
 """Plan 007 M5 K4: adding an account later, in the Accounts section of the settings page."""
 
+import sys
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
@@ -10,6 +12,9 @@ from chess_coach import db
 from chess_coach.settings import Settings
 from chess_coach.sources import http
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import add_profile  # noqa: E402
 
 # API assumptions kept in one place (plan 007 M5 fixes an Accounts section on the
 # settings page with add, remove and switch, and that nicks go through the
@@ -42,31 +47,6 @@ REDIRECTS = (301, 302, 303, 307, 308)
 def _client(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     return TestClient(create_app(data_dir), base_url=BASE_URL)
-
-
-def _add_profile(source, username):
-    """Insert one profile row, filling every other required column."""
-    conn = db.connect()
-    try:
-        columns = {"source": source, "username": username}
-        for _cid, name, col_type, notnull, default, pk in conn.execute(
-            "PRAGMA table_info(profiles)"
-        ).fetchall():
-            if name in columns or pk or not notnull or default is not None:
-                continue
-            kind = (col_type or "").upper()
-            if "INT" in kind:
-                columns[name] = 0
-            elif "REAL" in kind or "FLOA" in kind or "DOUB" in kind:
-                columns[name] = 0.0
-            else:
-                columns[name] = "x"
-        names = ", ".join(columns)
-        marks = ", ".join("?" for _ in columns)
-        conn.execute(f"INSERT INTO profiles ({names}) VALUES ({marks})", list(columns.values()))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def _lichess_handler(request):
@@ -314,7 +294,7 @@ def _switcher_options(html):
 
 def test_add_account_later(data_dir, monkeypatch):
     requested = _mock_http(monkeypatch, _lichess_handler)
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     settings = Settings.load()
     settings.set("app.first_run_done", True)
     settings.save()

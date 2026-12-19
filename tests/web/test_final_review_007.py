@@ -18,8 +18,9 @@ from chess_coach.sources import http
 from chess_coach.web import accounts
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import add_profile  # noqa: E402
 from test_jobs_page import (  # noqa: E402
-    _add_profile,
     _client,
     _form_text,
     _insert_job,
@@ -167,7 +168,7 @@ def test_busy_source_is_its_own_account_error(data_dir, monkeypatch):
 
 def test_removal_refused_while_a_job_runs(data_dir):
     _settings(app__auto_sync_on_start=False)
-    profile_id = _add_profile("lichess", "bob")
+    profile_id = add_profile("lichess", "bob")
     _insert_job("sync", {"profile_id": profile_id}, "running")
     queued = _insert_job("analyze", {"profile_id": profile_id}, "queued")
     removed = []
@@ -178,7 +179,7 @@ def test_removal_refused_while_a_job_runs(data_dir):
 
 def test_failed_removal_cancels_nothing(data_dir):
     _settings(app__auto_sync_on_start=False)
-    profile_id = _add_profile("lichess", "bob")
+    profile_id = add_profile("lichess", "bob")
     queued = _insert_job("sync", {"profile_id": profile_id}, "queued")
 
     def refuse():
@@ -191,7 +192,7 @@ def test_failed_removal_cancels_nothing(data_dir):
 
 def test_removal_cancels_the_queue_with_the_account(data_dir):
     _settings(app__auto_sync_on_start=False)
-    profile_id = _add_profile("lichess", "bob")
+    profile_id = add_profile("lichess", "bob")
     queued = _insert_job("sync", {"profile_id": profile_id}, "queued")
     conn = db.connect()
     try:
@@ -277,7 +278,7 @@ def test_reinstall_engine_label(data_dir, tmp_path, monkeypatch):
 def test_running_job_says_what_it_does(data_dir, monkeypatch, language):
     _no_network(monkeypatch)
     _settings(app__auto_sync_on_start=False, ui__language=language)
-    profile_id = _add_profile("lichess", "bob")
+    profile_id = add_profile("lichess", "bob")
     _insert_job("sync", {"profile_id": profile_id}, "running", done=1, total=3)
     page = _client(data_dir).get("/jobs")
     assert _t()("jobs.running.sync") in page.text
@@ -357,7 +358,7 @@ def test_failure_cause(error, cause):
 def test_failed_job_advice_follows_its_cause(data_dir, monkeypatch, cause, wrong):
     _no_network(monkeypatch)
     _settings(app__auto_sync_on_start=False, ui__language="en")
-    profile_id = _add_profile("chesscom", "alice")
+    profile_id = add_profile("chesscom", "alice")
     _failed_job("it failed", kind="sync", params={"profile_id": profile_id}, cause=cause)
     text = _visible_text(_client(data_dir).get("/jobs").text)
     assert ADVICE[cause or "other"] in text
@@ -367,7 +368,7 @@ def test_failed_job_advice_follows_its_cause(data_dir, monkeypatch, cause, wrong
 def test_worker_records_the_cause_of_a_failure(data_dir, monkeypatch):
     _no_network(monkeypatch)
     _settings(app__auto_sync_on_start=False, import__contact="")
-    profile_id = _add_profile("chesscom", "alice")
+    profile_id = add_profile("chesscom", "alice")
     job_id = _insert_job("sync", {"profile_id": profile_id}, "queued")
     try:
         jobs.run_job(job_id)

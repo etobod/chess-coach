@@ -202,7 +202,7 @@
   "games.next": "Następna strona",
   "games.no_match": "Żadna partia nie pasuje do tych filtrów",
   "games.no_match_hint": "Zmień filtr powyżej albo wyczyść wszystkie, by zobaczyć każdą partię.",
-  "games.none.text": "Użyj „Synchronizuj teraz”, by pobrać swoje publiczne partie. Pojawiają się tu na bieżąco.",
+  "games.none.text": "Użyj „Aktualizuj”, by pobrać swoje publiczne partie. Pojawiają się tu na bieżąco.",
   "games.none.title": "Nie ma jeszcze partii",
   "games.opening.all": "Wszystkie debiuty",
   "games.opp_black": "(gra czarnymi)",

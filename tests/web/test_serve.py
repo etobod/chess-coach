@@ -498,3 +498,31 @@ def test_no_update_check_when_not_due(data_dir, monkeypatch):
         running.shutdown()
         thread.join(20)
     assert calls == []
+
+
+def test_seeded_ui_folder_makes_no_update_check(data_dir, monkeypatch):
+    """Plan 099 AC-13: `coach serve` on a folder seeded by `tools/seed_ui_data.py` (the browser layer's folder)
+    never calls the update check: the seeded settings have `app.check_updates` off and no `update.json` appears."""
+    import json
+    import sys
+    from pathlib import Path
+
+    from chess_coach import updates
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from support import seed_ui_folder
+
+    seed_ui_folder(data_dir)
+    assert json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))["app.check_updates"] is False
+    calls = []
+    monkeypatch.setattr(updates, "check", lambda *args, **kwargs: calls.append(args))
+
+    port = _free_pair()
+    running, thread = _run_serve(monkeypatch, port)
+    try:
+        assert _accepts(running.port)
+    finally:
+        running.shutdown()
+        thread.join(20)
+    assert calls == []
+    assert not (data_dir / "update.json").exists()

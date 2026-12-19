@@ -2,7 +2,6 @@
 
 import re
 import sqlite3
-import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -12,6 +11,9 @@ from fastapi.testclient import TestClient
 
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import seed_ui_folder  # noqa: E402
 
 # API assumptions kept in one place (plan 042 M1 fixes the script `/static/js/board_look_logic.js`
 # and that each page loads it before its board module; not the rest of the markup):
@@ -25,7 +27,6 @@ from chess_coach.web.app import create_app
 # The app is created without entering the client as a context manager, so no startup sync runs.
 
 BASE_URL = "http://127.0.0.1:8765"
-SEED_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "seed_ui_data.py"
 LOOK_LOGIC = "/static/js/board_look_logic.js"
 GAME_MODULE = "/static/js/game_view.js"
 STILL_MODULE = "/static/js/still_board.js"
@@ -33,14 +34,10 @@ STILL_MODULE = "/static/js/still_board.js"
 
 def _seed(data_dir):
     """Seed the data folder with the UI fixture games, make its profile current; returns a game id."""
-    data_dir.mkdir(parents=True, exist_ok=True)
-    run = subprocess.run([sys.executable, "-B", str(SEED_SCRIPT), str(data_dir)],
-                         capture_output=True, text=True, timeout=300)
-    assert run.returncode == 0, run.stderr
+    source, username = seed_ui_folder(data_dir)
 
     conn = sqlite3.connect(data_dir / "coach.sqlite3")
     try:
-        source, username = conn.execute("SELECT source, username FROM profiles").fetchone()
         game_id = conn.execute("SELECT MIN(id) FROM games").fetchone()[0]
     finally:
         conn.close()

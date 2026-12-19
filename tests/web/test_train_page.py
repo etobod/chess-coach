@@ -13,6 +13,7 @@ from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import seed_ui_folder  # noqa: E402
 from test_evaluate import _install_fake_engine  # noqa: E402
 
 # API assumptions kept in one place (plan 043 M4 fixes the route, its fields and its JSON names):
@@ -179,13 +180,11 @@ def test_answer_route(data_dir, tmp_path, fixtures_dir):
 
 import re  # noqa: E402
 import sqlite3  # noqa: E402
-import subprocess  # noqa: E402
 from datetime import timedelta  # noqa: E402
 from urllib.parse import urlsplit  # noqa: E402
 
 from chess_coach import winpct  # noqa: E402
 
-SEED_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "seed_ui_data.py"
 VOID_TAGS = {"input", "meta", "br", "img", "hr", "link", "source", "area", "base", "col", "wbr"}
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
@@ -305,15 +304,7 @@ def _page(client, url):
 
 
 def _seed_ui(data_dir):
-    data_dir.mkdir(parents=True, exist_ok=True)
-    run = subprocess.run([sys.executable, "-B", str(SEED_SCRIPT), str(data_dir)],
-                         capture_output=True, text=True, timeout=300)
-    assert run.returncode == 0, run.stderr
-    conn = sqlite3.connect(data_dir / "coach.sqlite3")
-    try:
-        source, username = conn.execute("SELECT source, username FROM profiles").fetchone()
-    finally:
-        conn.close()
+    source, username = seed_ui_folder(data_dir)
     settings = Settings.load()
     settings.set("profiles.current", f"{source}:{username}")
     settings.set("app.first_run_done", True)

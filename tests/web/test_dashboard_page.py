@@ -3,7 +3,6 @@
 import json
 import re
 import sqlite3
-import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
@@ -17,6 +16,9 @@ import chess_coach
 from chess_coach import db
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import seed_ui_folder  # noqa: E402
 
 # API assumptions kept in one place (plan 036 M5 fixes the route `/`, the query
 # parameter `time_class`, the settings `dashboard.*`, the catalogue keys
@@ -69,7 +71,6 @@ from chess_coach.web.app import create_app
 
 BASE_URL = "http://127.0.0.1:8765"
 URL = "/"
-SEED_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "seed_ui_data.py"
 LOCALES = Path(chess_coach.__file__).parent / "locales"
 VOID_TAGS = {"input", "meta", "br", "img", "hr", "link", "source", "area", "base", "col", "wbr"}
 GAME_LINK = re.compile(r"^/games/(\d+)$")
@@ -111,16 +112,7 @@ def _matches(text, value):
 
 def _seed(data_dir):
     """Seed the data folder with the UI fixture games and make its profile current."""
-    data_dir.mkdir(parents=True, exist_ok=True)
-    run = subprocess.run([sys.executable, "-B", str(SEED_SCRIPT), str(data_dir)],
-                         capture_output=True, text=True, timeout=300)
-    assert run.returncode == 0, run.stderr
-
-    conn = sqlite3.connect(data_dir / "coach.sqlite3")
-    try:
-        source, username = conn.execute("SELECT source, username FROM profiles").fetchone()
-    finally:
-        conn.close()
+    source, username = seed_ui_folder(data_dir)
 
     settings = Settings.load()
     settings.set("profiles.current", f"{source}:{username}")

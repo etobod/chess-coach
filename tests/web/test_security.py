@@ -1,10 +1,15 @@
+import sys
 from html.parser import HTMLParser
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from chess_coach import db
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import add_profile  # noqa: E402
 
 # API assumptions kept in one place (plan 007 M2 fixes only `create_app(data_dir)`):
 # - the app answers the host `127.0.0.1:<ui.port>`, default port 8765;
@@ -22,34 +27,6 @@ BASE_URL = "http://127.0.0.1:8765"
 def _client(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     return TestClient(create_app(data_dir), base_url=BASE_URL)
-
-
-def _add_profile(source, username):
-    """Insert one profile row, filling every other required column."""
-    conn = db.connect()
-    try:
-        columns = {"source": source, "username": username}
-        for _cid, name, col_type, notnull, default, pk in conn.execute(
-            "PRAGMA table_info(profiles)"
-        ).fetchall():
-            if name in columns or pk or not notnull or default is not None:
-                continue
-            kind = (col_type or "").upper()
-            if "INT" in kind:
-                columns[name] = 0
-            elif "REAL" in kind or "FLOA" in kind or "DOUB" in kind:
-                columns[name] = 0.0
-            else:
-                columns[name] = "x"
-        names = ", ".join(columns)
-        marks = ", ".join("?" for _ in columns)
-        cursor = conn.execute(
-            f"INSERT INTO profiles ({names}) VALUES ({marks})", list(columns.values())
-        )
-        conn.commit()
-        return cursor.lastrowid
-    finally:
-        conn.close()
 
 
 class _Tags(HTMLParser):
@@ -93,7 +70,7 @@ def _switcher_action(html):
 
 
 def test_foreign_host_refused(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     client = _client(data_dir)
 
     # The same request on the local host is served, so the refusal is the host's.
@@ -105,8 +82,8 @@ def test_foreign_host_refused(data_dir):
 
 
 def test_csrf_required(data_dir):
-    _add_profile("chesscom", "alice")
-    _add_profile("lichess", "bob")
+    add_profile("chesscom", "alice")
+    add_profile("lichess", "bob")
     client = _client(data_dir)
     page = client.get("/")
     assert page.status_code == 200

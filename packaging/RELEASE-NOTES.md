@@ -1,4 +1,13 @@
-## What's new in 0.1.2
+## What's new in 0.1.3
+
+- **Calm lists**: while an update runs, the Games list no longer blinks — only a game whose analysis finished changes, and new games come in at the top. The spinner in the job line keeps turning.
+- **Update** on the Jobs page too: the same one button that fetches your new games and analyses them.
+- **Explanations are kept** when you change the AI model or the language; only the missing ones are written.
+- **Training ideas are ready** before you play a drill, so "Why this move?" answers at once.
+- Small uppercase headings on the tables and sections, as in the design.
+- Fixed: "Last 30/90 days" covers exactly 30/90 days; plan-review counts follow the note's text; the empty Games list names **Update**.
+
+Also in this version, from 0.1.2 (never published on its own):
 
 - **Update** on the Games page: one click fetches your new games and analyses them while you stay on the list; new games appear at the top and turn **Analysed** one by one.
 - **AI budget**: choose in **Settings › AI** what happens when the monthly budget is reached — nothing, a bar at the top, or pausing the explanations. No more limit of 20 explanations per run.

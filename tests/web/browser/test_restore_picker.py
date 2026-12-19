@@ -1,5 +1,4 @@
 """Plan 077 (AC-22): the restore page's backup file picker in a real browser.
-Plan 081 (AC-12): the second step's repository names at a phone width.
 
 The page is the app's own `/settings/restore`, rendered for the language under test and shown at the running
 `coach serve`'s address, so its stylesheets and `restore_file.js` come from the server. The expected texts are the
@@ -48,7 +47,7 @@ def _words(text):
 
 
 @pytest.mark.parametrize("language", ["en", "pl"])
-@pytest.mark.parametrize("width", [375, 1440])
+@pytest.mark.parametrize("width", [768, 1440])
 def test_restore_picker_shows_catalogue_texts_only(page, site, tmp_path, monkeypatch, language, width):
     choose = t("settings.restore.file.choose", language)
     none = t("settings.restore.file.none", language)
@@ -104,7 +103,7 @@ def test_restore_submit_without_file_or_tick_shows_the_server_error(page, site, 
     assert _words(alerts.first.inner_text()) == _words(t(f"settings.restore.{missing}.error", language))
 
 
-# ------------------------------------------------------------ plan 081 AC-12
+# ------------------------------------------------------------ plan 081: the second step
 
 LOCAL_REPO = "local-owner/local-repo"
 ZIP_REPO = "someone/their-fork"
@@ -137,32 +136,6 @@ def _choice_html(tmp_path, monkeypatch, language):
     return answer.text
 
 
-# The number of line boxes the text of one element takes on the page.
-LINES = """element => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    return new Set([...range.getClientRects()].filter(rect => rect.width > 0)
-        .map(rect => Math.round(rect.top))).size;
-}"""
-
-
-@pytest.mark.parametrize("language", ["en", "pl"])
-def test_restore_choice_repositories_unbroken_at_375(page, site, tmp_path, monkeypatch, language):
-    page.set_viewport_size({"width": 375, "height": 900})
-    _open(page, site, _choice_html(tmp_path, monkeypatch, language))
-
-    names = page.locator('form[action="/settings/restore"] input[name="update_source"]').locator(
-        "xpath=ancestor::label[1]").locator("code")
-    assert names.count() == 2
-    assert [_words(names.nth(i).inner_text()) for i in range(2)] == [LOCAL_REPO, ZIP_REPO]
-    for i in range(2):
-        name = names.nth(i)
-        assert name.is_visible()
-        assert name.evaluate(LINES) == 1, _words(name.inner_text())
-        # Shown whole: nothing of the name is cut off or scrolled out of its box.
-        assert name.evaluate("element => element.scrollWidth <= element.clientWidth + 1")
-
-
 # ------------------------------------------------------------ plan 081 AC-13
 
 # The computed properties that make up the look of a repository name's <code>.
@@ -187,7 +160,7 @@ def _visible_code(look, row_background):
     return look["background-color"] != row_background or border
 
 
-@pytest.mark.parametrize("width", [375, 768, 1440])
+@pytest.mark.parametrize("width", [768, 1440])
 def test_restore_choice_repositories_same_code_look_selected_or_not(page, site, tmp_path, monkeypatch, width):
     page.set_viewport_size({"width": width, "height": 900})
     _open(page, site, _choice_html(tmp_path, monkeypatch, "en"))

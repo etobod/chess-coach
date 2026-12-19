@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "games_results.html" import count_text with context %}
+{% from "_games_macros.html" import count_text with context %}
 {% block title %}{{ t('games.title') }} · {{ t('app.name') }}{% endblock %}
 {% block content %}
 {% set f = listing.filters %}

@@ -3,20 +3,36 @@
 All notable changes to Chess Coach. Versions follow [semantic versioning](https://semver.org/).
 The Windows installer of every version is on the [releases page](https://github.com/etobod/chess-coach/releases).
 
-## Unreleased
+## 0.1.3 — 2026-12-19
 
-### Changed
+### New
 
 - **One Update on the Jobs page**: the Sync and Analyse buttons are replaced by the same **Update** as on the
   Games page, which downloads the account's new games and analyses them.
-- **Explanations are kept**: changing the AI model or the language keeps every explanation already written;
-  only the ones still missing are written, in the new setting.
 - **Training ideas are ready**: the idea of the right move is written in the background, before you play the
   drill, so "Why this move?" shows it at once instead of waiting.
+
+### Changed
+
+- **Explanations are kept**: changing the AI model or the language keeps every explanation already written;
+  only the ones still missing are written, in the new setting.
 - **The AI job picks up new work itself**: games analysed or drills added while explanations are being written
   join the same job, with no new start needed.
+- **Small uppercase headings**: table heads and section headings on Games, the game page, Openings, the
+  Dashboard and the Weekly report are small, uppercase and muted again, as in the approved design.
+
+### Fixed
+
+- The Games list no longer blinks while an update runs: only a game whose analysis finished changes its row,
+  and new games come in at the top.
+- The spinner in the job line no longer restarts on every refresh; its step text and bar follow the job.
+- The empty Games list now names the **Update** button.
+- The counts of plan reviews follow the note's text: a note changed and changed back keeps its review.
+- "Last 30 days" and "Last 90 days" on Games cover exactly 30 and 90 days, as on the Dashboard.
 
 ## 0.1.2 — 2026-12-14
+
+Not published; its changes ship in 0.1.3.
 
 ### New
 

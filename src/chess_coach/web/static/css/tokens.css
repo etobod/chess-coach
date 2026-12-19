@@ -189,6 +189,7 @@
   --cc-welcome-lead: 440px;     /* welcome paragraph */
   --cc-fs-welcome: clamp(26px, 8vw, 34px); /* welcome title: fits 375 px on one or two lines */
   --cc-tracking-tight: -0.01em;
+  --cc-tracking-caps: 0.05em;   /* the mockup's micro-headers: table heads and section titles, small uppercase */
   --cc-radius-logo: 16px;
   --cc-rank-h: 8px;             /* the board-rank band on top of the welcome card */
   --cc-rank-cell: 12.5%;        /* one square of an eight-square rank */

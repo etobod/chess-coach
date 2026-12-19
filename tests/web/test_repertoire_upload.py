@@ -2,6 +2,7 @@
 
 import os
 import re
+import sys
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -11,6 +12,9 @@ from fastapi.testclient import TestClient
 from chess_coach import db
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import add_profile  # noqa: E402
 
 # API assumptions kept in one place (plan 022 M3 fixes the routes, the forms and
 # the storage; the rest follows tests/web/test_settings_page.py):
@@ -61,31 +65,6 @@ def _client(data_dir):
 
 def _stored(data_dir, color="white"):
     return data_dir / "repertoire" / f"{color}.pgn"
-
-
-def _add_profile(source, username):
-    """Insert one profile row, filling every other required column."""
-    conn = db.connect()
-    try:
-        columns = {"source": source, "username": username}
-        for _cid, name, col_type, notnull, default, pk in conn.execute(
-            "PRAGMA table_info(profiles)"
-        ).fetchall():
-            if name in columns or pk or not notnull or default is not None:
-                continue
-            kind = (col_type or "").upper()
-            if "INT" in kind:
-                columns[name] = 0
-            elif "REAL" in kind or "FLOA" in kind or "DOUB" in kind:
-                columns[name] = 0.0
-            else:
-                columns[name] = "x"
-        names = ", ".join(columns)
-        marks = ", ".join("?" for _ in columns)
-        conn.execute(f"INSERT INTO profiles ({names}) VALUES ({marks})", list(columns.values()))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def _lenses_job_count():
@@ -312,7 +291,7 @@ def _settings_page(client):
 
 
 def test_upload(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     client = _client(data_dir)
     html = _settings_page(client)
     assert not _stored(data_dir).exists()
@@ -330,7 +309,7 @@ def test_upload(data_dir):
 
 
 def test_upload_errors(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     settings = Settings.load()
     settings.set("repertoire.max_file_kb", 1)
     settings.save()
@@ -362,7 +341,7 @@ def test_upload_errors(data_dir):
 
 
 def test_remove_and_csrf(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     client = _client(data_dir)
     stored = _stored(data_dir)
     html = _settings_page(client)
@@ -404,7 +383,7 @@ def test_remove_and_csrf(data_dir):
 
 
 def test_form_structure(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     client = _client(data_dir)
     html = _settings_page(client)
     elements = _tree(html)

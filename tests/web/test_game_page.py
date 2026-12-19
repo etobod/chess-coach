@@ -3,7 +3,6 @@
 import json
 import re
 import sqlite3
-import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -13,6 +12,9 @@ from fastapi.testclient import TestClient
 
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import seed_ui_folder  # noqa: E402
 
 # API assumptions kept in one place (the milestone fixes the route
 # `/games/<id>`, the `back` parameter, `ui.board_theme`, `ui.coordinates` and
@@ -37,7 +39,6 @@ from chess_coach.web.app import create_app
 # startup sync runs.
 
 BASE_URL = "http://127.0.0.1:8765"
-SEED_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "seed_ui_data.py"
 VOID_TAGS = {"input", "meta", "br", "img", "hr", "link", "source", "area", "base", "col", "wbr"}
 
 
@@ -46,14 +47,10 @@ VOID_TAGS = {"input", "meta", "br", "img", "hr", "link", "source", "area", "base
 
 def _seed(data_dir):
     """Seed the data folder with the UI fixture games; returns the seeded data."""
-    data_dir.mkdir(parents=True, exist_ok=True)
-    run = subprocess.run([sys.executable, "-B", str(SEED_SCRIPT), str(data_dir)],
-                         capture_output=True, text=True, timeout=300)
-    assert run.returncode == 0, run.stderr
+    source, username = seed_ui_folder(data_dir)
 
     conn = sqlite3.connect(data_dir / "coach.sqlite3")
     try:
-        source, username = conn.execute("SELECT source, username FROM profiles").fetchone()
         blunder_game = conn.execute(
             "SELECT game_id FROM moves WHERE quality = 'blunder' ORDER BY game_id LIMIT 1"
         ).fetchone()

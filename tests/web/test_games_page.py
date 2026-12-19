@@ -306,6 +306,8 @@ def test_back_restores_chosen_filters(data_dir):
 # - the results root is the element with id `games-results`; its own refresh address is its `hx-get`, fired by
 #   `games-update from:body`; the poll is a hidden child `[data-games-poll]` whose `hx-trigger` is
 #   `every <n>s`, present only while the list polls (round 2 of the QA step split the poll from the root);
+#   since plan 099 it is `id="games-poll"`, its `hx-vals` send `poll`, `seen`, `seen_count` and `seen_pages`, and
+#   its answer is `204`, the out-of-band changes of `_games_poll.html`, or the whole results;
 # - htmx `hx-sync` is inherited: an element's sync is its own `hx-sync` or the nearest ancestor's;
 # - "an engine" is `engine_setup.find_engine(settings)` returning a path (replaced in the tests);
 # - jobs are rows of the `jobs` table (as in tests/web/test_jobs_page.py).
@@ -897,3 +899,248 @@ def test_empty_account_refresh_brings_whole_block(data_dir, engine):
     assert 'class="games__filters"' in whole
     assert len(_game_links(whole)) == 1
     assert "full" not in parse_qs(urlsplit(_results_root(whole)["hx-get"]).query)
+
+
+# ---------------------------------------------------------- plan 099: the poll changes only what changed
+#
+# API assumptions kept in one place (plan 099 M6 fixes them): the poll element `[data-games-poll]` carries the
+# page's state in `hx-vals` (JSON: `poll`, `seen`, `seen_count`, `seen_pages`), sent with its `hx-get` address
+# as query values; rows are `<tr id="game-row-<id>">` in the page's `<tbody id="games-tbody">`.
+
+ROW_ID = re.compile(r"^game-row-(\d+)$")
+
+
+def _poll_request(client, html):
+    """The request the page's poll element sends: its address with its `hx-vals`, as an htmx request."""
+    polls = [el["attrs"] for el in _tree(html) if "data-games-poll" in el["attrs"]]
+    assert len(polls) == 1, polls
+    url = polls[0]["hx-get"]
+    params = [(key, value) for key, values in parse_qs(urlsplit(url).query).items() for value in values]
+    params += list(json.loads(polls[0]["hx-vals"]).items())
+    return client.get(urlsplit(url).path, params=params, headers={"HX-Request": "true"})
+
+
+def _rows(html):
+    """[(game id, attrs, index)] of every `<tr id="game-row-<id>">`."""
+    found = []
+    for index, el in enumerate(_tree(html)):
+        match = ROW_ID.match(el["attrs"].get("id", ""))
+        if el["tag"] == "tr" and match:
+            found.append((int(match.group(1)), el["attrs"], index))
+    return found
+
+
+def _by_id(elements, element_id):
+    return [el for el in elements if el["attrs"].get("id") == element_id]
+
+
+def _analyse(game_id):
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE games SET analyzed_at = '2026-12-10T11:00:00Z', analysis_engine_key = 'k'"
+                     " WHERE id = ?", (game_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_poll_answers_nothing_when_nothing_changed(data_dir, engine):
+    """Plan 099 AC-05: while the job runs and nothing on the page changed, the poll answers 204 with no body."""
+    _profile_with_games(THREE_GAMES)
+    _insert_job("sync", {"profile_id": _profile_id()}, "running")
+    client = _client(data_dir)
+    page = client.get("/games").text
+    tbodies = [el for el in _tree(page) if el["tag"] == "tbody"]
+    assert [el["attrs"].get("id") for el in tbodies] == ["games-tbody"]
+
+    for _tick in range(3):
+        answer = _poll_request(client, page)
+        assert answer.status_code == 204, answer.status_code
+        assert answer.content == b""
+
+
+def test_poll_sends_only_the_analysed_row(data_dir, engine):
+    """Plan 099 AC-05: with one game newly analysed the poll answers 200, `HX-Reswap: none`, exactly one
+    out-of-band row (that game's), the out-of-band `#games-count` and the refreshed poll element."""
+    ids = _profile_with_games(THREE_GAMES)
+    _insert_job("analyze", {"profile_id": _profile_id()}, "running")
+    client = _client(data_dir)
+    page = client.get("/games").text
+    _analyse(ids["mid"])
+
+    answer = _poll_request(client, page)
+
+    assert answer.status_code == 200, answer.status_code
+    assert answer.headers.get("HX-Reswap") == "none"
+    rows = _rows(answer.text)
+    assert [(game_id, attrs.get("hx-swap-oob")) for game_id, attrs, _ in rows] == [(ids["mid"], "true")]
+    assert _status_of(answer.text, ids["mid"]) == i18n.translator("en")("games.status.analysed")
+    elements = _tree(answer.text)
+    counts = _by_id(elements, "games-count")
+    assert len(counts) == 1 and counts[0]["attrs"].get("hx-swap-oob"), counts
+    assert _count_line_shown(answer.text, 3, 3, 2), _visible_text(answer.text)
+    polls = _by_id(elements, "games-poll")
+    assert len(polls) == 1, polls
+    poll = polls[0]["attrs"]
+    assert poll.get("hx-swap-oob") == "true" and POLL.search(poll.get("hx-trigger", ""))
+    assert "games-results" not in [el["attrs"].get("id") for el in elements]
+
+    # The refreshed poll carries the new state: the next tick with nothing new answers 204.
+    later = client.get("/games", params=[*json.loads(poll["hx-vals"]).items()], headers={"HX-Request": "true"})
+    assert later.status_code == 204, later.status_code
+
+
+def test_poll_inserts_a_synced_game_at_the_top(data_dir, engine):
+    """Plan 099 AC-05: a game a sync adds at the top comes as one whole `<tr id="game-row-<id>">` inside
+    `<template><tbody hx-swap-oob="afterbegin:#games-tbody">`, and the row pushed off the page is deleted; the
+    other rows are not in the answer."""
+    ids = _profile_with_games(THREE_GAMES)
+    _settings(profiles__current="lichess:alice", games__page_size=2)
+    profile_id = _profile_id()
+    _insert_job("sync", {"profile_id": profile_id}, "running")
+    client = _client(data_dir)
+    page = client.get("/games").text
+    assert [game_id for game_id, _, _ in _rows(page)] == [ids["new"], ids["mid"]]
+    conn = db.connect()
+    try:
+        fresh = _insert_game(conn, profile_id, "fresh", played_at="2026-12-10T10:00:00Z",
+                             time_class="blitz", result="win")
+        conn.commit()
+    finally:
+        conn.close()
+
+    answer = _poll_request(client, page)
+
+    assert answer.status_code == 200, answer.status_code
+    assert answer.headers.get("HX-Reswap") == "none"
+    elements = _tree(answer.text)
+    rows = _rows(answer.text)
+    assert sorted(game_id for game_id, _, _ in rows) == sorted([fresh, ids["mid"]]), rows
+    inserted = [(attrs, index) for game_id, attrs, index in rows if game_id == fresh]
+    assert len(inserted) == 1
+    attrs, index = inserted[0]
+    assert "hx-swap-oob" not in attrs
+    body = elements[index]["parent"]
+    assert elements[body]["tag"] == "tbody"
+    assert elements[body]["attrs"].get("hx-swap-oob") == "afterbegin:#games-tbody"
+    assert elements[elements[body]["parent"]]["tag"] == "template"
+    # The whole row, its cells included.
+    assert [el["tag"] for el in elements if el["parent"] == index].count("td") >= 1
+    assert fresh in _game_links(answer.text)
+    deleted = [attrs for game_id, attrs, _ in rows if game_id == ids["mid"]]
+    assert [attrs.get("hx-swap-oob") for attrs in deleted] == ["delete"]
+    assert ids["new"] not in _game_links(answer.text)
+
+
+def test_poll_other_change_answers_whole_results(data_dir, engine):
+    """Plan 099 AC-05: when the page's games differ from `seen` in another way (one removed, a changed order),
+    the poll answers the whole results fragment."""
+    ids = _profile_with_games(THREE_GAMES)
+    _insert_job("sync", {"profile_id": _profile_id()}, "running")
+    client = _client(data_dir)
+    page = client.get("/games").text
+
+    conn = db.connect()
+    try:
+        conn.execute("DELETE FROM games WHERE id = ?", (ids["mid"],))
+        conn.commit()
+    finally:
+        conn.close()
+    removed = _poll_request(client, page)
+    assert removed.status_code == 200, removed.status_code
+    assert "HX-Reswap" not in removed.headers
+    assert len(_by_id(_tree(removed.text), "games-results")) == 1
+    assert set(_game_links(removed.text)) == {ids["new"], ids["old"]}
+
+    page = client.get("/games").text
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE games SET played_at = '2026-12-20T10:00:00Z' WHERE id = ?", (ids["old"],))
+        conn.commit()
+    finally:
+        conn.close()
+    reordered = _poll_request(client, page)
+    assert reordered.status_code == 200, reordered.status_code
+    assert "HX-Reswap" not in reordered.headers
+    assert len(_by_id(_tree(reordered.text), "games-results")) == 1
+    assert [game_id for game_id, _, _ in _rows(reordered.text)] == [ids["old"], ids["new"]]
+
+
+def test_poll_on_an_emptied_page_answers_whole_results(data_dir, engine):
+    """Plan 099 AC-05: when the only game of a filtered page leaves it while a job runs, the poll answers the
+    whole results fragment with the "no games match" note and its Clear button, not out-of-band row deletes."""
+    ids = _profile_with_games(THREE_GAMES)
+    _insert_job("sync", {"profile_id": _profile_id()}, "running")
+    client = _client(data_dir)
+    page = client.get("/games", params={"time_class": "rapid"}).text
+    assert [game_id for game_id, _, _ in _rows(page)] == [ids["old"]]
+
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE games SET time_class = 'bullet' WHERE id = ?", (ids["old"],))
+        conn.commit()
+    finally:
+        conn.close()
+    answer = _poll_request(client, page)
+
+    assert answer.status_code == 200, answer.status_code
+    assert "HX-Reswap" not in answer.headers
+    elements = _tree(answer.text)
+    assert len(_by_id(elements, "games-results")) == 1
+    assert _rows(answer.text) == []
+    assert not any(el["attrs"].get("hx-swap-oob") == "delete" and ROW_ID.match(el["attrs"].get("id", ""))
+                   for el in elements)
+    tr = i18n.translator("en")
+    shown = _visible_text(answer.text)
+    assert tr("games.no_match") in shown, shown
+    assert tr("games.no_match_hint") in shown, shown
+    clear = [link for link in _parse(answer.text).links if urlsplit(link["href"]).path == "/games"
+             and not urlsplit(link["href"]).query]
+    assert [" ".join("".join(link["text"]).split()) for link in clear] == [tr("games.clear")], clear
+
+
+def test_poll_stops_when_jobs_end(data_dir, engine):
+    """Plan 099 AC-06: when the account's jobs end, the poll answer deletes the poll element and enables the
+    Update button out of band; it holds no poll any more."""
+    _profile_with_games(THREE_GAMES)
+    _insert_job("analyze", {"profile_id": _profile_id()}, "running")
+    client = _client(data_dir)
+    page = client.get("/games").text
+    assert "disabled" in _update_button(page)["attrs"]
+    _set_job_states("done")
+
+    answer = _poll_request(client, page)
+
+    assert answer.status_code == 200, answer.status_code
+    elements = _tree(answer.text)
+    polls = _by_id(elements, "games-poll")
+    assert [el["attrs"].get("hx-swap-oob") for el in polls] == ["delete"]
+    assert not any(POLL.search(el["attrs"].get("hx-trigger", "")) for el in elements)
+    boxes = _by_id(elements, "games-update")
+    assert len(boxes) == 1 and boxes[0]["attrs"].get("hx-swap-oob") == "true", boxes
+    button = _update_button(answer.text)
+    assert "disabled" not in button["attrs"]
+
+
+def test_empty_list_names_update(data_dir, engine):
+    """Plan 099 AC-09: the empty Games list text names "Update" / "Aktualizuj", no longer "Sync now" /
+    "Synchronizuj teraz"."""
+    _profile_with_games({})
+    for language, label, old in (("en", "Update", "Sync now"), ("pl", "Aktualizuj", "Synchronizuj teraz")):
+        _settings(profiles__current="lichess:alice", ui__language=language)
+        text = i18n.catalogue(language)["games.none.text"]
+        assert label in text and old not in text, text
+        shown = _visible_text(_client(data_dir).get("/games").text)
+        assert " ".join(text.split()) in shown
+        assert old not in shown
+
+
+def test_since_keeps_exactly_n_days():
+    """Plan 099 AC-11: "30d" and "90d" keep exactly the 30 and 90 days ending today."""
+    import datetime as dt
+
+    from chess_coach.web import games_view
+
+    today = dt.date(2026, 12, 31)
+    assert games_view.since("30d", today) == "2026-12-02"
+    assert games_view.since("90d", today) == "2026-10-03"

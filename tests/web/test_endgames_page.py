@@ -4,7 +4,6 @@ import json
 import re
 import shutil
 import sqlite3
-import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
@@ -19,6 +18,9 @@ from chess_coach import db
 from chess_coach.lenses import endgame_stats
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import seed_ui_folder  # noqa: E402
 
 # API assumptions kept in one place (plan 046 M3 fixes the route `/endgames`, the query parameter
 # `time_class`, the markers `data-empty="no_games"` and `data-empty="no_winning"`, the settings
@@ -51,7 +53,6 @@ from chess_coach.web.app import create_app
 
 BASE_URL = "http://127.0.0.1:8765"
 URL = "/endgames"
-SEED_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "seed_ui_data.py"
 LOCALES = Path(chess_coach.__file__).parent / "locales"
 VOID_TAGS = {"input", "meta", "br", "img", "hr", "link", "source", "area", "base", "col", "wbr"}
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
@@ -66,10 +67,7 @@ WINDOW_DAYS = 90
 @pytest.fixture(scope="module")
 def _seeded_template(tmp_path_factory):
     folder = tmp_path_factory.mktemp("seed") / "ui-game"
-    folder.mkdir()
-    run = subprocess.run([sys.executable, "-B", str(SEED_SCRIPT), str(folder)], capture_output=True, text=True,
-                         timeout=300)
-    assert run.returncode == 0, run.stderr
+    seed_ui_folder(folder)
     return folder
 
 

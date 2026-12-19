@@ -153,6 +153,15 @@ def view(settings: Settings, t: Translate) -> dict[str, Any]:
     by_id = {p.id: p for p in profiles.list_profiles()}
     active = None if snap["active"] is None else _item(snap["active"], by_id, t)
     queued = [_item(job, by_id, t) for job in snap["queued"]]
+    thinking = active is not None and active["state"] == "running" and active["kind"] in ENGINE_KINDS
+    # The job line's poll sends `signature` back; a change of `shape` (another job, kind, state or spinner)
+    # redraws the whole line, any other change only its text and bar.
+    if active is None:
+        shape = "-.-.-.0"
+        progress = "0.0"
+    else:
+        shape = f"{active['id']}.{active['kind']}.{active['state']}.{1 if thinking else 0}"
+        progress = f"{active['done']}.{active['total']}"
     return {
         "active": active,
         "queued": queued,
@@ -160,6 +169,8 @@ def view(settings: Settings, t: Translate) -> dict[str, Any]:
         # Poll while there is work; a page with nothing to wait for stays still.
         "working": active is not None or bool(queued),
         # A running job of an engine kind: the job line shows the spinner.
-        "thinking": active is not None and active["state"] == "running" and active["kind"] in ENGINE_KINDS,
+        "thinking": thinking,
         "poll_seconds": settings.get("ui.poll_seconds"),
+        "shape": shape,
+        "signature": f"{shape}.{progress}.{len(queued)}",
     }

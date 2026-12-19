@@ -2802,9 +2802,10 @@ code {
   transition: opacity var(--cc-duration) ease-out;
 }
 
-/* a filter or page change is loading: the old rows dim until the new ones arrive */
+/* a filter or page change is loading: the old rows dim until the new ones arrive; the hidden poll of a busy
+   account never dims them */
 .games__filters.htmx-request ~ .games__results,
-.games__results:has(.htmx-request) {
+.games__results:has(.htmx-request:not([data-games-poll])) {
   opacity: var(--cc-busy-opacity);
 }
 
@@ -2824,6 +2825,8 @@ code {
   color: var(--cc-text-muted);
   font-size: var(--cc-fs-xs);
   font-weight: var(--cc-fw-bold);
+  text-transform: uppercase;
+  letter-spacing: var(--cc-tracking-caps);
   text-align: left;
   white-space: nowrap;
 }
@@ -4294,8 +4297,10 @@ code {
 .game__heading {
   margin: 0;
   color: var(--cc-text-muted);
-  font-size: var(--cc-fs-sm);
+  font-size: var(--cc-fs-xs);
   font-weight: var(--cc-fw-bold);
+  text-transform: uppercase;
+  letter-spacing: var(--cc-tracking-caps);
 }
 
 /* the scoresheet's annotation glyphs as the key of the tally */
@@ -5047,9 +5052,20 @@ code {
   color: var(--cc-text-muted);
   font-size: var(--cc-fs-xs);
   font-weight: var(--cc-fw-bold);
+  text-transform: uppercase;
+  letter-spacing: var(--cc-tracking-caps);
   line-height: var(--cc-lh-tight);
   text-align: left;
   vertical-align: bottom;
+  white-space: nowrap;
+}
+
+/* the longest head ("Wygrane / remisy / przegrane") may break at its slashes only when the table is
+   close to turning into cards, so the row never runs past the panel */
+@container tree (width < 46rem) {
+  .tree__head:nth-child(3) {
+    white-space: normal;
+  }
 }
 
 .tree__head--number {
@@ -5172,6 +5188,7 @@ code {
   gap: var(--cc-space-2);
   font-size: var(--cc-fs-xs);
   line-height: var(--cc-lh-tight);
+  white-space: nowrap;          /* "In repertoire" / "Poza repertuarem" read as one status, never split */
 }
 
 .tree__mark--in,
@@ -5525,8 +5542,10 @@ code {
   margin: 0;
   text-wrap: balance;
   color: var(--cc-text-muted);
-  font-size: var(--cc-fs-sm);
+  font-size: var(--cc-fs-xs);
   font-weight: var(--cc-fw-bold);
+  text-transform: uppercase;
+  letter-spacing: var(--cc-tracking-caps);
   line-height: var(--cc-lh-tight);
 }
 
@@ -8222,8 +8241,10 @@ code {
 .wr__eyebrow {
   margin: 0;
   color: var(--cc-accent);
-  font-size: var(--cc-fs-sm);
-  font-weight: var(--cc-fw-medium);
+  font-size: var(--cc-fs-xs);
+  font-weight: var(--cc-fw-bold);
+  text-transform: uppercase;
+  letter-spacing: var(--cc-tracking-caps);
 }
 
 .wr__title {

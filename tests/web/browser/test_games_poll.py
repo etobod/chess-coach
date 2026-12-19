@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -74,10 +74,13 @@ class _Games:
         self.served = []
 
     def is_poll(self, request):
-        # The poll element has no id, so htmx sends no `HX-Trigger` header; the root (id `games-results`) does.
+        # The poll element is `#games-poll`, so htmx names it in `HX-Trigger`; its `hx-vals` (poll, seen, ...)
+        # join the list's own query, which must still be the page's.
         headers = request.headers
-        return (headers.get("hx-request") == "true" and "hx-trigger" not in headers
-                and urlsplit(request.url).query == self.start_query)
+        query = [(key, value) for key, value in parse_qsl(urlsplit(request.url).query)
+                 if key not in ("poll", "seen", "seen_count", "seen_pages")]
+        return (headers.get("hx-request") == "true" and headers.get("hx-trigger") == "games-poll"
+                and query == parse_qsl(self.start_query))
 
     def answer(self, route):
         request = route.request

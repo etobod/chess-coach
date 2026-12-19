@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from importlib import resources
@@ -16,6 +17,9 @@ from chess_coach import db
 from chess_coach.cli import app as cli_app
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import add_profile  # noqa: E402
 
 # API assumptions kept in one place (plan 007 M4 fixes the route `/settings`,
 # the field keys and that a group is saved through an htmx post):
@@ -52,31 +56,6 @@ CONTROL_TAGS = {"input", "select", "textarea", "button"}
 def _client(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     return TestClient(create_app(data_dir), base_url=BASE_URL)
-
-
-def _add_profile(source, username):
-    """Insert one profile row, filling every other required column."""
-    conn = db.connect()
-    try:
-        columns = {"source": source, "username": username}
-        for _cid, name, col_type, notnull, default, pk in conn.execute(
-            "PRAGMA table_info(profiles)"
-        ).fetchall():
-            if name in columns or pk or not notnull or default is not None:
-                continue
-            kind = (col_type or "").upper()
-            if "INT" in kind:
-                columns[name] = 0
-            elif "REAL" in kind or "FLOA" in kind or "DOUB" in kind:
-                columns[name] = 0.0
-            else:
-                columns[name] = "x"
-        names = ", ".join(columns)
-        marks = ", ".join("?" for _ in columns)
-        conn.execute(f"INSERT INTO profiles ({names}) VALUES ({marks})", list(columns.values()))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 class _Tree(HTMLParser):
@@ -306,7 +285,7 @@ def _clear_action(elements, key):
 
 
 def test_save_valid(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     client = _client(data_dir)
     page = client.get(SETTINGS_URL)
     assert page.status_code == 200
@@ -324,7 +303,7 @@ def test_save_valid(data_dir):
 
 
 def test_invalid_shows_error(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     client = _client(data_dir)
     page = client.get(SETTINGS_URL)
     assert page.status_code == 200
@@ -343,7 +322,7 @@ def test_invalid_shows_error(data_dir):
 
 
 def test_secret_not_rendered(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     settings = Settings.load()
     settings.set("ai.api_key", API_KEY)
     settings.save()
@@ -363,7 +342,7 @@ def test_secret_not_rendered(data_dir):
 
 
 def test_secret_kept_when_empty(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     settings = Settings.load()
     settings.set("ai.api_key", API_KEY)
     settings.save()
@@ -392,7 +371,7 @@ def test_secret_kept_when_empty(data_dir):
 def test_all_fields_rendered(data_dir):
     from chess_coach.settings import FIELDS
 
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     page = _client(data_dir).get(SETTINGS_URL)
     assert page.status_code == 200
     elements = _tree(page.text)
@@ -452,7 +431,7 @@ def _value_on_page(html, key):
 
 
 def test_thresholds_save_queues_lenses(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     client = _client(data_dir)
     page = client.get(SETTINGS_URL)
     assert page.status_code == 200
@@ -567,7 +546,7 @@ def test_ai_month_spend(data_dir):
     from chess_coach.ai import spend
     from chess_coach.ai.client import Usage
 
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     settings = Settings.load()
     settings.set("ai.monthly_budget_usd", 12.5)
     settings.save()
@@ -601,7 +580,7 @@ def test_ai_month_spend(data_dir):
 
 
 def test_ai_model_choices(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     settings = Settings.load()
     settings.set("ai.model", "claude-sonnet-5-5")
     settings.save()
@@ -639,7 +618,7 @@ def _explain_jobs():
 
 
 def test_explain_queued_on_settings_save(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     client = _client(data_dir)
 
     # An unrelated group saved with a change: no explain job.
@@ -748,7 +727,7 @@ def _post_training(client, html, boxes):
 def test_training_section(data_dir):
     from chess_coach.settings import FIELDS
 
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     settings = Settings.load()
     settings.set("ui.language", "en")
     settings.save()
@@ -819,7 +798,7 @@ def _save_toggle(client, html, key, on):
 
 
 def test_start_at_login_saved(data_dir, monkeypatch):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     calls = _record_autostart(monkeypatch)
     client = _client(data_dir)
     page = client.get(SETTINGS_URL)
@@ -839,7 +818,7 @@ def test_start_at_login_saved(data_dir, monkeypatch):
 
 
 def test_start_at_login_unchanged_not_applied(data_dir, monkeypatch):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     calls = _record_autostart(monkeypatch)
     client = _client(data_dir)
     page = client.get(SETTINGS_URL)
@@ -851,7 +830,7 @@ def test_start_at_login_unchanged_not_applied(data_dir, monkeypatch):
 
 
 def test_start_at_login_error(data_dir, monkeypatch):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     calls = _record_autostart(monkeypatch, OSError("registry locked 3391"))
     client = _client(data_dir)
     page = client.get(SETTINGS_URL)
@@ -888,7 +867,7 @@ def test_start_at_login_label_by_system(monkeypatch):
 
 
 def test_after_post_calls_after_saved_post_only(data_dir):
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     data_dir.mkdir(parents=True, exist_ok=True)
     app = create_app(data_dir)
     calls = []
@@ -947,7 +926,7 @@ def _plain_post_with_token(elements, form, token):
 
 def test_app_data_and_exports_blocks(data_dir):
     client = _client(data_dir)
-    _add_profile("lichess", "alice")
+    add_profile("lichess", "alice")
     settings = Settings.load()
     settings.set("profiles.current", "lichess:alice")
     settings.save()
@@ -1028,7 +1007,7 @@ def test_plan_062_labels_polish(data_dir):
 
     import chess_coach
 
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     settings = Settings.load()
     settings.set("ui.language", "pl")
     settings.save()
@@ -1858,7 +1837,7 @@ def test_update_settings_invalid_value_field_error(data_dir):
 
 def test_tension_see_toggle_queues_lenses(data_dir):
     """Plan 083 AC-03: the `thresholds.tension_see` toggle is on the page, on by default; turning it off queues one `lenses` job."""
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     client = _client(data_dir)
     page = client.get(SETTINGS_URL)
     assert page.status_code == 200
@@ -1918,7 +1897,7 @@ def _field_keys():
 def test_six_headings_hold_every_section_once(data_dir):
     """AC-06: six headings in order, each with its sections; every section, every field and the reset and
     restore links belong to exactly one heading."""
-    _add_profile("lichess", "alice")
+    add_profile("lichess", "alice")
     page = _client(data_dir).get(SETTINGS_URL)
     assert page.status_code == 200
     elements = _tree(page.text)
@@ -1972,7 +1951,7 @@ def test_settings_nav_and_picker_list_headings(data_dir):
 
 def test_advanced_fold_holds_exactly_technical_fields(data_dir):
     """AC-09: each section with technical fields has one closed Advanced fold holding exactly those fields."""
-    _add_profile("lichess", "alice")
+    add_profile("lichess", "alice")
     page = _client(data_dir).get(SETTINGS_URL)
     elements = _tree(page.text)
     folds = [i for i, e in enumerate(elements)
@@ -2053,7 +2032,7 @@ def test_saving_higher_budget_removes_bar(data_dir):
     from chess_coach.ai import spend
     from chess_coach.ai.client import Usage
 
-    _add_profile("lichess", "alice")
+    add_profile("lichess", "alice")
     settings = Settings.load()
     settings.set("ai.monthly_budget_usd", 1.0)
     settings.set("ai.budget_action", "stop")

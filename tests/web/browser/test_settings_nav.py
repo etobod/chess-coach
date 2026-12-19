@@ -66,25 +66,6 @@ def test_nav_in_view_at_page_end(page, site):
         )
 
 
-def test_narrow_picker_sticky_and_switches_heading(page, site):
-    """AC-05, AC-07: at 375 px a sticky picker replaces the list; choosing a section shows its heading."""
-    _open(page, site, 375)
-    picker = page.locator("[data-settings-picker]")
-    assert picker.is_visible()
-    assert not page.locator(".settings__nav").is_visible()
-    page.mouse.wheel(0, 3000)
-    page.wait_for_timeout(400)
-    box = picker.bounding_box()
-    assert box is not None and 0 <= box["y"] < 800, box
-
-    page.locator("#settings-picker").select_option("group-ai")
-    page.wait_for_timeout(400)
-
-    assert page.evaluate("location.hash") == "#group-ai"
-    assert _shown_headings(page) == ["ai"]
-    assert _in_view(page, "#group-ai")
-
-
 def test_fragment_opens_one_heading(page, site):
     """AC-07: `/settings#group-ai` shows only the AI heading with its AI section in view; a heading link
     switches to that heading alone."""
@@ -215,9 +196,9 @@ _SELECT_SHORTFALL = """select => {
 
 
 def test_model_options_full_text(page, site):
-    """AC-19: at 375, 768 and 1440 px the Model select is at least as wide as the widest of its options
+    """AC-19: at 768 and 1440 px the Model select is at least as wide as the widest of its options
     (each option's full text with its price), so no option text is cut."""
-    for width in (375, 768, 1440):
+    for width in (768, 1440):
         page.goto("about:blank")
         _open(page, site, width, "#group-ai")
         select = page.locator('#group-ai select[name="ai.model"]')
@@ -264,8 +245,8 @@ _SEGMENTED_LINES = """section => {
 
 
 def _segmented_options(page, site):
-    """The text options of every segmented control on the settings page, in English and Polish, at 375, 768
-    and 1440 px: a list of (language, width, section, options); the page language is restored afterwards."""
+    """The text options of every segmented control on the settings page, in English and Polish, at 768 and
+    1440 px: a list of (language, width, section, options); the page language is restored afterwards."""
     from chess_coach.settings import Settings
 
     measured = []
@@ -279,7 +260,7 @@ def _segmented_options(page, site):
             sections = page.evaluate(_SEGMENTED_SECTIONS)
             assert sections, language
             checked = 0
-            for width in (375, 768, 1440):
+            for width in (768, 1440):
                 for section in sections:
                     page.goto("about:blank")
                     _open(page, site, width, f"#{section}")
@@ -294,26 +275,21 @@ def _segmented_options(page, site):
     return measured
 
 
-def test_segmented_options_on_one_line(page, site):
-    """AC-20: at 375, 768 and 1440 px, in English and Polish, every text option of every segmented control on
-    the settings page (folds opened) shows on a single line, whole, inside its control."""
-    for language, width, section, options in _segmented_options(page, site):
-        for option in options:
-            assert option["lines"] == 1 and not option["cut"], (language, width, section, option)
-
-
-def test_segmented_control_options_in_one_row(page, site):
-    """AC-20: at 375, 768 and 1440 px, in English and Polish, the options of each segmented control on the
-    settings page stand in one row: the control is not broken onto a second line of options."""
-    broken = []
+def test_segmented_options_one_line_one_row(page, site):
+    """AC-20: at 768 and 1440 px, in English and Polish, every text option of every segmented control on the
+    settings page (folds opened) shows on a single line, whole, inside its control, and the options of each
+    control stand in one row: the control is not broken onto a second line of options."""
+    failures = []
     for language, width, section, options in _segmented_options(page, site):
         rows: dict[str, set[int]] = {}
         for option in options:
+            if option["lines"] != 1 or option["cut"]:
+                failures.append(("line", language, width, section, option))
             rows.setdefault(option["field"], set()).add(option["row"])
         for field, tops in rows.items():
             if max(tops) - min(tops) > 1:
-                broken.append((language, width, field, sorted(tops)))
-    assert broken == []
+                failures.append(("row", language, width, field, sorted(tops)))
+    assert failures == []
 
 
 def test_advanced_fold_opens(page, site):

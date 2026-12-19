@@ -1,0 +1,6 @@
+{#- The answer to a job line poll for the same running job (sent with `HX-Reswap: none`): its text, its bar only
+    when the progress changed, and the poll with the new signature; the spinner is left alone. -#}
+{% from "_jobline_macros.html" import jobline_text, jobline_bar, jobline_poll with context %}
+<span id="jobline-text" hx-swap-oob="innerHTML">{{ jobline_text() }}</span>
+{% if progress_changed %}{{ jobline_bar(oob=true) }}{% endif %}
+{{ jobline_poll(oob=true) }}

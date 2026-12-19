@@ -18,6 +18,7 @@ import collections
 import contextlib
 import dataclasses
 import datetime as dt
+import graphlib
 import json
 import os
 import shutil
@@ -219,21 +220,10 @@ def _tables_children_first(conn: sqlite3.Connection) -> list[str]:
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
     parents = {name: {row[2] for row in conn.execute(f'PRAGMA foreign_key_list("{name}")')} - {name}
                for name in names}
-    ordered: list[str] = []
-    placed: set[str] = set()
-
-    def place(name: str, path: tuple[str, ...]) -> None:
-        if name in placed or name in path:
-            return
-        for child in names:
-            if name in parents[child]:
-                place(child, path + (name,))
-        placed.add(name)
-        ordered.append(name)
-
-    for name in names:
-        place(name, ())
-    return ordered
+    # Parents come first in the static order; reversed, every child comes before the tables it refers to.
+    # A foreign-key cycle raises graphlib.CycleError (the app's own schema has none).
+    return list(reversed(list(graphlib.TopologicalSorter(
+        {name: parents[name] & set(names) for name in names}).static_order())))
 
 
 @dataclasses.dataclass(frozen=True)

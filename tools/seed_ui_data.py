@@ -6,7 +6,7 @@ The folder is emptied first. It gets one Lichess profile with the fixture games
 `blunder_game.pgn` and `mate_game.pgn`, analysed with the fake engine of
 `tests/fixtures/fake_engine.py` and the score tables of
 `tests/fixtures/seed_scores.json`, so no network and no Stockfish are needed.
-The settings turn off the sync on start and the welcome screen. A White
+The settings turn off the sync on start, the update check and the welcome screen. A White
 repertoire (`WHITE_REPERTOIRE`) is stored before the analysis, so the games have
 repertoire exits, and the opening tree keeps nodes of a single game. The player's
 first flagged move with a mistakes row gets one stored `ok` explanation under its
@@ -418,6 +418,7 @@ def seed(folder: Path) -> int:
     engine_path = write_engine(folder, score_table(scores))
     settings.set("engine.path", str(engine_path))
     settings.set("app.auto_sync_on_start", False)
+    settings.set("app.check_updates", False)
     settings.set("app.first_run_done", True)
     settings.set("tablebase.enabled", False)
     settings.set("profiles.current", f"lichess:{USERNAME}")

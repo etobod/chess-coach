@@ -1,15 +1,18 @@
 """Plan 007 M3 K3: the interface language comes from `ui.language`."""
 
 import json
+import sys
 from html.parser import HTMLParser
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 import chess_coach
-from chess_coach import db
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import add_profile  # noqa: E402
 
 # Assumptions kept in one place:
 # - the app answers the host `127.0.0.1:<ui.port>`, default port 8765 (as in test_layout.py);
@@ -30,31 +33,6 @@ def _catalogue(language):
 def _client(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     return TestClient(create_app(data_dir), base_url=BASE_URL)
-
-
-def _add_profile(source, username):
-    """Insert one profile row, so `/` is not the first-run welcome screen."""
-    conn = db.connect()
-    try:
-        columns = {"source": source, "username": username}
-        for _cid, name, col_type, notnull, default, pk in conn.execute(
-            "PRAGMA table_info(profiles)"
-        ).fetchall():
-            if name in columns or pk or not notnull or default is not None:
-                continue
-            kind = (col_type or "").upper()
-            if "INT" in kind:
-                columns[name] = 0
-            elif "REAL" in kind or "FLOA" in kind or "DOUB" in kind:
-                columns[name] = 0.0
-            else:
-                columns[name] = "x"
-        names = ", ".join(columns)
-        marks = ", ".join("?" for _ in columns)
-        conn.execute(f"INSERT INTO profiles ({names}) VALUES ({marks})", list(columns.values()))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 class _NavLinks(HTMLParser):
@@ -103,7 +81,7 @@ def _navigation(html):
 
 def test_polish_navigation(data_dir):
     english, polish = _catalogue("en"), _catalogue("pl")
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
 
     response = _client(data_dir).get("/")
     assert response.status_code == 200

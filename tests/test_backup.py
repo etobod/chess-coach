@@ -1654,3 +1654,39 @@ def test_mistake_shared_texts_backup_restore_reset(data, tmp_path):
 
     backup.reset_all()
     assert _shared_texts() == []
+
+
+# ------------------------------------------------------------ plan 099: the reset's table order with graphlib
+
+
+def test_tables_children_first_real_schema(data):
+    """Plan 099 AC-12: on the app's own schema every user table comes after each table that refers to it by a
+    foreign key, and the order holds every user table once."""
+    conn = db.connect()
+    try:
+        names = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")}
+        refers = {name: {row[2] for row in conn.execute(f'PRAGMA foreign_key_list("{name}")')} - {name}
+                  for name in names}
+        ordered = backup._tables_children_first(conn)
+    finally:
+        conn.close()
+    assert sorted(ordered) == sorted(names)
+    position = {name: index for index, name in enumerate(ordered)}
+    for child, parents in refers.items():
+        for parent in parents & names:
+            assert position[child] < position[parent], (child, parent, ordered)
+
+
+def test_tables_children_first_cycle_raises():
+    """Plan 099 AC-12: two tables that refer to each other raise `graphlib.CycleError`."""
+    import graphlib
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE a (id INTEGER PRIMARY KEY, b_id INTEGER REFERENCES b (id))")
+        conn.execute("CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES a (id))")
+        with pytest.raises(graphlib.CycleError):
+            backup._tables_children_first(conn)
+    finally:
+        conn.close()

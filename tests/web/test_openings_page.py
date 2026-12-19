@@ -1,8 +1,6 @@
 """Openings page (plan 022 M5, K1-K4)."""
 
 import re
-import sqlite3
-import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -14,6 +12,9 @@ from fastapi.testclient import TestClient
 from chess_coach import db
 from chess_coach.settings import Settings
 from chess_coach.web.app import create_app
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import seed_ui_folder  # noqa: E402
 
 # API assumptions kept in one place (plan 022 M5 fixes the route `/openings`,
 # the query parameters `color` and `node`, the seed and the page's parts, not
@@ -53,7 +54,6 @@ from chess_coach.web.app import create_app
 
 BASE_URL = "http://127.0.0.1:8765"
 URL = "/openings"
-SEED_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "seed_ui_data.py"
 VOID_TAGS = {"input", "meta", "br", "img", "hr", "link", "source", "area", "base", "col", "wbr"}
 BLACK_GAME_UCI = ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "d8g5"]
 
@@ -63,16 +63,7 @@ BLACK_GAME_UCI = ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "d8g5"]
 
 def _seed(data_dir):
     """Seed the data folder with the UI fixture games and make its profile current."""
-    data_dir.mkdir(parents=True, exist_ok=True)
-    run = subprocess.run([sys.executable, "-B", str(SEED_SCRIPT), str(data_dir)],
-                         capture_output=True, text=True, timeout=300)
-    assert run.returncode == 0, run.stderr
-
-    conn = sqlite3.connect(data_dir / "coach.sqlite3")
-    try:
-        source, username = conn.execute("SELECT source, username FROM profiles").fetchone()
-    finally:
-        conn.close()
+    source, username = seed_ui_folder(data_dir)
 
     settings = Settings.load()
     settings.set("profiles.current", f"{source}:{username}")

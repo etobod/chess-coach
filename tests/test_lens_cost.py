@@ -472,3 +472,55 @@ def test_decisive_categories_window(conn):
     assert everything == {inside: "hasty_move", drawn: "bad_exchange", before: "bad_exchange",
                           after: "missed_own_chance", blitz: "missed_own_chance"}
     assert _decided_counts(everything) == _cost_counts(cost.category_costs(conn, 1, settings))
+
+
+# ------------------------------------------------------------ plan 099: reviews follow the note's text hash
+
+
+def _hashed_review(conn, game_id, ply, category, agrees, created_at, note_hash):
+    """An `ok` note_reviews row stored with `note_hash` (None for a legacy row); returns its id."""
+    count = conn.execute("SELECT COUNT(*) FROM note_reviews").fetchone()[0]
+    review_id = conn.execute(
+        "INSERT INTO note_reviews (input_hash, game_id, ply, category, agrees, language, model,"
+        " prompt_version, status, text, created_at, note_hash) VALUES (?, ?, ?, ?, ?, 'en', 'm', 1, 'ok', 't', ?, ?)",
+        (f"hash-{count}", game_id, ply, category, agrees, created_at, note_hash),
+    ).lastrowid
+    conn.commit()
+    return review_id
+
+
+def _set_note(conn, game_id, ply, text, updated_at):
+    conn.execute(
+        "INSERT INTO notes (game_id, ply, text, updated_at) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT (game_id, ply) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+        (game_id, ply, text, updated_at),
+    )
+    conn.commit()
+
+
+def test_review_follows_note_text_hash(conn):
+    """Plan 099 AC-10: a note edited from A to B and back to A keeps counting the `ok` review of A (stored with
+    A's hash) though it is older than the last edit; a review of another text never counts; a legacy review
+    without a hash counts only when written at or after the note's last edit."""
+    from chess_coach.ai.review import note_hash
+
+    game_id = _game(conn, 1, "loss", [])
+    text_a, text_b = "Attack the king on the h-file.", "Trade queens and win the ending."
+    # Ply 11: A reviewed, edited to B, back to A. The review of A is older than the last edit.
+    _set_note(conn, game_id, 11, text_a, "2026-12-01T10:00:00Z")
+    _hashed_review(conn, game_id, 11, "aimless_plan", 0, "2026-12-01T10:05:00Z", note_hash(text_a))
+    _set_note(conn, game_id, 11, text_b, "2026-12-01T11:00:00Z")
+    _set_note(conn, game_id, 11, text_a, "2026-12-01T12:00:00Z")
+    # Ply 21: the note says B now; the only review is of A, written after the last edit: it never counts.
+    _set_note(conn, game_id, 21, text_b, "2026-12-01T10:00:00Z")
+    _hashed_review(conn, game_id, 21, "ignoring_opponent_plan", 0, "2026-12-01T13:00:00Z", note_hash(text_a))
+    # Ply 31: a legacy review written after the last edit counts.
+    _set_note(conn, game_id, 31, text_a, "2026-12-01T10:00:00Z")
+    _hashed_review(conn, game_id, 31, "none", 1, "2026-12-01T10:00:00Z", None)
+    # Ply 41: a legacy review written before the last edit does not.
+    _set_note(conn, game_id, 41, text_a, "2026-12-01T10:00:00Z")
+    _hashed_review(conn, game_id, 41, "aimless_plan", 1, "2026-12-01T09:59:59Z", None)
+
+    expected = [(game_id, 11, "aimless_plan", 0), (game_id, 31, "none", 1)]
+    assert _entries(cost.plan_reviews(conn, 1)) == expected
+    assert _entries(cost.current_reviews(conn, game_id)) == expected

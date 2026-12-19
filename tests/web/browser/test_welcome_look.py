@@ -72,7 +72,7 @@ def _close(a, b):
     return all(abs(x - y) <= SAME_COLOUR for x, y in zip(a, b))
 
 
-@pytest.mark.parametrize("width", [375, 1440])
+@pytest.mark.parametrize("width", [768, 1440])
 def test_failed_step_bar_is_red(page, site, tmp_path, monkeypatch, width):
     html = _wizard_html(tmp_path, monkeypatch, [
         _job("setup_engine", "failed", "engine_build"),

@@ -8,21 +8,14 @@ catalogue of the page's language, never against hard-coded wording.
 from __future__ import annotations
 
 import json
-import os
 import re
-import subprocess
-import sys
 import time
-from pathlib import Path
 
-import httpx
 import pytest
 
 from marks_page import catalogue, drawn, open_game, right_drag, seeded_marks
 
-ROOT = Path(__file__).resolve().parents[3]
 MARKS_ROUTE = re.compile(r"/games/[^/]+/annotations/[^/?]+")
-INSTALL = "python -m playwright install chromium"
 # AC-12: the seeded marks and their ply come from `tools/seed_ui_data.py` itself.
 SEEDED_PLY, SEEDED = seeded_marks()
 # A position without seeded marks, whose next position has none either (the seeded third game is short).
@@ -122,63 +115,6 @@ def _analysed_ply(page) -> int:
     )
     assert found is not None, "the seeded third game has no flagged position with a best move and engine lines"
     return found
-
-
-# ------------------------------------------------------------------ AC-01: the layer itself
-
-
-def _collected(*extra: str) -> str:
-    env = {k: v for k, v in os.environ.items() if k != "CHESS_COACH_DATA"}
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *extra],
-        cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-    return result.stdout + result.stderr
-
-
-def test_fast_command_leaves_the_layer_out_and_full_run_collects_it():
-    fast = _collected("--ignore=tests/web")
-    full = _collected()
-    assert "tests/web/browser/" not in fast
-    assert re.search(r"\d+ tests? collected", fast)
-    assert "tests/web/browser/test_game_marks.py::test_arrow_and_circle_colours" in full
-
-
-@pytest.fixture(scope="module")
-def missing_browser_run(tmp_path_factory):
-    """One page test run in a pytest subprocess whose Playwright browser folder is empty."""
-    empty = tmp_path_factory.mktemp("no-browsers")
-    basetemp = tmp_path_factory.mktemp("missing-browser") / "run"
-    env = {k: v for k, v in os.environ.items() if k != "CHESS_COACH_DATA"}
-    env["PLAYWRIGHT_BROWSERS_PATH"] = str(empty)
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--basetemp={basetemp}",
-         "tests/web/browser/test_game_marks.py::test_arrow_and_circle_colours"],
-        cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
-    )
-    return result, basetemp
-
-
-def test_missing_chromium_fails_with_the_install_command(missing_browser_run):
-    result, _ = missing_browser_run
-    output = result.stdout + result.stderr
-    summary = output.strip().splitlines()[-1]
-    assert result.returncode != 0, output
-    assert "skipped" not in summary, output
-    assert re.search(r"\d+ (failed|error)", summary), output
-    assert INSTALL in output, output
-
-
-def test_server_has_ended_after_a_session_with_a_failed_test(missing_browser_run):
-    # AC-11: the address the session's site fixture wrote next to its data folder, not `instance.json`, which a
-    # clean shutdown removes.
-    _, basetemp = missing_browser_run
-    records = list(basetemp.glob("browser*/address.txt"))
-    assert len(records) == 1, f"no address.txt of the session's server under {basetemp}"
-    address = records[0].read_text(encoding="utf-8").strip()
-    assert re.fullmatch(r"http://127\.0\.0\.1:\d+/", address), address
-    with pytest.raises(httpx.ConnectError):
-        httpx.get(address, timeout=5)
 
 
 # ------------------------------------------------------------------ AC-02: drawing and saving

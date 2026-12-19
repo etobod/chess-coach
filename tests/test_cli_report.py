@@ -13,9 +13,10 @@ import pytest
 from typer.testing import CliRunner
 
 import chess_coach
-from chess_coach import db
 from chess_coach.cli import app
 from chess_coach.settings import Settings
+
+from support import add_profile
 
 runner = CliRunner()
 
@@ -209,34 +210,9 @@ def test_report_polish(seeded):
         assert english[key] not in polish_report
 
 
-def _add_profile(source, username):
-    """Insert one profile row without games."""
-    conn = db.connect()
-    try:
-        columns = {"source": source, "username": username}
-        for _cid, name, col_type, notnull, default, pk in conn.execute(
-            "PRAGMA table_info(profiles)"
-        ).fetchall():
-            if name in columns or pk or not notnull or default is not None:
-                continue
-            kind = (col_type or "").upper()
-            if "INT" in kind:
-                columns[name] = 0
-            elif "REAL" in kind or "FLOA" in kind or "DOUB" in kind:
-                columns[name] = 0.0
-            else:
-                columns[name] = "x"
-        names = ", ".join(columns)
-        marks = ", ".join("?" for _ in columns)
-        conn.execute(f"INSERT INTO profiles ({names}) VALUES ({marks})", list(columns.values()))
-        conn.commit()
-    finally:
-        conn.close()
-
-
 def test_report_empty(data_dir):
     texts = _report_texts(_catalogue("en"))
-    _add_profile("lichess", "alice")
+    add_profile("lichess", "alice")
     settings = Settings.load()
     settings.set("profiles.current", "lichess:alice")
     settings.set("ui.language", "en")

@@ -202,7 +202,7 @@
   "games.next": "Next page",
   "games.no_match": "No games match these filters",
   "games.no_match_hint": "Change a filter above, or clear them all to see every game.",
-  "games.none.text": "Use “Sync now” to fetch your public games. They show up here as they arrive.",
+  "games.none.text": "Use “Update” to fetch your public games. They show up here as they arrive.",
   "games.none.title": "No games yet",
   "games.opening.all": "All openings",
   "games.opp_black": "(plays Black)",

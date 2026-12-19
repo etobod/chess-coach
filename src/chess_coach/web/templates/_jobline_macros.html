@@ -1,0 +1,11 @@
+{#- The parts of the job line that follow a running job; import them `with context`. -#}
+{% macro jobline_text() -%}
+{{ jobline.active.title }}{% if jobline.active.total %} · {{ t('jobs.progress', done=jobline.active.done, total=jobline.active.total) }}{% endif %}
+{%- endmacro %}
+{% macro jobline_bar(oob=false) -%}
+<progress class="jobline__bar" id="jobline-bar"{% if jobline.active.total %} max="{{ jobline.active.total }}" value="{{ jobline.active.done }}"{% endif %} aria-label="{{ t('jobs.line.label') }}"{% if oob %} hx-swap-oob="true"{% endif %}></progress>
+{%- endmacro %}
+{% macro jobline_poll(oob=false) -%}
+<span id="jobline-poll" hidden hx-get="/jobs/line" hx-trigger="every {{ jobline.poll_seconds }}s" hx-swap="none"
+      hx-vals='{{ {"seen": jobline.signature} | tojson }}'{% if oob %} hx-swap-oob="true"{% endif %}></span>
+{%- endmacro %}

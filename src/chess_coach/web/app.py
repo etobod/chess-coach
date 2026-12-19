@@ -63,6 +63,8 @@ RESTORE_FIELD = "file"
 # The field of the restore's second step naming the uploaded copy that waits for the choice of update source.
 RESTORE_WAITING_FIELD = "upload"
 UPLOAD_CHUNK = 1024 * 1024
+# Query values of the Games page that are no part of its address: the whole-block refresh and the poll's state.
+GAMES_POLL_KEYS = ("full", "poll", "seen", "seen_count", "seen_pages")
 
 # The navigation: (key, path); its text is the catalogue key `nav.<key>`.
 # Pages of later plans show the empty state until then.
@@ -309,14 +311,30 @@ def create_app(
             listing = games_view.view(conn, profile.id, request.query_params, settings)
         finally:
             conn.close()
-        # `full=1` asks for the whole games block (a refresh of a page that had no games yet).
-        full = request.query_params.get("full") == "1"
-        query = urlencode([(k, v) for k, v in request.query_params.multi_items() if k != "full"])
+        # `full=1` asks for the whole games block (a refresh of a page that had no games yet); the poll's own
+        # values (`poll`, `seen`, `seen_count`, `seen_pages`) are no part of the page's query.
+        params = request.query_params
+        full = params.get("full") == "1"
+        query = urlencode([(k, v) for k, v in params.multi_items() if k not in GAMES_POLL_KEYS])
         context = {"listing": listing, "poll_seconds": settings.get("ui.poll_seconds"),
                    **games_update_context(request, settings, profile, f"?{query}" if query else "")}
         fragment = (request.headers.get("HX-Request") == "true" and request.headers.get("HX-Boosted") != "true"
                     and request.headers.get("HX-History-Restore-Request") != "true" and not full)
-        if fragment:
+        changes = None
+        if fragment and params.get("poll") == "1" and listing["everything"] > 0:
+            changes = games_view.poll_changes(listing, params.get("seen", ""), params.get("seen_count", ""),
+                                              params.get("seen_pages", ""))
+        if changes is not None:
+            # A poll of a page whose rows can follow on their own: only what changed goes out of band, so the
+            # other rows stay the same nodes; nothing changed while the jobs run is no answer at all.
+            busy = context["update"]["busy"]
+            if busy and not (changes["new"] or changes["dropped"] or changes["changed"] or changes["count"]):
+                response = Response(status_code=204)
+            else:
+                response = templates.TemplateResponse(request, "_games_poll.html",
+                                                      {**_look(settings), **context, "changes": changes})
+                response.headers["HX-Reswap"] = "none"
+        elif fragment:
             # A filter or page change swaps only the results; a history restore needs the whole page.
             response = templates.TemplateResponse(request, "games_results.html",
                                                   {**_look(settings), **context})
@@ -1445,10 +1463,28 @@ def create_app(
             **_look(settings), "jobs": jobs_context(settings), "csrf_token": csrf_token(request)})
 
     @app.get("/jobs/line", response_class=HTMLResponse)
-    def jobs_line(request: Request) -> HTMLResponse:
+    def jobs_line(request: Request) -> Response:
         settings = Settings.load()
-        return templates.TemplateResponse(request, "jobline.html", {
-            **_look(settings), "jobline": jobs_view.view(settings, i18n.translator(settings.get("ui.language")))})
+        line = jobs_view.view(settings, i18n.translator(settings.get("ui.language")))
+        context = {**_look(settings), "jobline": line}
+        seen = request.query_params.get("seen")
+        if seen is None:
+            return templates.TemplateResponse(request, "jobline.html", context)
+        # The line's own poll: nothing changed is no answer; the same running job changes only its text and bar,
+        # so the spinner keeps turning; anything else redraws the whole line.
+        if seen == line["signature"]:
+            return Response(status_code=204)
+        seen_fields = seen.split(".")
+        if line["active"] is not None and ".".join(seen_fields[:4]) == line["shape"]:
+            progress = f"{line['active']['done']}.{line['active']['total']}"
+            response = templates.TemplateResponse(request, "_jobline_parts.html", {
+                **context, "progress_changed": ".".join(seen_fields[4:6]) != progress})
+            response.headers["HX-Reswap"] = "none"
+            return response
+        response = templates.TemplateResponse(request, "jobline.html", context)
+        response.headers["HX-Retarget"] = "#jobline"
+        response.headers["HX-Reswap"] = "outerHTML"
+        return response
 
     @app.post("/jobs/update")
     def jobs_update(request: Request) -> Response:

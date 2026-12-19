@@ -1,9 +1,14 @@
-<div class="jobline" id="jobline"{% if jobline.working %} hx-get="/jobs/line" hx-trigger="every {{ jobline.poll_seconds }}s" hx-swap="outerHTML"{% endif %}>
+{#- The job line under the menu. While there is work, a hidden poll asks `/jobs/line` with the line's
+    `signature`: the server answers nothing when nothing changed, only the text and the bar of the same job
+    (`_jobline_parts.html`, so the spinner keeps turning), or the whole line when the job or its kind changed. -#}
+{% from "_jobline_macros.html" import jobline_text, jobline_bar, jobline_poll with context %}
+<div class="jobline" id="jobline">
   {% if jobline.active %}
   <a class="jobline__link" href="/jobs">
     {% if jobline.thinking %}<span class="spinner jobline__spinner"><span class="visually-hidden">{{ t('common.working') }}</span></span>{% endif %}
-    <span class="jobline__text">{{ jobline.active.title }}{% if jobline.active.total %} · {{ t('jobs.progress', done=jobline.active.done, total=jobline.active.total) }}{% endif %}</span>
-    <progress class="jobline__bar"{% if jobline.active.total %} max="{{ jobline.active.total }}" value="{{ jobline.active.done }}"{% endif %} aria-label="{{ t('jobs.line.label') }}"></progress>
+    <span class="jobline__text" id="jobline-text">{{ jobline_text() }}</span>
+    {{ jobline_bar() }}
   </a>
   {% endif %}
+  {% if jobline.working %}{{ jobline_poll() }}{% endif %}
 </div>

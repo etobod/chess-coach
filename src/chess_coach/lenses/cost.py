@@ -12,6 +12,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass, field
 
+from chess_coach.ai.review import reviews_text
 from chess_coach.lenses import dictionary
 from chess_coach.settings import Settings
 
@@ -69,7 +70,7 @@ def plan_reviews(conn: sqlite3.Connection, profile_id: int, last: int | None = N
                  since: str | None = None, time_class: str | None = None,
                  until: str | None = None) -> list[dict]:
     """The review that counts for each existing note of the profile's analysed games (the `last` window):
-    the latest `ok` review written at or after the note's last edit, ties to the higher id. Each entry is
+    the latest `ok` review of the note's current text, ties to the higher id. Each entry is
     `{game_id, ply, category, agrees}`; notes without such a review are left out. Category `none` and
     NULL stay in; callers filter them."""
     reviews = []
@@ -79,16 +80,24 @@ def plan_reviews(conn: sqlite3.Connection, profile_id: int, last: int | None = N
 
 
 def current_reviews(conn: sqlite3.Connection, game_id: int) -> list[dict]:
-    """The review that counts for each existing note of one game, by ply (see `plan_reviews`)."""
-    rows = conn.execute(
-        "SELECT n.ply, r.category, r.agrees FROM notes n JOIN note_reviews r ON r.id = ("
-        " SELECT c.id FROM note_reviews c WHERE c.game_id = n.game_id AND c.ply = n.ply"
-        " AND c.status = 'ok' AND c.created_at >= n.updated_at ORDER BY c.created_at DESC, c.id DESC LIMIT 1)"
-        " WHERE n.game_id = ? ORDER BY n.ply",
+    """The review that counts for each existing note of one game, by ply: the latest `ok` review of the note's
+    current text (`ai.review.reviews_text`), ties to the higher id (see `plan_reviews`)."""
+    notes = conn.execute("SELECT ply, text, updated_at FROM notes WHERE game_id = ? ORDER BY ply",
+                         (game_id,)).fetchall()
+    reviews: dict[int, list[tuple]] = {}
+    for row in conn.execute(
+        "SELECT id, ply, category, agrees, note_hash, created_at FROM note_reviews"
+        " WHERE game_id = ? AND status = 'ok' ORDER BY created_at DESC, id DESC",
         (game_id,),
-    ).fetchall()
-    return [{"game_id": game_id, "ply": ply, "category": category, "agrees": agrees}
-            for ply, category, agrees in rows]
+    ).fetchall():
+        reviews.setdefault(row[1], []).append(row)
+    found = []
+    for ply, text, updated_at in notes:
+        for _id, _ply, category, agrees, review_hash, created_at in reviews.get(ply, []):
+            if reviews_text(review_hash, created_at, text, updated_at):
+                found.append({"game_id": game_id, "ply": ply, "category": category, "agrees": agrees})
+                break
+    return found
 
 
 @dataclass

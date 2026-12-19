@@ -21,6 +21,7 @@ from chess_coach.sources import http
 from chess_coach.web.app import create_app
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import add_profile  # noqa: E402
 from test_analysis import _blunder_setup  # noqa: E402
 
 # API assumptions kept in one place (plan 007 M6 fixes the routes `/jobs` and
@@ -66,34 +67,6 @@ def _settings(**values):
     for key, value in values.items():
         settings.set(key.replace("__", "."), value)
     settings.save()
-
-
-def _add_profile(source, username):
-    """Insert one profile row, filling every other required column."""
-    conn = db.connect()
-    try:
-        columns = {"source": source, "username": username}
-        for _cid, name, col_type, notnull, default, pk in conn.execute(
-            "PRAGMA table_info(profiles)"
-        ).fetchall():
-            if name in columns or pk or not notnull or default is not None:
-                continue
-            kind = (col_type or "").upper()
-            if "INT" in kind:
-                columns[name] = 0
-            elif "REAL" in kind or "FLOA" in kind or "DOUB" in kind:
-                columns[name] = 0.0
-            else:
-                columns[name] = "x"
-        names = ", ".join(columns)
-        marks = ", ".join("?" for _ in columns)
-        cursor = conn.execute(
-            f"INSERT INTO profiles ({names}) VALUES ({marks})", list(columns.values())
-        )
-        conn.commit()
-        return cursor.lastrowid
-    finally:
-        conn.close()
 
 
 def _insert_job(kind, params, state, done=0, total=0, owner_pid=None, finished=False):
@@ -337,7 +310,7 @@ def _numbers_shown(html):
 def test_fragment_polls_only_while_running(data_dir, monkeypatch):
     _no_network(monkeypatch)
     _settings(app__auto_sync_on_start=False)
-    profile_id = _add_profile("chesscom", "alice")
+    profile_id = add_profile("chesscom", "alice")
     _settings(app__auto_sync_on_start=False, profiles__current="chesscom:alice")
 
     # No running job: one finished in the history only.
@@ -360,8 +333,8 @@ def test_fragment_polls_only_while_running(data_dir, monkeypatch):
 def test_sync_now(data_dir, monkeypatch):
     _no_network(monkeypatch)
     _settings(app__auto_sync_on_start=False)
-    _add_profile("chesscom", "alice")
-    current = _add_profile("lichess", "bob")
+    add_profile("chesscom", "alice")
+    current = add_profile("lichess", "bob")
     _settings(app__auto_sync_on_start=False, profiles__current="lichess:bob")
     client = _client(data_dir)
     page = client.get("/jobs")
@@ -435,7 +408,7 @@ def test_setup_engine_button(data_dir, tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(empty))
     monkeypatch.setattr(engine_setup, "find_engine", lambda *args, **kwargs: None)
     _settings(app__auto_sync_on_start=False)
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     _settings(app__auto_sync_on_start=False, profiles__current="chesscom:alice")
     client = _client(data_dir)
     page = client.get("/jobs")
@@ -455,7 +428,7 @@ def test_auto_sync_on_start(data_dir, tmp_path, monkeypatch):
 
     # On, with one profile: sync, then analyze, for that profile.
     _settings(app__auto_sync_on_start=True)
-    profile_id = _add_profile("chesscom", "alice")
+    profile_id = add_profile("chesscom", "alice")
     _settings(app__auto_sync_on_start=True, profiles__current="chesscom:alice")
     data_dir.mkdir(parents=True, exist_ok=True)
     with TestClient(create_app(data_dir), base_url=BASE_URL):
@@ -473,7 +446,7 @@ def test_auto_sync_on_start(data_dir, tmp_path, monkeypatch):
     monkeypatch.setenv("CHESS_COACH_DATA", str(other))
     other.mkdir(parents=True, exist_ok=True)
     _settings(app__auto_sync_on_start=False)
-    _add_profile("chesscom", "alice")
+    add_profile("chesscom", "alice")
     _settings(app__auto_sync_on_start=False, profiles__current="chesscom:alice")
     with TestClient(create_app(other), base_url=BASE_URL):
         rows = _jobs_rows()
@@ -484,7 +457,7 @@ def test_recompute_categories_button(data_dir, monkeypatch):
     # Plan 019 final review: a failed `lenses` job is rerun from the page, not a terminal.
     _no_network(monkeypatch)
     _settings(app__auto_sync_on_start=False)
-    _add_profile("lichess", "alice")
+    add_profile("lichess", "alice")
     _settings(app__auto_sync_on_start=False, profiles__current="lichess:alice")
     failed = _insert_job("lenses", {}, "failed", finished=True)
     client = _client(data_dir)
@@ -520,7 +493,7 @@ def test_explain_result_line(data_dir, monkeypatch):
     """Plan 025 M4 K6: the explain job's result line, title and next step."""
     _no_network(monkeypatch)
     _settings(app__auto_sync_on_start=False)
-    _add_profile("lichess", "alice")
+    add_profile("lichess", "alice")
     _settings(app__auto_sync_on_start=False, profiles__current="lichess:alice")
     stats = {"written": 3, "failed_check": 1, "refused": 0, "errors": 0, "cost_usd": 0.0712, "stopped": None}
     done = _insert_job("explain", {}, "done", finished=True)
@@ -551,7 +524,7 @@ def test_explain_result_line(data_dir, monkeypatch):
 def test_explain_result_line_counts_ideas(data_dir, monkeypatch):
     """Plan 093 M5: an explain job's result line names the ideas it wrote beside the explanations."""
     _no_network(monkeypatch)
-    _add_profile("lichess", "alice")
+    add_profile("lichess", "alice")
     _settings(app__auto_sync_on_start=False, profiles__current="lichess:alice")
     stats = {"written": 3, "reviewed": 0, "ideas": 7, "failed_check": 0, "refused": 0, "errors": 0,
              "cost_usd": 0.0712, "stopped": None}
@@ -585,7 +558,7 @@ def test_explain_reviewed_line(data_dir, monkeypatch):
 
     _no_network(monkeypatch)
     _settings(app__auto_sync_on_start=False)
-    _add_profile("lichess", "alice")
+    add_profile("lichess", "alice")
     _settings(app__auto_sync_on_start=False, profiles__current="lichess:alice")
     stats = {"written": 3, "reviewed": 0, "failed_check": 0, "refused": 0, "errors": 0,
              "cost_usd": 0.0312, "stopped": None}
@@ -695,7 +668,7 @@ def test_jobline_spinner_while_engine_job_runs(data_dir, monkeypatch):
     another kind, a queued job or no job."""
     _no_network(monkeypatch)
     _settings(app__auto_sync_on_start=False, ui__language="en")
-    profile_id = _add_profile("chesscom", "alice")
+    profile_id = add_profile("chesscom", "alice")
     _settings(app__auto_sync_on_start=False, profiles__current="chesscom:alice")
     client = _client(data_dir)
     label = i18n.translator("en")("common.working")
@@ -717,3 +690,99 @@ def test_jobline_spinner_while_engine_job_runs(data_dir, monkeypatch):
     for kind in ("sync", "explain"):
         assert only(kind, "running") == [], kind
     assert only("analyze", "queued") == []
+
+
+# ------------------------------------------------- plan 099: the job line follows its job without a redraw
+
+
+def _jobline_seen(html):
+    """The `seen` signature the job line's hidden poll sends (its `hx-vals`), or None with no poll."""
+    polls = [el["attrs"] for el in _tree(html) if el["attrs"].get("id") == "jobline-poll"]
+    assert len(polls) <= 1, polls
+    return json.loads(polls[0]["hx-vals"])["seen"] if polls else None
+
+
+def _set_job(job_id, **values):
+    conn = db.connect()
+    try:
+        for column, value in values.items():
+            conn.execute(f"UPDATE jobs SET {column} = ? WHERE id = ?", (value, job_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_jobline_poll_sends_only_what_changed(data_dir, monkeypatch):
+    """Plan 099 AC-08: the job line poll answers 204 when nothing changed; for the same running job it sends
+    `HX-Reswap: none`, the text out of band, the bar only when done/total changed, the poll with the new
+    signature and no spinner; a changed job or kind, or no job left, redraws the whole line; without `seen`
+    the whole line comes as before."""
+    _no_network(monkeypatch)
+    _settings(app__auto_sync_on_start=False, ui__language="pl")
+    profile_id = add_profile("chesscom", "alice")
+    _settings(app__auto_sync_on_start=False, profiles__current="chesscom:alice")
+    client = _client(data_dir)
+    job_id = _insert_job("analyze", {"profile_id": profile_id}, "running", 2, 4, os.getpid())
+
+    whole = client.get("/jobs/line")
+    assert whole.status_code == 200
+    assert len([el for el in _tree(whole.text) if el["attrs"].get("id") == "jobline"]) == 1
+    assert len(_jobline_spinners(whole.text)) == 1
+    seen = _jobline_seen(whole.text)
+    assert seen
+
+    unchanged = client.get("/jobs/line", params={"seen": seen})
+    assert unchanged.status_code == 204
+    assert unchanged.content == b""
+
+    # The same job moves on: text and bar out of band, the poll renewed, the spinner left alone.
+    _set_job(job_id, done=3)
+    moved = client.get("/jobs/line", params={"seen": seen})
+    assert moved.status_code == 200
+    assert moved.headers.get("HX-Reswap") == "none"
+    assert "HX-Retarget" not in moved.headers
+    elements = _tree(moved.text)
+    ids = [el["attrs"].get("id") for el in elements if el["attrs"].get("id")]
+    assert sorted(ids) == ["jobline-bar", "jobline-poll", "jobline-text"], ids
+    text = [el for el in elements if el["attrs"].get("id") == "jobline-text"][0]
+    assert text["attrs"].get("hx-swap-oob")
+    assert re.search(r"(?<!\d)3 z 4(?!\d)", " ".join("".join(text["text"]).split()))
+    bar = [el for el in elements if el["attrs"].get("id") == "jobline-bar"][0]["attrs"]
+    assert bar.get("hx-swap-oob") and bar.get("value") == "3" and bar.get("max") == "4"
+    assert not any("spinner" in el["attrs"].get("class", "").split() for el in elements)
+    renewed = _jobline_seen(moved.text)
+    assert renewed and renewed != seen
+    assert client.get("/jobs/line", params={"seen": renewed}).status_code == 204
+
+    # Only the queue behind it changed: the text and the poll, not the bar.
+    _insert_job("lenses", {}, "queued")
+    queued = client.get("/jobs/line", params={"seen": renewed})
+    assert queued.status_code == 200
+    assert queued.headers.get("HX-Reswap") == "none"
+    ids = [el["attrs"].get("id") for el in _tree(queued.text) if el["attrs"].get("id")]
+    assert sorted(ids) == ["jobline-poll", "jobline-text"], ids
+    renewed = _jobline_seen(queued.text)
+
+    # Another job: the whole line, retargeted.
+    _set_job(job_id, state="done", finished_at=_now_text())
+    other = _insert_job("drills", {"profile_id": profile_id}, "running", 0, 2, os.getpid())
+    redrawn = client.get("/jobs/line", params={"seen": renewed})
+    assert redrawn.status_code == 200
+    assert redrawn.headers.get("HX-Retarget") == "#jobline"
+    assert redrawn.headers.get("HX-Reswap") == "outerHTML"
+    assert len([el for el in _tree(redrawn.text) if el["attrs"].get("id") == "jobline"]) == 1
+    renewed = _jobline_seen(redrawn.text)
+
+    # No job left: the whole line, retargeted, with no poll.
+    _set_job(other, state="done", finished_at=_now_text())
+    conn = db.connect()
+    try:
+        conn.execute("DELETE FROM jobs WHERE state = 'queued'")
+        conn.commit()
+    finally:
+        conn.close()
+    ended = client.get("/jobs/line", params={"seen": renewed})
+    assert ended.status_code == 200
+    assert ended.headers.get("HX-Retarget") == "#jobline"
+    assert ended.headers.get("HX-Reswap") == "outerHTML"
+    assert _jobline_seen(ended.text) is None

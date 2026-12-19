@@ -51,10 +51,11 @@ def read_page(query: Mapping[str, str]) -> int:
 
 
 def since(date: str | None, today: dt.date | None = None) -> str | None:
-    """The first day the date choice keeps, as an ISO date."""
+    """The first day the date choice keeps, as an ISO date: "30d" and "90d" keep the N days ending today, as
+    `lenses.dashboard.window`; "year" the days since January 1st."""
     today = today or dt.date.today()
     if date in DATE_DAYS:
-        return (today - dt.timedelta(days=DATE_DAYS[date])).isoformat()
+        return (today - dt.timedelta(days=DATE_DAYS[date] - 1)).isoformat()
     if date == "year":
         return dt.date(today.year, 1, 1).isoformat()
     return None
@@ -93,6 +94,7 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
     back = query_string(filters, page)
     for row in rows:
         row["href"] = f"/games/{row['id']}" + (f"?{urlencode({'back': back})}" if back else "")
+        row["state"] = row_state(row)
     return {
         "filters": filters,
         "page": page,
@@ -103,6 +105,9 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
         "total": total,
         "everything": everything,
         "analysed": analysed,
+        # What the page's poll sends back, so the server answers only what changed (`poll_changes`).
+        "seen": ",".join(row["state"] for row in rows),
+        "seen_count": f"{total}.{everything}.{analysed}",
         "openings": games.opening_names(conn, profile_id),
         "time_classes": TIME_CLASSES,
         "results": games.RESULTS,
@@ -111,6 +116,58 @@ def view(conn: sqlite3.Connection, profile_id: int, query: Mapping[str, str], se
         "band": band,
         "clear_href": "/games",
         "url": _href(filters, page),
+    }
+
+
+def row_state(row: Mapping[str, Any]) -> str:
+    """What the games list shows of a row that an analysis can change: `<id>.<1|0 analysed>.<inaccuracies>.
+    <mistakes>.<blunders>`."""
+    analysed = 1 if row.get("analysed") else 0
+    counts = (int(row.get(key) or 0) for key in ("inaccuracies", "mistakes", "blunders"))
+    return ".".join([str(row["id"]), str(analysed), *map(str, counts)])
+
+
+def _seen_rows(seen: str) -> list[tuple[int, str]] | None:
+    """The `(id, state)` pairs of a poll's `seen` value, in list order; None when it cannot be read."""
+    if not seen:
+        return []
+    pairs = []
+    for state in seen.split(","):
+        fields = state.split(".")
+        if len(fields) != 5 or not all(field.isascii() and field.isdigit() and len(field) < 20 for field in fields):
+            return None
+        pairs.append((int(fields[0]), state))
+    if len({game_id for game_id, _ in pairs}) != len(pairs):
+        return None
+    return pairs
+
+
+def poll_changes(listing: Mapping[str, Any], seen: str, seen_count: str, seen_pages: str) -> dict[str, Any] | None:
+    """What a Games poll must change on a page that showed `seen` (its rows' states), `seen_count` and
+    `seen_pages`, now that the list is `listing`: the `new` rows at the top, the ids of the rows `dropped` off the
+    page, the kept rows whose state `changed`, and whether the `count` line changed. None when only the whole
+    results can follow: `seen` unreadable or empty, another number of pages, or rows that are not "new ones at
+    the top, then the leading rows of `seen` in the same order"."""
+    old = _seen_rows(seen)
+    if not old or seen_pages != str(listing["pages"]):
+        return None
+    rows = listing["rows"]
+    if not rows:
+        # An emptied page needs the whole results: the "no games match" note and its Clear button.
+        return None
+    old_ids = [game_id for game_id, _ in old]
+    old_state = dict(old)
+    new = 0
+    while new < len(rows) and rows[new]["id"] not in old_state:
+        new += 1
+    kept = rows[new:]
+    if [row["id"] for row in kept] != old_ids[:len(kept)]:
+        return None
+    return {
+        "new": rows[:new],
+        "dropped": old_ids[len(kept):],
+        "changed": [row for row in kept if row["state"] != old_state[row["id"]]],
+        "count": seen_count != listing["seen_count"],
     }
 
 

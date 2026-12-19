@@ -1,0 +1,29 @@
+{#- The answer to a Games poll whose rows can follow on their own (`games_view.poll_changes`), sent with
+    `HX-Reswap: none`: only out-of-band parts, so every row left alone stays the same node. A lone `<tr>` cannot
+    stand in a response, so rows travel inside `<template>`; new rows go into a `tbody` whose children htmx
+    inserts at the top of the table. -#}
+{% from "_games_macros.html" import count_text, game_row, games_poll with context %}
+{% if changes.new %}
+<template><tbody hx-swap-oob="afterbegin:#games-tbody">
+{% for g in changes.new %}
+{{ game_row(g) }}
+{% endfor %}
+</tbody></template>
+{% endif %}
+{% if changes.dropped %}
+<template>{% for game_id in changes.dropped %}<tr id="game-row-{{ game_id }}" hx-swap-oob="delete"></tr>{% endfor %}</template>
+{% endif %}
+{% for g in changes.changed %}
+<template>{{ game_row(g, oob=true) }}</template>
+{% endfor %}
+{% if changes.count %}
+<p id="games-count" hx-swap-oob="innerHTML">{{ count_text() }}</p>
+{% endif %}
+{% if update.busy %}
+{{ games_poll('/games' ~ update.query, '#games-results', oob=true) }}
+{% else %}
+{#- The jobs ended: the poll stops and the Update button is enabled again. -#}
+<div id="games-poll" hx-swap-oob="delete"></div>
+{% set update_oob = true %}
+{% include "_games_update.html" %}
+{% endif %}
